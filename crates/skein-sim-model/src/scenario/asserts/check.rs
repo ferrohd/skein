@@ -31,14 +31,15 @@ use crate::units::{PositiveSeconds, Seconds};
 /// What an `[[assert]]` or a `[[compare]]` table selects of its metric's samples: the metric, what
 /// of it (a flow, its senders or receivers, a node's routes or those to an originator, an event
 /// kind, a band, a category), and when (a window, as a flow's).
+/// `N` is how it names a node: as written, or resolved into an ID.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Selection {
+pub(crate) struct Selection<N = NodeId> {
     pub(crate) metric: MetricKind,
     pub(crate) flow: Option<FlowName>,
-    pub(crate) sender: Option<NodeId>,
-    pub(crate) receiver: Option<NodeId>,
-    pub(crate) node: Option<NodeId>,
-    pub(crate) originator: Option<NodeId>,
+    pub(crate) sender: Option<N>,
+    pub(crate) receiver: Option<N>,
+    pub(crate) node: Option<N>,
+    pub(crate) originator: Option<N>,
     pub(crate) event: Option<EventKind>,
     pub(crate) band: Option<Band>,
     pub(crate) category: Option<AirtimeCategory>,
@@ -50,7 +51,7 @@ pub(crate) struct Selection {
 #[derive(Debug, Clone, PartialEq, Error)]
 pub(crate) enum AssertProblem {
     /// A node that is not one of the `[[nodes]]`.
-    #[error("node {0} is not one of the [[nodes]]: asserts name nodes with a fixed ID")]
+    #[error("node {0} is not one of the [[nodes]] or of a group's members")]
     NotANode(NodeId),
     /// A flow the scenario does not have.
     #[error("{metric}: the scenario has no flow {flow}")]

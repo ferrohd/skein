@@ -13,6 +13,10 @@ and the node's ID:
     a cot or geochat sender's phase = (word0 · 2^32 + word1) mod its period's nanoseconds
     a ptt talker's RTP              = SSRC word0, first sequence number word1 & 0xffff, first timestamp word2
 
+A group's drawn members (ADR-195), each node's score from its own stream, purpose "draw", parts its node ID:
+    score = word0 · 2^32 + word1;  members ranked from the highest score, the lower ID first on a tie;
+    drawn n is the member ranked n-th
+
 Link budget, per direction (ADR-101):
     path loss = FSPL(1 m, f) + 10·n·log10(max(d, 1 m) / 1 m),   FSPL(d, f) = 20·log10(4π·d·f / c)
     received  = (P_tx + G_tx − L_tx) − (path loss + σ·z) + (G_rx − L_rx)
@@ -196,6 +200,23 @@ def traffic_case(seed, flow, node, period_ns):
     }
 
 
+def draw_score(seed, node):
+    """A node's score in its group's draws."""
+    stream = Stream(seed, "draw", [node])
+    return stream.next_word() * 2**32 + stream.next_word()
+
+
+def draw_case(seed, members):
+    """A group's members in drawn order: the highest score first, ties to the lower ID."""
+    ranked = sorted(members, key=lambda node: (-draw_score(seed, node), node))
+    return {
+        "seed": seed,
+        "members": members,
+        "scores": [draw_score(seed, node) for node in members],
+        "ranked": ranked,
+    }
+
+
 def budget_cases():
     """Both bands at etsi's defaults, short and long links, a uas relay, feed losses and shadowing."""
     cases = []
@@ -255,6 +276,7 @@ def main():
     self_test()
     streams = [stream_case(seed, parts) for seed, parts in ((0, [1, 2]), (7, [1, 4]), (2**64 - 1, [253, 254]))]
     streams.append(stream_case(7, traffic_parts(2, 4), "traffic"))
+    streams.append(stream_case(7, [4], "draw"))
     traffic = [
         traffic_case(seed, flow, node, period_ns)
         for seed, flow, node, period_ns in (
@@ -265,8 +287,24 @@ def main():
             (42, 1, 7, 5_000_000_001),
         )
     ]
+    draws = [
+        draw_case(seed, members)
+        for seed, members in (
+            (1, [1, 2, 3, 4, 5]),
+            (1, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
+            (2, [1, 2, 3, 4, 5]),
+            (2**64 - 1, [1, 254]),
+            (42, list(range(1, 51))),
+        )
+    ]
     json.dump(
-        {"algorithm": "sim-rng-v1", "streams": streams, "traffic": traffic, "budgets": budget_cases()},
+        {
+            "algorithm": "sim-rng-v1",
+            "streams": streams,
+            "traffic": traffic,
+            "draws": draws,
+            "budgets": budget_cases(),
+        },
         sys.stdout,
         indent=2,
         sort_keys=True,

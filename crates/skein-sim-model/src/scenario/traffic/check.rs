@@ -24,7 +24,10 @@ use crate::units::{PositiveSeconds, Rate, Seconds};
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum TrafficProblem {
     /// A node that is not one of the `[[nodes]]`.
-    #[error("node {0} is not one of the [[nodes]]: events and traffic name nodes with a fixed ID")]
+    #[error(
+        "node {0} is not one of the [[nodes]]: a group's member is {{ group, member }} or \
+         {{ group, drawn }}"
+    )]
     NotANode(NodeId),
     /// A list of nodes that is empty.
     #[error("{0}: the list of nodes is empty")]

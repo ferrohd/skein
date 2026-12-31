@@ -30,7 +30,7 @@ pkgs.testers.runNixOSTest {
       package = skeinSim;
       inherit nodeSystem;
     };
-    # Five node containers: sim-band-gain held four in 4 cores and 3 GiB.
+    # Five node containers: sim-band-gain (#385) held four in 4 cores and 3 GiB.
     virtualisation = {
       cores = lib.mkForce 4;
       memorySize = lib.mkForce 4096;

@@ -1,4 +1,4 @@
-# ADR-187 Scenario library v1: one file per scenario, sized by `--nodes`, judged on what stock batman-adv meets
+# ADR-187 Scenario library v1: one file per scenario, sized by `--nodes`, judged on what stock batman-adv meets **[Amended by ADR-195: items 2 and 3, a chain at 3 to 9 nodes]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30

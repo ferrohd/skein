@@ -121,5 +121,6 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-192](0192-radiod-bounds-its-commands.md) | radiod bounds every command below its watchdog's ping interval | Accepted | 2026-12-31 |
 | [ADR-193](0193-tx-power-before-the-join.md) | radiod sets a band's TX power before the band joins its mesh | Accepted | 2026-12-31 |
 | [ADR-194](0194-t27-mesh5-recovery-includes-its-cac.md) | T27's radio recovery bound for mesh5 includes its CAC | Accepted | 2026-12-31 |
+| [ADR-195](0195-member-targets-and-chain-k.md) | Member targets: tables name a group's members by place or by the run's draw; chain-k and its comparison | Accepted | 2026-12-31 |
 | [ADR-196](0196-radio-core-plans-interface-creation.md) | skein-radio-core plans a band's interface creation as an action of its own, before its TX power | Accepted | 2026-12-31 |
 | [ADR-197](0197-radio-core-decides-adoption.md) | skein-radio-core decides a band's adoption from what the shell read | Accepted | 2026-12-31 |

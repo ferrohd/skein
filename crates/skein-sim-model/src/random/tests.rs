@@ -57,8 +57,15 @@ fn stream(case: &Json) -> Stream {
         (PurposeKind::Traffic, other) => {
             panic!("a flow's node's parts are five bytes: {other:?}")
         }
+        // ADR-195: the node's ID.
+        (PurposeKind::Draw, &[id]) => {
+            let purpose = Purpose::Draw(node_id(id));
+            assert_eq!(purpose.parts().as_ref(), [id]);
+            purpose
+        }
+        (PurposeKind::Draw, other) => panic!("a draw's parts are one ID: {other:?}"),
         (PurposeKind::Placement | PurposeKind::Mobility, other) => {
-            panic!("the link budget's fixture has no node streams: {other:?}")
+            panic!("the link budget's fixture has no placement or walk streams: {other:?}")
         }
     };
     Stream::new(Seed::from(case["seed"].as_u64().expect("seed")), purpose)
@@ -98,6 +105,47 @@ fn uniforms_are_exactly_the_references() {
             )]
             let same = stream.uniform() == expected;
             assert!(same, "{}", case["seed"]);
+        }
+    }
+}
+
+#[test]
+fn a_score_is_two_words_the_first_high() {
+    for case in vectors() {
+        let words: Vec<u64> = case["words"]
+            .as_array()
+            .expect("words")
+            .iter()
+            .map(|w| w.as_u64().expect("word"))
+            .collect();
+        let mut stream = stream(&case);
+        assert_eq!(
+            stream.score(),
+            words[0] << 32 | words[1],
+            "{}",
+            case["seed"]
+        );
+        assert_eq!(
+            stream.score(),
+            words[2] << 32 | words[3],
+            "{}",
+            case["seed"]
+        );
+    }
+}
+
+#[test]
+fn scores_are_the_references() {
+    let json: Json = serde_json::from_str(VECTORS).expect("fixture is JSON");
+    for case in json["draws"].as_array().expect("draws") {
+        let seed = Seed::from(case["seed"].as_u64().expect("seed"));
+        let members = case["members"].as_array().expect("members");
+        let scores = case["scores"].as_array().expect("scores");
+        assert_eq!(members.len(), scores.len());
+        for (member, score) in members.iter().zip(scores) {
+            let id = u8::try_from(member.as_u64().expect("an ID")).expect("a byte");
+            let drawn = Stream::new(seed, Purpose::Draw(node_id(id))).score();
+            assert_eq!(drawn, score.as_u64().expect("a score"), "{case}");
         }
     }
 }
@@ -149,7 +197,7 @@ fn draws_are_spread_as_a_standard_normal() {
 
 #[test]
 fn a_purpose_is_named_in_the_key_by_its_text_form() {
-    assert_text_forms::<PurposeKind>(&["shadowing", "placement", "mobility", "traffic"]);
+    assert_text_forms::<PurposeKind>(&["shadowing", "placement", "mobility", "traffic", "draw"]);
     assert_eq!(
         Purpose::Shadowing(link(3, 1)).kind(),
         PurposeKind::Shadowing

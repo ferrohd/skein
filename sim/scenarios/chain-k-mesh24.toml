@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# chain-k-mesh24 (08 §2.5; T2; ADR-195): `chain-k` on `mesh24` alone, T2's baseline; mounting `uas` turns `mesh5`
+# off at a ground node's `mesh24` power (05 §2, §3.2), the only single band a scenario can express (ADR-077; `mesh5`
+# alone is #635). Its nodes and flows are `chain-k`'s, so `sim/comparisons/chain-k.toml` pairs their runs by seed
+# (ADR-173). Sized by `--nodes` from 3 to 9 nodes (k = 2 to 8), 5 by default (k = 4).
+#
+# The chain is `chain-k`'s: 71 m apart, without shadowing, each node in range of its neighbours alone (−71 dBm), the
+# node two hops away at `mesh24`'s threshold (−80 dBm), where mac80211 makes no peer.
+#
+# Asserted: no loops (04 §6), and that the flow crosses the chain. Measured only: its throughput (T2), its gaps (T3).
+name = "chain-k-mesh24"
+# As `chain-k`: the flow in the same window, so the two compare.
+duration_s = 155
+# The chain has no shadowing and stands still: the seed draws nothing of it.
+seed = 1
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "uas"
+mesh.name = "chain-k-mesh24"
+
+# The topology is the test: each link is its distance's median.
+[bands.mesh24]
+shadowing_db = 0
+
+[[groups]]
+name = "chain"
+count = "rest"
+eud = { attached = true }
+
+[groups.placement]
+kind = "chain"
+start = [0.0, 0.0]
+spacing_m = 71.0
+height_m = 1.5
+
+# T2: TCP across the chain, from its first member's EUD to its last's, as in `chain-k`.
+[[traffic]]
+kind = "bulk"
+name = "bulk"
+from = { group = "chain", member = "first" }
+to = { group = "chain", member = "last" }
+start_s = 90
+duration_s = 60
+
+# The chain carries: its median throughput over the flow's middle, TCP's start and end left out, is above 0.
+[[assert]]
+name = "carries"
+metric = "throughput_mbps"
+flow = "bulk"
+start_s = 100
+duration_s = 45
+thresholds = ["med > 0"]
+
+# 04 §6: no forwarding loops.
+[[assert]]
+name = "no-loops"
+metric = "looped"
+thresholds = ["rate == 0"]

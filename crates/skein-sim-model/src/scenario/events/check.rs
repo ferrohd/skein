@@ -192,7 +192,10 @@ pub(crate) enum EventProblem {
         end: Duration,
     },
     /// The node is not one of the `[[nodes]]`.
-    #[error("node {0} is not one of the [[nodes]]: events and traffic name nodes with a fixed ID")]
+    #[error(
+        "node {0} is not one of the [[nodes]]: a group's member is {{ group, member }} or \
+         {{ group, drawn }}"
+    )]
     NotANode(NodeId),
     /// A link from a node to itself.
     #[error("a link joins two different nodes, not node {0} to itself")]

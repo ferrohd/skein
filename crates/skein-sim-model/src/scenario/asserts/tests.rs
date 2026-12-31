@@ -479,12 +479,8 @@ fn an_assert_without_a_name_is_named_by_its_metric_and_position() {
     ]
     .map(assert_table);
     let (text, _) = with_tables(&base(), &tables);
-    let scenario = parse(&text).expect("valid");
-    let names: Vec<&str> = scenario
-        .asserts()
-        .iter()
-        .map(|a| a.name().as_str())
-        .collect();
+    let asserts = parse(&text).expect("valid").asserts();
+    let names: Vec<&str> = asserts.iter().map(|a| a.name().as_str()).collect();
     assert_eq!(names, ["gap-s-1", "cut-heals", "throughput-mbps-3"]);
 }
 

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # T2's form (08 §3, ADR-173): the dual band's median throughput across three hops against `mesh24`
 # alone, the one single band a scenario can express (ADR-077). A run is put in its variant by its
-# scenario's name; the runs of a seed are a pair. As the experiment `sim-band-gain` (08 §4).
+# scenario's name; the runs of a seed are a pair. As the experiment `sim-chain-k` (08 §4, ADR-195).
 name = "band-gain"
 
 [variants]

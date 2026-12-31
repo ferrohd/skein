@@ -14,6 +14,7 @@ use toml::Spanned;
 
 use super::model::{Eud, GroupCount, Placement};
 use super::settings::Settings;
+use super::targets::{GroupName, NodeRef, SenderRef};
 use super::values::{NodeCount, RouteFile, ScenarioName};
 use crate::geo::{Area, GeoPoint, Point};
 use crate::ids::Seed;
@@ -48,12 +49,12 @@ pub(super) struct Scenario {
     #[serde(default)]
     pub(super) groups: Vec<Spanned<Group>>,
     #[serde(default)]
-    pub(super) events: Vec<Spanned<RawEvent>>,
+    pub(super) events: Vec<Spanned<RawEvent<NodeRef>>>,
     #[serde(default)]
-    pub(super) traffic: Vec<Spanned<RawTraffic>>,
+    pub(super) traffic: Vec<Spanned<RawTraffic<NodeRef, SenderRef>>>,
     /// `[[assert]]` (ADR-127).
     #[serde(default, rename = "assert")]
-    pub(super) asserts: Vec<Spanned<RawAssert>>,
+    pub(super) asserts: Vec<Spanned<RawAssert<NodeRef>>>,
 }
 
 /// `[bands]`: each band's propagation, every key optional (08 §2.2 placeholders otherwise).
@@ -126,10 +127,12 @@ const fn zero_seconds() -> Seconds {
     Seconds::ZERO
 }
 
-/// `[[groups]]`: nodes placed by a pattern, numbered with the lowest free IDs.
+/// `[[groups]]`: nodes placed by a pattern, numbered with the lowest free IDs; a name, if tables
+/// name its members (ADR-195).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Group {
+    pub(super) name: Option<Spanned<GroupName>>,
     pub(super) count: GroupCount,
     pub(super) placement: Placement,
     pub(super) mobility: Option<Mobility>,

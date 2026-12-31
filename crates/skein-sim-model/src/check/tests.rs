@@ -68,6 +68,41 @@ fn the_printout_says_the_run_then_how_each_node_moves_then_its_events_flows_and_
     );
 }
 
+/// A chain that grows with the run's size (ADR-195): a probe from its first member to its last, its
+/// last crashed and back, and a member of a field drawn to reboot.
+fn chain(nodes: Option<u8>) -> Run {
+    let text = "name = \"chain\"\nduration_s = 60\nseed = 7\nnode_count = 5\n\
+         [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\n\
+         [[groups]]\nname = \"field\"\ncount = 2\n\
+         placement = { kind = \"grid\", origin = [0.0, 500.0], spacing_m = 50.0, height_m = 1.5 }\n\
+         [[groups]]\nname = \"chain\"\ncount = \"rest\"\neud = { attached = true }\n\
+         placement = { kind = \"chain\", start = [0.0, 0.0], spacing_m = 71.0, height_m = 1.5 }\n\
+         [[events]]\nat_s = 30\nkind = \"crash\"\nnode = { group = \"chain\", member = \"last\" }\n\
+         [[events]]\nat_s = 40\nkind = \"node_up\"\nnode = { group = \"chain\", member = \"last\" }\n\
+         [[events]]\nat_s = 50\nkind = \"reboot\"\nnode = { group = \"field\", drawn = 1 }\n\
+         [[traffic]]\nkind = \"probe\"\nname = \"p\"\n\
+         from = { group = \"chain\", member = \"first\" }\nto = { group = \"chain\", member = \"last\" }\n";
+    let scenario = Scenario::from_text(text).unwrap_or_else(|e| panic!("{e}"));
+    match nodes {
+        None => scenario.default_run(),
+        Some(n) => scenario
+            .run_of(crate::testing::node_count(n))
+            .unwrap_or_else(|e| panic!("{e}")),
+    }
+}
+
+#[test]
+fn the_printout_names_each_member_a_table_names_with_its_node_in_this_run() {
+    assert_printout(
+        "chain-default",
+        &printout(&chain(None), &Listing::Nodes).expect("printed"),
+    );
+    assert_printout(
+        "chain-of-7",
+        &printout(&chain(Some(7)), &Listing::Nodes).expect("printed"),
+    );
+}
+
 #[test]
 fn with_an_images_configuration_each_node_says_what_its_bands_would_do() {
     let out = printout(&run(), &Listing::Verdicts(ImageConfig::reference())).expect("printed");
