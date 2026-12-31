@@ -4,7 +4,7 @@
 //! Constructors of the TX power formula's values for other crates' tests (feature `test-util`).
 
 use super::{Antenna, BelowMinimum, ceiling_within};
-use crate::regulatory::testing::power_limits;
+use crate::regulatory::testing::{TestLimits, power_limits};
 use crate::units::{Db, Dbi, Dbm};
 
 /// What the TX power formula gives a request of −1 dBm (A16, ADR-080): the term below the 0 dBm
@@ -20,7 +20,11 @@ pub fn below_minimum() -> BelowMinimum {
     let Ok(antenna) = Antenna::new(Dbi::ZERO, Db::ZERO) else {
         panic!("0 dBi and 0 dB pass A6")
     };
-    match ceiling_within(power_limits(None, None), antenna, Some(Dbm::from_whole(-1))) {
+    let unlimited = power_limits(TestLimits {
+        max_eirp: None,
+        max_conducted: None,
+    });
+    match ceiling_within(unlimited, antenna, Some(Dbm::from_whole(-1))) {
         Ok(ceiling) => panic!("−1 dBm is below the minimum: {ceiling:?}"),
         Err(below) => below,
     }
