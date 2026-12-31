@@ -19,6 +19,8 @@ workspace = true
 serde.workspace = true
 skein-common.workspace = true
 skein-config.workspace = true
+# Its `test-util` alone: the profile fixtures its `testing` uses (ADR-200).
+skein-profiles = { workspace = true, optional = true }
 # ADR-198: `/state`'s plan carries radiod's core's own kinds.
 skein-radio-core.workspace = true
 strum.workspace = true
@@ -27,13 +29,19 @@ thiserror.workspace = true
 [features]
 # Test helpers for the servers' and the clients' tests: the golden JSON in `fixtures` and the
 # constructors in `testing`, which assess the reference node.
-test-util = ["skein-common/test-util", "skein-config/test-util"]
+test-util = [
+  "skein-common/test-util",
+  "skein-config/test-util",
+  "dep:skein-profiles",
+  "skein-profiles/test-util",
+]
 
 [dev-dependencies]
 rstest.workspace = true
 serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 skein-config = { workspace = true, features = ["test-util"] }
+skein-profiles = { workspace = true, features = ["test-util"] }
 skein-passphrase.workspace = true
 skein-settings.workspace = true
 # Its integration tests read the golden JSON as a client does, through the `test-util` items.

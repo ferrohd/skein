@@ -6,7 +6,7 @@
 //! `nix run .#update-fixtures` rewrites them. Other crates' tests take the reference node's
 //! `defaults.toml` from here (feature `test-util`), never by a path into this crate; the golden
 //! vectors are this crate's own. The profile data's fixtures, `profiles.json` among them, are
-//! skein-common's (`skein_common::fixtures`).
+//! skein-profiles' (`skein_profiles::fixtures`).
 
 /// The reference node's `/etc/skein/defaults.toml`: its node settings, as the skein module writes
 /// them (07 §4, ADR-077; the reference node, ADR-085 item 8).

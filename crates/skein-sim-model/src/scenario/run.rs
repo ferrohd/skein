@@ -706,8 +706,8 @@ impl ImageConfig {
     #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub fn reference() -> Self {
-        use skein_common::fixtures::PROFILES_JSON;
         use skein_config::fixtures::DEFAULTS_TOML;
+        use skein_profiles::fixtures::PROFILES_JSON;
         Self::new(DEFAULTS_TOML.to_owned(), PROFILES_JSON.to_owned())
     }
 

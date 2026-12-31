@@ -7,8 +7,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use skein_common::regulatory::PROFILES_PATH;
 use skein_passphrase::PASSPHRASE_PATH;
+use skein_profiles::PROFILES_PATH;
 use skein_settings::{self as settings, DEFAULTS_PATH, NODE_PATH};
 
 use super::error::ConfigError;

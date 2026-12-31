@@ -18,17 +18,25 @@ workspace = true
 [dependencies]
 skein-common.workspace = true
 skein-config.workspace = true
+# Its `test-util` alone: the profile fixtures its `testing` uses (ADR-200).
+skein-profiles = { workspace = true, optional = true }
 strum.workspace = true
 thiserror.workspace = true
 
 [features]
 # Test helpers for other crates' tests: the constructors in `testing`, on the reference node's fixtures.
-test-util = ["skein-common/test-util", "skein-config/test-util"]
+test-util = [
+  "skein-common/test-util",
+  "skein-config/test-util",
+  "dep:skein-profiles",
+  "skein-profiles/test-util",
+]
 
 [dev-dependencies]
 insta.workspace = true
 rstest.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 skein-config = { workspace = true, features = ["test-util"] }
+skein-profiles = { workspace = true, features = ["test-util"] }
 # Its doc examples use the `test-util` items.
 skein-radio-core = { workspace = true, features = ["test-util"] }

@@ -21,6 +21,7 @@ hex.workspace = true
 sha2.workspace = true
 skein-common.workspace = true
 skein-passphrase.workspace = true
+skein-profiles.workspace = true
 skein-settings.workspace = true
 strum.workspace = true
 thiserror.workspace = true
@@ -28,7 +29,7 @@ thiserror.workspace = true
 [features]
 # Test helpers for other crates' tests: the fixtures in `fixtures` and the constructors in
 # `testing`, which take the profile data's test limits.
-test-util = ["skein-common/test-util"]
+test-util = ["skein-common/test-util", "skein-profiles/test-util"]
 
 [dev-dependencies]
 hex = { workspace = true, features = ["alloc"] }
@@ -39,5 +40,6 @@ serde_json.workspace = true
 # Its tests and doc examples use skein-common's `test-util` items (the shipped profiles, the test
 # limits).
 skein-common = { workspace = true, features = ["test-util"] }
+skein-profiles = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 toml.workspace = true

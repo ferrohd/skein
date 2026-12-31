@@ -8,8 +8,8 @@
 use skein_common::identity::{MeshName, NodeId};
 use skein_common::non_empty::{NonEmpty, both};
 use skein_common::radio::{Mounting, PerBand};
-use skein_common::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Profile};
 use skein_passphrase::PassphraseProblem;
+use skein_profiles::{CallsignId, Mesh5Band, Mesh24Band, Profile};
 use skein_settings::{NodeSettings, RadioSettings};
 
 use super::mounting;

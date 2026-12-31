@@ -20,7 +20,7 @@ pub(super) use crate::keystream::Keystream;
 use skein_common::identity::MeshId;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::Pair40;
-use skein_common::regulatory::AllowedPairs;
+use skein_profiles::AllowedPairs;
 
 /// Domain separation of the seed hash (ADR-060).
 const DOMAIN: &[u8] = b"skein-chan-v1";

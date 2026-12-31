@@ -15,11 +15,11 @@ use std::collections::BTreeMap;
 use proptest::prelude::*;
 use rstest::rstest;
 use serde::Deserialize;
-use skein_common::fixtures::{POWER_LIMITS_JSON, PROFILES_JSON};
 use skein_common::name::assert_text_forms;
 use skein_common::radio::ProfileName;
-use skein_common::regulatory::ShippedProfiles;
-use skein_common::regulatory::testing::{TestLimits, power_limits};
+use skein_profiles::ShippedProfiles;
+use skein_profiles::fixtures::{POWER_LIMITS_JSON, PROFILES_JSON};
+use skein_profiles::testing::{TestLimits, power_limits};
 use strum::VariantArray;
 
 // The tables take the L5 reference profiles' limits too, which no image ships, so they run the

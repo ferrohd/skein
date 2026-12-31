@@ -1595,6 +1595,7 @@ dependencies = [
  "skein-common",
  "skein-config",
  "skein-passphrase",
+ "skein-profiles",
  "skein-radio-core",
  "skein-settings",
  "strum",
@@ -1610,7 +1611,6 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
- "skein-common",
  "strum",
  "thiserror",
  "vec1",
@@ -1629,6 +1629,7 @@ dependencies = [
  "sha2",
  "skein-common",
  "skein-passphrase",
+ "skein-profiles",
  "skein-settings",
  "strum",
  "tempfile",
@@ -1647,6 +1648,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "skein-profiles"
+version = "0.0.0"
+dependencies = [
+ "rstest",
+ "serde",
+ "serde_json",
+ "skein-common",
+ "strum",
+ "thiserror",
+]
+
+[[package]]
 name = "skein-proto"
 version = "0.0.0"
 dependencies = [
@@ -1661,6 +1674,7 @@ dependencies = [
  "rstest",
  "skein-common",
  "skein-config",
+ "skein-profiles",
  "skein-radio-core",
  "strum",
  "thiserror",
@@ -1711,6 +1725,7 @@ dependencies = [
  "skein-common",
  "skein-config",
  "skein-passphrase",
+ "skein-profiles",
  "skein-settings",
  "skein-sim-model",
  "skein-systemd",
@@ -1742,6 +1757,7 @@ dependencies = [
  "sha2",
  "skein-common",
  "skein-config",
+ "skein-profiles",
  "skein-settings",
  "skein-sim-model",
  "statrs",
@@ -1760,6 +1776,7 @@ dependencies = [
  "rstest",
  "skein-common",
  "skein-config",
+ "skein-profiles",
  "strum",
  "tempfile",
  "thiserror",

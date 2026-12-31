@@ -4,8 +4,8 @@
 //! Tests of `skein-sim check`'s printout, as it printed it before it moved here (S2.43).
 
 use insta::assert_snapshot;
-use skein_common::fixtures::PROFILES_JSON;
 use skein_common::testing::{node_id, secs};
+use skein_profiles::fixtures::PROFILES_JSON;
 
 use super::*;
 use crate::scenario::Scenario;

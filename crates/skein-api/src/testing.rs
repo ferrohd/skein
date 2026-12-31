@@ -6,9 +6,9 @@
 //! copy of its own. A value that is not one panics at the test's line (`#[track_caller]`).
 //! [`crate::fixtures`] holds the golden JSON.
 
-use skein_common::fixtures::PROFILES_JSON;
 use skein_config::fixtures::DEFAULTS_TOML;
 use skein_config::{self as config, DownReasonKind, Inputs, MissingItemKind};
+use skein_profiles::fixtures::PROFILES_JSON;
 
 use crate::radiod::{Assessment, BandState, Down, MissingItems, Revision};
 

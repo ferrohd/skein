@@ -18,8 +18,8 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::TxLevel;
-use skein_common::regulatory::{BandLimits, PowerLimits};
 use skein_common::units::{Db, Dbi, Dbm};
+use skein_profiles::{BandLimits, PowerLimits};
 
 /// The highest feed loss the formula counts (B15, ADR-060 item 6, 05 §2.2): an overstated loss
 /// raises TX power one-for-one, so the cap bounds the possible EIRP excess to 3 dB.
@@ -203,9 +203,9 @@ pub struct TxCeiling {
 /// card.
 ///
 /// ```
-/// use skein_common::fixtures::PROFILES_JSON;
+/// use skein_profiles::fixtures::PROFILES_JSON;
 /// use skein_common::radio::{ProfileName, TxLevel};
-/// use skein_common::regulatory::ShippedProfiles;
+/// use skein_profiles::ShippedProfiles;
 /// use skein_config::tx_power::{Antenna, ceiling};
 /// use skein_common::units::{Db, Dbi};
 ///
@@ -220,7 +220,7 @@ pub struct TxCeiling {
 /// reach it, so no crate computes an unlimited ceiling:
 ///
 /// ```compile_fail,E0624,E0308
-/// use skein_common::regulatory::PowerLimits;
+/// use skein_profiles::PowerLimits;
 /// use skein_config::tx_power::{Antenna, ceiling};
 /// use skein_common::units::{Db, Dbi};
 ///
