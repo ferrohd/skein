@@ -88,6 +88,7 @@ pub(super) fn run(nodes: &str) -> Run {
     Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
         .default_run()
+        .clone()
 }
 
 /// A `[[nodes]]` table: node `id` walking at 30–60 km/h without pauses in a 400-m square.

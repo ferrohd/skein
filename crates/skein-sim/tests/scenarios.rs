@@ -58,7 +58,8 @@ fn scenario_file(test_name: &str, text: &str) -> PathBuf {
 fn a_prepared_run_gives_each_node_two_radios_an_eud_link_where_it_has_an_eud_and_a_container() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
-        .default_run();
+        .default_run()
+        .clone();
     let paths = node_system("prepared-run", DEFAULTS_TOML);
     let plan = session::prepare(&run, &paths).expect("prepared");
     let ids: Vec<NodeId> = plan.nodes().iter().map(NodeBed::id).collect();
@@ -103,7 +104,8 @@ fn a_prepared_run_gives_each_node_two_radios_an_eud_link_where_it_has_an_eud_and
 fn a_run_needs_a_node_system_whose_configuration_every_node_can_read() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
-        .default_run();
+        .default_run()
+        .clone();
     let paths = Paths {
         node_system: Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-node-system"),
         ..Paths::simhost()

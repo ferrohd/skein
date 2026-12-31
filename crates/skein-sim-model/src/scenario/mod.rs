@@ -90,6 +90,19 @@ pub(crate) use values::{NAME_MAX_BYTES, Names, default_name, is_word_list};
 /// A valid scenario: what to simulate, for how long, at which size by default.
 #[derive(Debug, Clone)]
 pub struct Scenario {
+    spec: Spec,
+    /// The run of its default size, made once when it loaded: it cannot fail then.
+    default: Run,
+    /// The text it was parsed from.
+    source: String,
+    /// The text of each route file it names, as read; the routes of `spec`'s nodes hold their
+    /// points.
+    routes: BTreeMap<RouteFile, String>,
+}
+
+/// What every run of a scenario is made of.
+#[derive(Debug, Clone)]
+struct Spec {
     name: ScenarioName,
     duration: Duration,
     seed: Seed,
@@ -101,12 +114,6 @@ pub struct Scenario {
     script: Script,
     /// Whether every run has a gateway, which flows to the internet need.
     gateways: Gateways,
-    /// The default run's flows, checked when the scenario loaded.
-    traffic: Vec<Flow>,
-    /// The text it was parsed from.
-    source: String,
-    /// The text of each route file it names, as read; the routes of `nodes` hold their points.
-    routes: BTreeMap<RouteFile, String>,
 }
 
 /// A node with a fixed ID (`[[nodes]]`), with its track, the same in every run, and the
@@ -301,35 +308,35 @@ impl Scenario {
     /// The scenario's name.
     #[must_use]
     pub const fn name(&self) -> &ScenarioName {
-        &self.name
+        &self.spec.name
     }
 
     /// How long a run lasts.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn duration(&self) -> Duration {
-        self.duration
+        self.spec.duration
     }
 
     /// The seed of every random choice of a run.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn seed(&self) -> Seed {
-        self.seed
+        self.spec.seed
     }
 
     /// Each band's propagation.
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn bands(&self) -> &Bands {
-        &self.bands
+        &self.spec.bands
     }
 
     /// The size of a run that asks for none: `node_count`, or the `[[nodes]]` of a scenario
     /// without groups.
     #[must_use]
     pub const fn default_size(&self) -> NodeCount {
-        match &self.size {
+        match &self.spec.size {
             Size::Groups { default, .. } => *default,
             Size::Fixed { count } => *count,
         }
@@ -338,21 +345,21 @@ impl Scenario {
     /// The default run's events, in time order (file order within a time).
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn events(&self) -> Timeline {
-        self.default_run().events().clone()
+    pub(crate) const fn events(&self) -> &Timeline {
+        self.default.events()
     }
 
     /// The default run's flows, in file order.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn traffic(&self) -> &[Flow] {
-        &self.traffic
+        self.default.traffic()
     }
 
     /// Whether a run can ask for another size: the scenario has groups.
     #[must_use]
     pub const fn is_scalable(&self) -> bool {
-        matches!(self.size, Size::Groups { .. })
+        matches!(self.spec.size, Size::Groups { .. })
     }
 
     /// The text it was parsed from, byte for byte: the scenario as run, whatever its file holds
@@ -374,10 +381,10 @@ impl fmt::Display for Scenario {
         write!(
             f,
             "{}: {} nodes by default, {} s, seed {}",
-            self.name,
+            self.spec.name,
             self.default_size(),
-            self.duration.as_secs_f64(),
-            self.seed
+            self.spec.duration.as_secs_f64(),
+            self.spec.seed
         )
     }
 }

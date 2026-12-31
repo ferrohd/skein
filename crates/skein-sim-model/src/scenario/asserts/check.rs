@@ -247,9 +247,9 @@ impl Scenario {
         &self,
         selection: &Selection,
     ) -> Result<(Metric, FlowWindow), NonEmpty<AssertProblem>> {
-        let nodes = self.nodes.keys().copied().collect();
-        let window = when(selection, &nodes, self.duration);
-        let metric = metric(selection, &measures(&self.traffic));
+        let nodes = self.spec.nodes.keys().copied().collect();
+        let window = when(selection, &nodes, self.spec.duration);
+        let metric = metric(selection, &measures(self.default.traffic()));
         both(window, metric).map(|(window, metric)| (metric, window))
     }
 }

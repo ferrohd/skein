@@ -220,7 +220,7 @@ fn variants(
         }
         if let Some((first, variant)) = loaded.first_key_value()
             && let Err(source) =
-                verdict::fits(&scenario.default_run(), &variant.scenario.default_run())
+                verdict::fits(scenario.default_run(), variant.scenario.default_run())
         {
             problems.push(Problem::at(
                 span,

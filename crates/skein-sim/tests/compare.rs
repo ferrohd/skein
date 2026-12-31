@@ -70,7 +70,7 @@ fn run_dir(
     let file = dir.join(format!("{name}.toml"));
     fs::write(&file, scenario_text(scenario, seed, "")).expect("the scenario");
     let loaded = Scenario::load(&file).expect("valid");
-    let run = RunDir::create(dir.join(&name), &loaded, &loaded.default_run()).expect("made");
+    let run = RunDir::create(dir.join(&name), &loaded, loaded.default_run()).expect("made");
     let mut rows = String::from("t_s,event,sender,receiver,seq,bytes,sent_s\n");
     for seq in 0..10 {
         writeln!(rows, "{seq}.000000,sent,1,4,{seq},64,").expect("a row");
@@ -275,7 +275,7 @@ fn compare_refuses_a_run_whose_flows_are_not_its_variants() {
     let more = "[[traffic]]\nkind = \"probe\"\nname = \"q\"\nfrom = 4\nto = 1\n";
     fs::write(&path, scenario_text("repair-fast", 4, more)).expect("the scenario");
     let loaded = Scenario::load(&path).expect("valid");
-    let misfit = RunDir::create(sub.join("run"), &loaded, &loaded.default_run()).expect("made");
+    let misfit = RunDir::create(sub.join("run"), &loaded, loaded.default_run()).expect("made");
     misfit.record_end(Ok(RunEnding::Elapsed)).expect("recorded");
     runs.push(misfit.path().to_owned());
     let Outcome { code, stderr, .. } = compare(&file, &runs, &dir.join("compared"));

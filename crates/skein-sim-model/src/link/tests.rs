@@ -556,7 +556,8 @@ fn two_nodes(image: &ImageConfig) -> LinkPlan {
     );
     let run = Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
-        .default_run();
+        .default_run()
+        .clone();
     LinkPlan::new(&run, image)
 }
 
