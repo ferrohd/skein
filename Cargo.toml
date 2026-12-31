@@ -60,6 +60,10 @@ tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 futures = "0.3.34"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false }
+# skein-runtime (S3.01, ADR-206): the daemons' logs in the journal by its native protocol, their fields kept.
+tracing-journald = "0.3.2"
+# skein-runtime (S3.01, ADR-206): sd_notify(3)'s READY, STOPPING and WATCHDOG datagrams. Without `fdstore`.
+sd-notify = "0.5.1"
 # rust-netlink's 1.0 line (ADR-168): release candidates pinned exactly, so each move to a later one is a change of
 # its own, as they still change their APIs; `^1` once 1.0.0 is out.
 genetlink = "=1.0.0-rc4"
@@ -182,5 +186,8 @@ derive_partial_eq_without_eq = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
+# Release builds unwind, Cargo's default (ADR-206): a panic in a supervised task is its end, which skein-runtime's
+# supervisor reports and the daemon exits for; a panic in one HTTP connection ends that connection only; destructors
+# run, so secrets are wiped (ADR-115); and skein-sim's teardown runs after a recorder's panic (ADR-157 item 3).
 [profile.release]
 lto = "thin"

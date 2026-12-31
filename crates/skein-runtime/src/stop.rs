@@ -27,6 +27,11 @@ impl Stop {
         Self(token)
     }
 
+    /// Requests the stop: only its owner does, inside this crate (the daemon at a signal).
+    pub(crate) fn request(&self) {
+        self.0.cancel();
+    }
+
     /// Completes once the stop is requested. Cancel-safe, so a `select!` loop may make it anew on
     /// each turn (ADR-157, *Findings*).
     pub async fn requested(&self) {
