@@ -20,6 +20,7 @@
 //! undoes it takes it back, so a rollback can undo only what was done. What acts in a namespace
 //! takes what it acts on [`Placed`] in its own namespace, or a [`PlacedVeth`].
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::io;
@@ -27,6 +28,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::ParseIntError;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Khz;
@@ -145,19 +147,23 @@ impl NewNetns {
 
     /// The namespace, made and open as `fd`.
     #[must_use]
-    pub(crate) const fn held(self, fd: OwnedFd) -> NetnsFd {
-        NetnsFd { netns: self.0, fd }
+    pub(crate) fn held(self, fd: OwnedFd) -> NetnsFd {
+        NetnsFd {
+            netns: self.0,
+            fd: Arc::new(fd),
+        }
     }
 }
 
 /// A network namespace this run made, held open: the proof that it exists, and the file descriptor
 /// the kernel takes to move a radio or an interface into it, or to enter it. Only a
 /// [`Namespaces::make`] makes one, from the [`NewNetns`] that [`Namespaces::add`] gives it, and
-/// only [`Namespaces::delete`] takes it.
+/// only [`Namespaces::delete`] takes it. Its descriptor is shared with its entrances
+/// ([`Self::entrance`]), each of which holds the namespace too while it lives.
 #[derive(Debug)]
 pub(crate) struct NetnsFd {
     netns: Netns,
-    fd: OwnedFd,
+    fd: Arc<OwnedFd>,
 }
 
 impl NetnsFd {
@@ -173,7 +179,16 @@ impl NetnsFd {
         let file = std::fs::File::open("/dev/null").expect("/dev/null");
         Self {
             netns,
-            fd: file.into(),
+            fd: Arc::new(file.into()),
+        }
+    }
+
+    /// The way into this namespace for work on a thread of its own.
+    #[must_use]
+    pub(crate) fn entrance(&self) -> Entrance {
+        Entrance {
+            netns: self.netns,
+            fd: Arc::clone(&self.fd),
         }
     }
 
@@ -197,6 +212,57 @@ impl NetnsFd {
 impl AsFd for NetnsFd {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
+    }
+}
+
+/// The way into one of the run's namespaces for work on a thread of its own, which the thread can
+/// take with it: its [`NetnsFd`]'s descriptor, shared. Only [`NetnsFd::entrance`] makes one, so
+/// work enters a namespace this run made and holds, never one found by its name. While it lives,
+/// it holds the namespace, as a socket made there does.
+#[derive(Debug, Clone)]
+pub(crate) struct Entrance {
+    netns: Netns,
+    fd: Arc<OwnedFd>,
+}
+
+impl Entrance {
+    /// The namespace.
+    #[must_use]
+    pub(crate) const fn netns(&self) -> Netns {
+        self.netns
+    }
+}
+
+impl AsFd for Entrance {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
+/// The entrances of the namespaces of a testbed that is up, which its recorders take when they
+/// start (ADR-110, ADR-111, ADR-132): only [`Self::of`] makes them, from the namespaces the setup
+/// holds.
+#[derive(Debug, Clone)]
+pub(crate) struct Entrances(BTreeMap<Netns, Entrance>);
+
+impl Entrances {
+    /// The entrances of `namespaces`.
+    #[must_use]
+    pub(crate) fn of(namespaces: &[NetnsFd]) -> Self {
+        Self(
+            namespaces
+                .iter()
+                .map(|held| (held.netns, held.entrance()))
+                .collect(),
+        )
+    }
+
+    /// The entrance of `netns`.
+    ///
+    /// # Errors
+    /// [`PortError::NotHeld`] if the testbed holds no namespace `netns`.
+    pub(crate) fn get(&self, netns: Netns) -> Result<&Entrance, PortError> {
+        self.0.get(&netns).ok_or(PortError::NotHeld(netns))
     }
 }
 
@@ -646,6 +712,9 @@ pub enum PortError {
         #[source]
         source: io::Error,
     },
+    /// The testbed holds no such namespace to enter.
+    #[error("the testbed holds no network namespace {0}")]
+    NotHeld(Netns),
     /// A thread could not enter a namespace this run made.
     #[error("entering network namespace {netns}")]
     Enter {
@@ -712,6 +781,7 @@ impl PortError {
         match self {
             Self::Netlink(e) => e.kind(),
             Self::File { .. } => "io",
+            Self::NotHeld(_) => "netns-not-held",
             Self::Enter { .. } => "enter-namespace",
             Self::Thread(_) => "thread",
             Self::WiphyIndex { .. } => "wiphy-index",

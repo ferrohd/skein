@@ -61,6 +61,7 @@ use self::record::{MAX_RECORD, RecordError, Transmission};
 use self::rows::{Rows, write_seconds};
 use super::clock::ticks;
 use super::plan::Radio;
+use super::ports::Entrances;
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use crate::fs::remove_if_there;
 use crate::output::RunDir;
@@ -136,8 +137,13 @@ impl<K: InstalledKeys + Clone + Send + Sync + 'static> ThreadedAirtime<K> {
 impl<K: InstalledKeys + Clone + Send + Sync + 'static> ThreadedRecorder for ThreadedAirtime<K> {
     type Error = AirtimeError;
 
-    /// Binds the socket, makes the files and starts their thread.
-    fn spawn(&self, start: Instant) -> Result<Threaded<AirtimeError>, RecorderError<AirtimeError>> {
+    /// Binds the socket, makes the files and starts their thread; wmediumd's socket is simhost's,
+    /// in no namespace of the testbed's.
+    fn spawn(
+        &self,
+        start: Instant,
+        _: &Entrances,
+    ) -> Result<Threaded<AirtimeError>, RecorderError<AirtimeError>> {
         let socket = bind(&self.socket)?;
         let (rows, writer) = rows::start(&self.dir.metrics())?;
         // t = 0 on CLOCK_MONOTONIC, which wmediumd's times are on.

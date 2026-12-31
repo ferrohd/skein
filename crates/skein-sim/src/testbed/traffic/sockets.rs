@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The flows' sockets in the run's namespaces (ADR-110). A socket stays in the namespace it was
-//! made in, so a thread made for it enters the namespace through its file under `/run/netns`, as
-//! `ip netns exec` does, makes and binds the socket, and ends (`netns.rs`: a runtime's thread must
-//! not change namespace). The socket then joins the runtime that asked for it.
+//! made in, so a thread made for it enters the namespace through its entrance, makes and binds the
+//! socket, and ends (`netns.rs`: a runtime's thread must not change namespace). The socket then
+//! joins the runtime that asked for it.
 //!
 //! A TCP connection's socket is made there unbound ([`client_socket`]), and connects from the
 //! runtime, so the flow's timeout applies to it (ADR-167). As an app on a phone connects without
@@ -30,7 +30,6 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::{Path, PathBuf};
 
 use rustix::net::{AddressFamily, SocketFlags, SocketType, eth, sockopt};
 use skein_common::identity::MESH_BROADCAST;
@@ -38,21 +37,21 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 
 use super::Endpoint;
 use super::multicast::{MULTICAST_TTL, Marking, Membership, Takes, udp_to};
-use crate::testbed::netns::{self, Entrance};
-use crate::testbed::ports::{Connection, Datagram, Group, Listener, PortError, Sockets};
+use crate::testbed::netns;
+use crate::testbed::ports::{Connection, Datagram, Entrances, Group, Listener, PortError, Sockets};
 
-/// Sockets in the named namespaces under a directory, `/run/netns` on simhost.
+/// Sockets in the run's namespaces, each entered through its entrance.
 #[derive(Debug, Clone)]
 pub(crate) struct NetnsSockets {
-    dir: PathBuf,
+    entrances: Entrances,
 }
 
 impl NetnsSockets {
-    /// Sockets in the namespaces under `dir`.
+    /// Sockets in the namespaces of `entrances`.
     #[must_use]
-    pub(crate) fn new(dir: &Path) -> Self {
+    pub(crate) fn new(entrances: &Entrances) -> Self {
         Self {
-            dir: dir.to_owned(),
+            entrances: entrances.clone(),
         }
     }
 
@@ -62,10 +61,7 @@ impl NetnsSockets {
         at: Endpoint,
         make: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> Result<T, PortError> {
-        let entrance = Entrance::Named {
-            dir: &self.dir,
-            netns: at.netns(),
-        };
+        let entrance = self.entrances.get(at.netns())?;
         netns::in_netns(entrance, move || {
             make().map_err(|e| PortError::FlowSocket(at, e))
         })

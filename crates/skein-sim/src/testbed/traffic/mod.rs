@@ -44,7 +44,6 @@ use std::fmt;
 use std::future::{self, Future};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -78,7 +77,7 @@ use self::sessions::SessionsJob;
 use self::tls::TlsSetupError;
 use super::clock::{since, ticks};
 use super::plan::{Netns, eud_address};
-use super::ports::{Datagram, Group, Listener, PortError, Sockets};
+use super::ports::{Datagram, Entrances, Group, Listener, PortError, Sockets};
 use super::recorder::{RecorderError, Threaded, ThreadedRecorder, WorkError};
 use super::wire::{IPV4_HEADER, UDP_HEADER};
 use crate::output::RunDir;
@@ -1273,21 +1272,19 @@ fn close_reason(error: &io::Error) -> CloseReason {
 }
 
 /// The run's flows on a thread of their own, with a runtime of its own (ADR-110), their sockets
-/// made in the namespaces under `netns`, their rows in the run's directory.
+/// made in their endpoints' namespaces, their rows in the run's directory.
 #[derive(Debug)]
 pub(crate) struct ThreadedTraffic {
     flows: Vec<FlowPlan>,
-    netns: PathBuf,
     dir: RunDir,
 }
 
 impl ThreadedTraffic {
-    /// `flows`, of a run of `setting`, in the namespaces under `netns`, written into `dir`.
+    /// `flows`, of a run of `setting`, written into `dir`.
     #[must_use]
-    pub(crate) fn new(flows: &[Flow], setting: &Setting, netns: &Path, dir: RunDir) -> Self {
+    pub(crate) fn new(flows: &[Flow], setting: &Setting, dir: RunDir) -> Self {
         Self {
             flows: FlowPlan::of(flows, setting),
-            netns: netns.to_owned(),
             dir,
         }
     }
@@ -1297,10 +1294,14 @@ impl ThreadedRecorder for ThreadedTraffic {
     type Error = TrafficError;
 
     /// Makes the flows' files and starts their thread.
-    fn spawn(&self, start: Instant) -> Result<Threaded<TrafficError>, RecorderError<TrafficError>> {
+    fn spawn(
+        &self,
+        start: Instant,
+        entrances: &Entrances,
+    ) -> Result<Threaded<TrafficError>, RecorderError<TrafficError>> {
         let (rows, writer) = rows::start(&self.dir.flows(), &self.flows)?;
         let flows = self.flows.clone();
-        let sockets = NetnsSockets::new(&self.netns);
+        let sockets = NetnsSockets::new(entrances);
         let start = start.into_std();
         Ok(Threaded::spawn("flows", writer, async move {
             play(&flows, &sockets, &rows, Instant::from_std(start)).await

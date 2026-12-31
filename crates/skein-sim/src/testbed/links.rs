@@ -21,7 +21,7 @@ use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth, LinkAttribute,
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
 
 use super::netlink::{Connection, NetlinkError, Opened, gone, refused};
-use super::netns::{Entrance, in_netns};
+use super::netns::in_netns;
 use super::plan::{LinkState, NodeBed, VethEnd};
 use super::ports::{LinkEvents, Links, NetnsFd, Placed, PlacedVeth, PortError};
 
@@ -128,7 +128,7 @@ impl Socket {
     /// A socket in `netns`, made by a thread that entered the namespace and ends afterwards
     /// ([`in_netns`]); its connection runs on the current runtime.
     async fn open_in(netns: &NetnsFd) -> Result<Self, PortError> {
-        let opened = in_netns(Entrance::Held(netns), || {
+        let opened = in_netns(&netns.entrance(), || {
             Ok(Opened::<rtnetlink::Handle>::open()?)
         })
         .await?;

@@ -10,6 +10,7 @@ use tokio::time::Instant;
 
 use super::{Call, CallLog};
 use crate::testbed::events::PlayError;
+use crate::testbed::ports::Entrances;
 use crate::testbed::recorder::{Recorder, RecorderError, Recording};
 
 /// A fake recorder: its start and its stop are calls of the log, and it fails `fails_after` its
@@ -56,6 +57,7 @@ impl Recorder for FakeRecorder {
     fn start(
         &mut self,
         start: Instant,
+        _: &Entrances,
     ) -> impl Future<Output = Result<FakeRecording, PlayError>> + Send {
         let recording = FakeRecording {
             log: self.log.clone(),

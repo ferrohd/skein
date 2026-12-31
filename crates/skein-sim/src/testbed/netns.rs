@@ -19,12 +19,14 @@
 //! namespace cannot be given what goes in another. Those types are the port's, beside it in
 //! `ports`.
 //!
-//! Work that needs a socket in a namespace (the flows', the metrics' and the links' sockets) runs
-//! the same way, on a thread that enters the namespace with `setns` and ends ([`in_netns`]).
+//! Work that needs a socket in a namespace (the flows', the metrics', the announcements' and the
+//! links' sockets) runs the same way, on a thread that enters the namespace with `setns` and ends
+//! ([`in_netns`]). It enters through an [`Entrance`], which only the namespace's [`NetnsFd`]
+//! makes: never by the namespace's file, so only a namespace this run made and holds.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -32,7 +34,9 @@ use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, setns, unshare};
 
 use super::plan::Netns;
-use super::ports::{FileAction, LeftoverNamespaces, Namespaces, NetnsFd, NewNetns, PortError};
+use super::ports::{
+    Entrance, FileAction, LeftoverNamespaces, Namespaces, NetnsFd, NewNetns, PortError,
+};
 use crate::as_dyn_error;
 use crate::fs::{blocking, list_names};
 
@@ -91,62 +95,26 @@ async fn on_own_thread<T: Send + 'static>(
     .await
 }
 
-/// A network namespace as a thread finds it to enter it.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Entrance<'a> {
-    /// Its file in a directory of named namespaces, `/run/netns` on simhost, opened as `ip netns
-    /// exec` opens it.
-    Named {
-        /// The directory.
-        dir: &'a Path,
-        /// The namespace.
-        netns: Netns,
-    },
-    /// The descriptor this run holds.
-    Held(&'a NetnsFd),
-}
-
-impl Entrance<'_> {
-    const fn netns(self) -> Netns {
-        match self {
-            Self::Named { netns, .. } => netns,
-            Self::Held(fd) => fd.netns(),
-        }
-    }
-}
-
 /// Runs `work` on a thread of its own ([`on_own_thread`]) that entered the network namespace at
 /// `entrance` and the current runtime: a socket `work` makes stays in the namespace, and registers
 /// with the runtime's reactor, which runs its connection afterwards.
 pub(super) async fn in_netns<T: Send + 'static>(
-    entrance: Entrance<'_>,
+    entrance: &Entrance,
     work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
 ) -> Result<T, PortError> {
     let netns = entrance.netns();
-    let entered = move |source| PortError::Enter { netns, source };
-    // The thread outlives this borrow, so it enters through what it owns: the file's path, or a
-    // descriptor of its own.
-    let door = match entrance {
-        Entrance::Named { dir, netns } => Door::File(path(dir, netns)),
-        Entrance::Held(fd) => Door::Fd(fd.as_fd().try_clone_to_owned().map_err(entered)?),
-    };
+    // The thread outlives this borrow, so it takes the entrance with it.
+    let entrance = entrance.clone();
     let runtime = tokio::runtime::Handle::current();
     on_own_thread(format!("netns {netns}"), move || {
-        let fd = match door {
-            Door::File(path) => OwnedFd::from(File::open(&path).map_err(entered)?),
-            Door::Fd(fd) => fd,
-        };
-        setns(&fd, CloneFlags::CLONE_NEWNET).map_err(|errno| entered(errno.into()))?;
+        setns(&entrance, CloneFlags::CLONE_NEWNET).map_err(|errno| PortError::Enter {
+            netns,
+            source: errno.into(),
+        })?;
         let _runtime = runtime.enter();
         work()
     })
     .await
-}
-
-/// What a thread enters a namespace through.
-enum Door {
-    File(PathBuf),
-    Fd(OwnedFd),
 }
 
 impl Namespaces for NetnsFiles {
@@ -271,6 +239,7 @@ mod tests {
     use skein_common::testing::node_id;
 
     use super::*;
+    use crate::testbed::ports::Entrances;
 
     #[tokio::test]
     async fn work_runs_on_a_thread_of_its_own_and_a_panic_there_is_a_failed_task() {
@@ -290,45 +259,37 @@ mod tests {
         assert_eq!(panicked.map_err(|e| e.kind()), Err("task"));
     }
 
-    /// An [`Entrance`]'s variant, without what it borrows.
-    #[derive(Debug, Clone, Copy)]
-    enum EntranceKind {
-        /// [`Entrance::Named`].
-        Named,
-        /// [`Entrance::Held`].
-        Held,
-    }
-
     #[rstest]
     // Entering one that can be needs CAP_SYS_ADMIN: the VM tests do (vm-sim-testbed).
-    #[case::no_file_in_the_directory(EntranceKind::Named, Netns::Node(node_id(3)))]
-    #[case::a_descriptor_that_is_no_namespaces(EntranceKind::Held, Netns::Eud(node_id(4)))]
+    #[case::a_namespace_the_testbed_does_not_hold(Netns::Node(node_id(3)), "netns-not-held")]
+    #[case::a_descriptor_that_is_no_namespaces(Netns::Eud(node_id(4)), "enter-namespace")]
     #[tokio::test]
     async fn a_namespace_that_cannot_be_entered_is_named_and_the_work_never_runs(
-        #[case] kind: EntranceKind,
         #[case] netns: Netns,
+        #[case] kind: &str,
     ) {
-        let tmp = tempfile::tempdir().expect("a directory");
-        let missing = tmp.path().join("netns");
-        let fake = NetnsFd::fake(netns);
-        let entrance = match kind {
-            EntranceKind::Named => Entrance::Named {
-                dir: &missing,
-                netns,
-            },
-            EntranceKind::Held => Entrance::Held(&fake),
-        };
+        let held = [NetnsFd::fake(Netns::Eud(node_id(4)))];
+        let entrances = Entrances::of(&held);
         let ran = Arc::new(AtomicBool::new(false));
         let worked = Arc::clone(&ran);
-        let entered = in_netns(entrance, move || {
-            worked.store(true, Ordering::SeqCst);
-            Ok(())
-        })
-        .await;
+        let entered = match entrances.get(netns) {
+            Ok(entrance) => {
+                in_netns(entrance, move || {
+                    worked.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+                .await
+            }
+            Err(not_held) => Err(not_held),
+        };
         assert!(
-            matches!(entered, Err(PortError::Enter { netns: n, .. }) if n == netns),
+            matches!(
+                &entered,
+                Err(PortError::NotHeld(n) | PortError::Enter { netns: n, .. }) if *n == netns
+            ),
             "{entered:?}"
         );
+        assert_eq!(entered.map_err(|e| e.kind()), Err(kind));
         assert!(!ran.load(Ordering::SeqCst));
     }
 }

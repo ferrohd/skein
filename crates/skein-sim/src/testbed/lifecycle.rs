@@ -51,9 +51,9 @@ use super::events::{EventLog, PlayError, Targets, play};
 use super::lock::RunLock;
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
-    Air as _, Containers, LeftoverContainers, LeftoverMedium, LeftoverNamespaces, LinkEvents as _,
-    Links, Medium, MediumLeftover, MediumWatch, Namespaces, NetnsFd, PlacedVeth, PortError,
-    PortSet, Prepared, Radios,
+    Air as _, Containers, Entrances, LeftoverContainers, LeftoverMedium, LeftoverNamespaces,
+    LinkEvents as _, Links, Medium, MediumLeftover, MediumWatch, Namespaces, NetnsFd, PlacedVeth,
+    PortError, PortSet, Prepared, Radios,
 };
 use super::wmediumd::WmediumdConfig;
 use crate::as_dyn_error;
@@ -370,6 +370,11 @@ async fn prepare_and_boot<C: Containers + Sync>(
 }
 
 impl<P: PortSet> Up<'_, P> {
+    /// The entrances of its namespaces, for the run's recorders.
+    pub(crate) fn entrances(&self) -> Entrances {
+        Entrances::of(&self.built.namespaces)
+    }
+
     /// What completes if the medium stops while the testbed is up, and the play of `script` from
     /// `start`, the run's t = 0 (ADR-105): the links following the nodes and the events at their
     /// times, each written into `log`, which returns only if an update, an event or a row fails

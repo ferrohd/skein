@@ -56,7 +56,11 @@ impl Test {
 impl Recorder for Test {
     type Recording = Self;
 
-    fn start(&mut self, _: Instant) -> impl Future<Output = Result<Self, PlayError>> + Send {
+    fn start(
+        &mut self,
+        _: Instant,
+        _: &Entrances,
+    ) -> impl Future<Output = Result<Self, PlayError>> + Send {
         self.log.record(format!("start {}", self.name));
         future::ready(if self.refuses_start {
             Err(failure())
@@ -92,7 +96,10 @@ impl Recording for Test {
 async fn two_recorders_start_in_order_and_the_first_stops_again_if_the_second_cannot_start() {
     let log = Log::default();
     let mut both = (Test::new("a", &log), Test::new("b", &log));
-    let recording = both.start(Instant::now()).await.expect("started");
+    let recording = both
+        .start(Instant::now(), &Entrances::of(&[]))
+        .await
+        .expect("started");
     recording.stop().await.expect("stopped");
     assert_eq!(log.calls(), ["start a", "start b", "stop a", "stop b"]);
 
@@ -100,7 +107,7 @@ async fn two_recorders_start_in_order_and_the_first_stops_again_if_the_second_ca
     let mut second = Test::new("b", &log);
     second.refuses_start = true;
     let mut both = (Test::new("a", &log), second);
-    let refused = both.start(Instant::now()).await;
+    let refused = both.start(Instant::now(), &Entrances::of(&[])).await;
     assert!(matches!(refused, Err(PlayError::Traffic(_))), "{refused:?}");
     assert_eq!(log.calls(), ["start a", "start b", "stop a"]);
 }
@@ -113,7 +120,7 @@ async fn two_recordings_fail_when_either_fails_and_both_stop_whatever_either_doe
     second.fails_after = Some(Duration::from_secs(4));
     first.refuses_stop = true;
     let mut both = (first, second)
-        .start(Instant::now())
+        .start(Instant::now(), &Entrances::of(&[]))
         .await
         .expect("started");
     let start = Instant::now();

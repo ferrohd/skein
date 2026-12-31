@@ -237,7 +237,7 @@ pub(crate) async fn drive<P: PortSet, T: Recorder>(
     // Started in the hold's span, the recorders' threads too, which a start may spawn at once.
     let started = async {
         dir.record_start(start_utc).map_err(PlayError::Start)?;
-        recorder.start(start).await
+        recorder.start(start, &up.entrances()).await
     }
     .instrument(holding.clone())
     .await;
@@ -360,7 +360,7 @@ pub async fn run(
     };
     let log = EventLog::start(&dir.events()).map_err(RunError::EventLog)?;
     let nodes = plan.nodes().iter().map(NodeBed::id).collect();
-    let metrics = ThreadedMetrics::new(nodes, &paths.netns, dir.clone());
+    let metrics = ThreadedMetrics::new(nodes, dir.clone());
     let setting = Setting::new(
         duration,
         plan.seed(),
@@ -368,9 +368,9 @@ pub async fn run(
             .iter()
             .map(|node| (node.id(), node.eud().map(|eud| eud.igmp))),
     );
-    let traffic = ThreadedTraffic::new(plan.flows(), &setting, &paths.netns, dir.clone());
+    let traffic = ThreadedTraffic::new(plan.flows(), &setting, dir.clone());
     let euds = plan.nodes().iter().filter_map(NodeBed::eud_link).collect();
-    let announcer = Announcer::new(euds, &paths.netns);
+    let announcer = Announcer::new(euds);
     let files = RunFiles {
         dir,
         wall_clock: utc_now,

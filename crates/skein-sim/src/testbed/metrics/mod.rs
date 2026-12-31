@@ -19,7 +19,6 @@
 //! `watch` is what runs there, and what the tests run on a paused clock with fake nodes.
 
 use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::future::join_all;
@@ -31,7 +30,7 @@ pub(crate) use self::netlink::{NetnsState, NetnsStates};
 use self::rows::{MetricRow, Rows};
 use super::clock::{since, ticks};
 use super::csv::WriterGone;
-use super::ports::PortError;
+use super::ports::{Entrances, PortError};
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use crate::output::RunDir;
 use crate::testbed::netlink::batman::{BatmanError, Neighbour, Route};
@@ -178,23 +177,18 @@ async fn sample<S: NodeState>(
 type Failures = ByKind<ScrapeError>;
 
 /// The run's metrics on a thread of their own, with a runtime of their own (ADR-111): the nodes'
-/// states read in their namespaces under `netns`, the rows written into the run's directory.
+/// states read in their namespaces, the rows written into the run's directory.
 #[derive(Debug)]
 pub(crate) struct ThreadedMetrics {
     nodes: Vec<NodeId>,
-    netns: PathBuf,
     dir: RunDir,
 }
 
 impl ThreadedMetrics {
-    /// The metrics of `nodes`, in their namespaces under `netns`, written into `dir`.
+    /// The metrics of `nodes`, written into `dir`.
     #[must_use]
-    pub(crate) fn new(nodes: Vec<NodeId>, netns: &Path, dir: RunDir) -> Self {
-        Self {
-            nodes,
-            netns: netns.to_owned(),
-            dir,
-        }
+    pub(crate) const fn new(nodes: Vec<NodeId>, dir: RunDir) -> Self {
+        Self { nodes, dir }
     }
 }
 
@@ -202,10 +196,14 @@ impl ThreadedRecorder for ThreadedMetrics {
     type Error = MetricsError;
 
     /// Makes the metrics' files and starts their thread.
-    fn spawn(&self, start: Instant) -> Result<Threaded<MetricsError>, RecorderError<MetricsError>> {
+    fn spawn(
+        &self,
+        start: Instant,
+        entrances: &Entrances,
+    ) -> Result<Threaded<MetricsError>, RecorderError<MetricsError>> {
         let (rows, writer) = rows::start(&self.dir.metrics())?;
         let nodes = self.nodes.clone();
-        let states = NetnsStates::new(&self.netns);
+        let states = NetnsStates::new(entrances);
         let start = start.into_std();
         Ok(Threaded::spawn("metrics", writer, async move {
             watch(&nodes, &states, &rows, Instant::from_std(start)).await

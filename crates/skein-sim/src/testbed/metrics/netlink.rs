@@ -4,13 +4,11 @@
 //! Every node's state over netlink, from sockets made in its namespace (ADR-111): rtnetlink finds
 //! its mesh interface, `bat0`, whose index changes each time a boot makes it again; generic netlink
 //! carries batman-adv's dumps and nl80211's. A socket stays in the namespace it was made in, so a
-//! thread that enters the node's namespace through its file under `/run/netns` makes them, as the
-//! flows' sockets are made (`traffic::sockets`); their connections then run on the runtime that
-//! asked. A mesh interface or a wireless interface that is not there (`ENODEV`) is a node that is
-//! off or booting: no rows, not a failure. The EUDs' announcer reads the nodes' translation tables
-//! through the same sockets (ADR-132).
-
-use std::path::{Path, PathBuf};
+//! thread that enters the node's namespace through its entrance makes them, as the flows' sockets
+//! are made (`traffic::sockets`); their connections then run on the runtime that asked. A mesh
+//! interface or a wireless interface that is not there (`ENODEV`) is a node that is off or
+//! booting: no rows, not a failure. The EUDs' announcer reads the nodes' translation tables through
+//! the same sockets (ADR-132).
 
 use futures::TryStreamExt as _;
 use genetlink::GenetlinkHandle;
@@ -23,23 +21,23 @@ use crate::testbed::netlink::nl80211::{self, Interface, Station};
 use crate::testbed::netlink::{
     Connection, NetlinkError, Opened, genl, gone, refused, refused_as_gone,
 };
-use crate::testbed::netns::{Entrance, in_netns};
+use crate::testbed::netns::in_netns;
 use crate::testbed::plan::Netns;
-use crate::testbed::ports::PortError;
+use crate::testbed::ports::{Entrances, PortError};
 
 /// The node's mesh interface (ADR-100, 04 §5).
 const MESH_INTERFACE: &str = "bat0";
 
-/// The nodes' states in the named namespaces under a directory, `/run/netns` on simhost.
+/// The nodes' states in their namespaces, each entered through its entrance.
 #[derive(Debug, Clone)]
 pub(crate) struct NetnsStates {
-    dir: PathBuf,
+    entrances: Entrances,
 }
 
 impl NetnsStates {
-    pub(crate) fn new(dir: &Path) -> Self {
+    pub(crate) fn new(entrances: &Entrances) -> Self {
         Self {
-            dir: dir.to_owned(),
+            entrances: entrances.clone(),
         }
     }
 }
@@ -56,10 +54,7 @@ impl NodeStates for NetnsStates {
     type State = NetnsState;
 
     async fn open(&self, node: NodeId) -> Result<NetnsState, PortError> {
-        let entrance = Entrance::Named {
-            dir: &self.dir,
-            netns: Netns::Node(node),
-        };
+        let entrance = self.entrances.get(Netns::Node(node))?;
         let (route, generic) = in_netns(entrance, || {
             let route = Opened::<rtnetlink::Handle>::open()?;
             let generic = Opened::<GenetlinkHandle>::open()?;
