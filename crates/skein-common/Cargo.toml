@@ -3,7 +3,7 @@
 
 [package]
 name = "skein-common"
-description = "Shared pure Skein code: regulatory profile data, configuration, identities, addressing, units"
+description = "Skein's shared types: units, identities, addressing, the radio vocabulary; the node settings and profile data until they move (ADR-190)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
