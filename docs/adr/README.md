@@ -124,5 +124,6 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-195](0195-member-targets-and-chain-k.md) | Member targets: tables name a group's members by place or by the run's draw; chain-k and its comparison | Accepted | 2026-12-31 |
 | [ADR-196](0196-radio-core-plans-interface-creation.md) | skein-radio-core plans a band's interface creation as an action of its own, before its TX power | Accepted | 2026-12-31 |
 | [ADR-197](0197-radio-core-decides-adoption.md) | skein-radio-core decides a band's adoption from what the shell read | Accepted | 2026-12-31 |
+| [ADR-195](0195-skein-systemd-times-its-job-wait.md) | skein-systemd times its job wait with tokio; skein-sim alone waits as `systemctl` | Accepted | 2026-12-31 |
 | [ADR-198](0198-skein-api-takes-the-domains-types.md) | skein-api takes the domain's types as its source of truth: it depends on the domain crates and converts from them | Accepted | 2026-12-31 |
 | [ADR-200](0200-skein-profiles-owns-the-profile-fixtures.md) | skein-profiles owns the profile fixtures; tests of other crates build power limits through `test-util` | Accepted | 2026-12-31 |

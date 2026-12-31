@@ -8,10 +8,18 @@
 //! `ExecStartPost` and, for `Type=notify`, its readiness). Resetting a unit's failed state
 //! (`ResetFailedUnit`, ADR-108) is no job. Units are named by a [`UnitName`], checked where it is
 //! made. Ports stay with the consumers (ADR-175), which implement their own over [`Systemd`].
+//!
+//! Every command waits for systemd as long as the connection's [`Bound`] allows (ADR-192, ADR-195):
+//! at most a given time, radiod's commands, or as `systemctl` waits, skein-sim's alone. A command
+//! that runs out of time fails with [`SystemdError::Timeout`] and leaves its job to systemd: the
+//! client cancels nothing, and the unit's own timeouts end what it stopped waiting for.
 
 use std::fmt;
+use std::future::Future;
+use std::io;
 use std::pin::pin;
 use std::str::FromStr;
+use std::time::Duration;
 
 use futures::{Stream, StreamExt as _};
 use skein_common::name::{TextForm, UnknownName};
@@ -22,6 +30,10 @@ use zbus::{Connection, OwnedObjectPath};
 
 /// The job mode of every job the client asks for: `systemctl`'s default.
 const JOB_MODE: &str = "replace";
+/// sd-bus's method call timeout, `BUS_DEFAULT_TIMEOUT` (systemd 262.2,
+/// `src/libsystemd/sd-bus/bus-internal.h`): how long each of `systemctl`'s D-Bus calls waits for its
+/// reply, unless `$SYSTEMD_BUS_TIMEOUT` sets another.
+pub const BUS_DEFAULT_TIMEOUT: Duration = Duration::from_secs(25);
 /// The longest unit name, its type's suffix included (systemd.unit(5), *Description*).
 const UNIT_NAME_MAX_LEN: usize = 255;
 
@@ -76,30 +88,64 @@ trait Service {
     fn result(&self) -> zbus::Result<String>;
 }
 
-/// A connection to systemd on the system bus, which starts, stops and looks at units.
+/// How long the client waits for systemd (ADR-192 item 2, ADR-195): for each command, its job and
+/// its D-Bus calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// At most this long for each command, its job and its calls together; each D-Bus call of the
+    /// connection, a consumer's own included, at most this long too (zbus's method timeout).
+    /// radiod's commands, below its watchdog's ping interval (ADR-192).
+    Within(Duration),
+    /// As `systemctl` waits: each D-Bus call at most [`BUS_DEFAULT_TIMEOUT`], and a job until it
+    /// ends, which the unit's own timeouts bound (`systemctl` waits for its jobs with no bound of
+    /// its own, systemd 262.2 `src/shared/bus-wait-for-jobs.c`). skein-sim's alone: a daemon
+    /// passes [`Within`](Self::Within), so no command outlasts its watchdog (ADR-195).
+    AsSystemctl,
+}
+
+impl Bound {
+    /// How long each D-Bus call of the connection waits for its reply.
+    #[must_use]
+    pub const fn method_timeout(self) -> Duration {
+        match self {
+            Self::Within(bound) => bound,
+            Self::AsSystemctl => BUS_DEFAULT_TIMEOUT,
+        }
+    }
+}
+
+/// A connection to systemd on the system bus, which starts, stops and looks at units, each command
+/// within the connection's [`Bound`].
 #[derive(Debug, Clone)]
 pub struct Systemd {
     connection: Connection,
     manager: ManagerProxy<'static>,
+    bound: Bound,
 }
 
 impl Systemd {
-    /// Connects to systemd and subscribes to its signals.
+    /// Connects to systemd and subscribes to its signals; each D-Bus call of the connection then
+    /// waits at most `bound`'s [method timeout](Bound::method_timeout).
     ///
     /// # Errors
-    /// [`SystemdError::Bus`] if the bus cannot be reached.
-    pub async fn connect() -> Result<Self, SystemdError> {
-        let connection = Connection::system().await?;
+    /// [`SystemdError::Bus`] if the bus cannot be reached or does not answer in time.
+    pub async fn connect(bound: Bound) -> Result<Self, SystemdError> {
+        let connection = zbus::connection::Builder::system()
+            .method_timeout(bound.method_timeout())
+            .build()
+            .await?;
         let manager = ManagerProxy::new(&connection).await?;
         manager.subscribe().await?;
         Ok(Self {
             connection,
             manager,
+            bound,
         })
     }
 
     /// The connection to the system bus, which a consumer's own proxies of other services on it
-    /// share (skein-sim's machined).
+    /// share (skein-sim's machined), with its method timeout: a call of theirs that runs out of
+    /// time fails with zbus's `InputOutput` error of kind `TimedOut`.
     #[must_use]
     pub const fn connection(&self) -> &Connection {
         &self.connection
@@ -109,45 +155,54 @@ impl Systemd {
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
-    /// [`SystemdError::NoJobResult`] if the signals ended first, or a bus error.
+    /// [`SystemdError::NoJobResult`] if the signals ended first, [`SystemdError::Timeout`] if it
+    /// outlasted the bound, or a bus error.
     pub async fn start(&self, unit: &UnitName) -> Result<(), SystemdError> {
-        self.job(unit, Job::Start).await
+        within(self.bound, Command::Start, unit, self.job(unit, Job::Start)).await
     }
 
     /// Stops `unit` and waits until it has stopped.
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
-    /// [`SystemdError::NoJobResult`] if the signals ended first, or a bus error.
+    /// [`SystemdError::NoJobResult`] if the signals ended first, [`SystemdError::Timeout`] if it
+    /// outlasted the bound, or a bus error.
     pub async fn stop(&self, unit: &UnitName) -> Result<(), SystemdError> {
-        self.job(unit, Job::Stop).await
+        within(self.bound, Command::Stop, unit, self.job(unit, Job::Stop)).await
     }
 
     /// The state `unit` is in.
     ///
     /// # Errors
-    /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
+    /// [`SystemdError::UnknownState`] for a state this systemd added, [`SystemdError::Timeout`] if
+    /// systemd did not answer within the bound, or a bus error.
     pub async fn state(&self, unit: &UnitName) -> Result<ActiveState, SystemdError> {
-        let path = self.manager.load_unit(unit.as_str()).await?;
-        let state = UnitProxy::builder(&self.connection)
-            .path(path)
-            .cache_properties(CacheProperties::No)
-            .build()
-            .await?
-            .active_state()
-            .await?;
-        state.parse().map_err(|source| SystemdError::UnknownState {
-            unit: unit.clone(),
-            source,
+        within(self.bound, Command::State, unit, async {
+            let path = self.manager.load_unit(unit.as_str()).await?;
+            let state = UnitProxy::builder(&self.connection)
+                .path(path)
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await?
+                .active_state()
+                .await?;
+            state.parse().map_err(|source| SystemdError::UnknownState {
+                unit: unit.clone(),
+                source,
+            })
         })
+        .await
     }
 
     /// Resets `unit`'s failed state and its start rate limit, as `systemctl reset-failed`.
     ///
     /// # Errors
-    /// A bus error.
+    /// [`SystemdError::Timeout`] if systemd did not answer within the bound, or a bus error.
     pub async fn reset_failed(&self, unit: &UnitName) -> Result<(), SystemdError> {
-        Ok(self.manager.reset_failed_unit(unit.as_str()).await?)
+        within(self.bound, Command::ResetFailed, unit, async {
+            Ok(self.manager.reset_failed_unit(unit.as_str()).await?)
+        })
+        .await
     }
 
     async fn job(&self, unit: &UnitName, job: Job) -> Result<(), SystemdError> {
@@ -178,6 +233,48 @@ impl Systemd {
             .result()
             .await?)
     }
+}
+
+/// The outcome of `request`, `command` on `unit`, within `bound` (ADR-192 item 2). Under
+/// [`Bound::Within`] a request still pending at the bound is dropped, and with it its `JobRemoved`
+/// signals, so a late signal of its job reaches no later command, each of which waits for its own
+/// job's ([`job_ended`]); the job goes on, and the unit's own timeouts end it. A D-Bus call that ran
+/// out of the connection's method timeout fails the command as a timeout too.
+async fn within<T>(
+    bound: Bound,
+    command: Command,
+    unit: &UnitName,
+    request: impl Future<Output = Result<T, SystemdError>>,
+) -> Result<T, SystemdError> {
+    let timeout = |bound| SystemdError::Timeout {
+        command,
+        unit: unit.clone(),
+        bound,
+    };
+    let outcome = match bound {
+        Bound::Within(limit) => match tokio::time::timeout(limit, request).await {
+            Ok(outcome) => outcome,
+            Err(_elapsed) => return Err(timeout(limit)),
+        },
+        Bound::AsSystemctl => request.await,
+    };
+    // zbus's error says no more than that the call timed out, which the timeout says with its bound.
+    outcome.map_err(|error| {
+        if is_call_timeout(&error) {
+            timeout(bound.method_timeout())
+        } else {
+            error
+        }
+    })
+}
+
+/// Whether `error` is a D-Bus call that ran out of the connection's method timeout: zbus's
+/// `InputOutput` error of kind `TimedOut` (zbus 6.11, `connection::Builder::method_timeout`).
+fn is_call_timeout(error: &SystemdError) -> bool {
+    matches!(
+        error,
+        SystemdError::Bus(zbus::Error::InputOutput(e)) if e.kind() == io::ErrorKind::TimedOut
+    )
 }
 
 /// How `job` of `unit` ended, from the manager's `JobRemoved` signals (`(job, result)`), `path`
@@ -473,6 +570,31 @@ impl fmt::Display for Job {
     }
 }
 
+/// A command of the client's, which its [`Bound`] bounds: a job, or a request that is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(VariantArray))]
+pub enum Command {
+    /// Starting a unit, a job.
+    Start,
+    /// Stopping a unit, a job.
+    Stop,
+    /// Reading a unit's state.
+    State,
+    /// Resetting a unit's failed state.
+    ResetFailed,
+}
+
+impl fmt::Display for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Start => "starting",
+            Self::Stop => "stopping",
+            Self::State => "reading the state of",
+            Self::ResetFailed => "resetting the failed state of",
+        })
+    }
+}
+
 /// A unit's `ActiveState` (`org.freedesktop.systemd1(5)`); its text form is systemd's (ADR-094).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
@@ -572,6 +694,17 @@ pub enum SystemdError {
         #[source]
         source: UnknownName,
     },
+    /// A command outlasted the connection's [`Bound`] (ADR-192 item 2): its job had not ended, or
+    /// a D-Bus call had no reply. A job goes on; the unit's own timeouts end it.
+    #[error("{command} {unit}: no answer from systemd within {bound:?}")]
+    Timeout {
+        /// The command.
+        command: Command,
+        /// The unit.
+        unit: UnitName,
+        /// How long the client waited: the bound, or a D-Bus call's method timeout.
+        bound: Duration,
+    },
 }
 
 impl SystemdError {
@@ -584,6 +717,7 @@ impl SystemdError {
             Self::UnknownJobResult { .. } => "unknown-job-result",
             Self::NoJobResult { .. } => "no-job-result",
             Self::UnknownState { .. } => "unknown-unit-state",
+            Self::Timeout { .. } => "command-timeout",
         }
     }
 }

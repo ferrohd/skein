@@ -6,7 +6,9 @@
 //! containers' adapter boots, stops and kills through the [`ContainerUnits`] port, both on
 //! systemd's client ([`Systemd`], ADR-186). A node's crash kills its container's init through
 //! machined (`org.freedesktop.machine1`'s `KillMachine`), and resets its unit's failed state
-//! (`ResetFailedUnit`, ADR-108), which are no jobs.
+//! (`ResetFailedUnit`, ADR-108), which are no jobs. The client waits as `systemctl` does
+//! (ADR-195): a D-Bus call without its reply in sd-bus's default timeout fails a client method with
+//! [`SystemdError::Timeout`], machined's with a bus error.
 
 use std::fmt;
 use std::future::Future;

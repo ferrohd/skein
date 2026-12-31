@@ -25,7 +25,7 @@ use jiff::Timestamp;
 use skein_common::config::ConfigError;
 use skein_common::identity::NodeId;
 use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};
-use skein_systemd::Systemd;
+use skein_systemd::{Bound, Systemd};
 use thiserror::Error;
 use tokio::runtime::Handle;
 use tokio::time::Instant;
@@ -397,9 +397,10 @@ pub async fn clean(paths: &Paths) -> Result<Leftovers, RunError> {
     Ok(lifecycle::clean(&mut lock, &containers, &mut namespaces, &mut medium).await?)
 }
 
-/// A connection to systemd, which every unit of a run shares.
+/// A connection to systemd, which every unit of a run shares. It waits as `systemctl` does, so the
+/// units' own timeouts bound its jobs (ADR-195): skein-sim has no watchdog to stay below.
 async fn connect() -> Result<Systemd, RunError> {
-    Systemd::connect()
+    Systemd::connect(Bound::AsSystemctl)
         .await
         .map_err(|e| RunError::Connect(e.into()))
 }
