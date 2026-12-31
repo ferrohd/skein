@@ -150,7 +150,18 @@ pub(crate) trait Announcements {
     fn announce(
         &mut self,
         eud: EudVeth,
-    ) -> impl Future<Output = Result<Announced, PortError>> + Send;
+    ) -> impl Future<Output = Result<Announced, AnnounceError>> + Send;
+}
+
+/// Why an announcement could not be sent: the [`Announcements`] port's own error.
+#[derive(Debug, Error)]
+pub(crate) enum AnnounceError {
+    /// The EUD's namespace could not be entered, or the work there could not run.
+    #[error(transparent)]
+    Netns(#[from] PortError),
+    /// The packet socket could not be made, or the kernel refused the frame.
+    #[error("node {0}'s EUD announcing itself")]
+    Send(NodeId, #[source] Errno),
 }
 
 /// What an EUD's node's translation table says of the EUD's MAC.
@@ -325,7 +336,7 @@ pub(crate) enum AnnounceProblem {
         node: NodeId,
         /// Why.
         #[source]
-        source: PortError,
+        source: AnnounceError,
     },
 }
 
@@ -388,16 +399,14 @@ impl Announcements for NetnsAnnouncements {
         })
     }
 
-    async fn announce(&mut self, eud: EudVeth) -> Result<Announced, PortError> {
+    async fn announce(&mut self, eud: EudVeth) -> Result<Announced, AnnounceError> {
         let end = eud.eud_end();
         let node = eud.node();
         let frame = announcement(end.address(), eud_address(node));
         let name = end.name();
         let entrance = self.entrances.get(Netns::Eud(node))?;
-        in_netns(entrance, move |_| {
-            send(name.as_str(), &frame).map_err(|errno| PortError::Announce(node, errno.into()))
-        })
-        .await
+        let sent = in_netns(entrance, move |_| Ok(send(name.as_str(), &frame))).await?;
+        sent.map_err(|errno| AnnounceError::Send(node, errno))
     }
 }
 

@@ -142,7 +142,7 @@ impl Announcements for FakeAnnouncements {
     fn announce(
         &mut self,
         eud: EudVeth,
-    ) -> impl Future<Output = Result<Announced, PortError>> + Send {
+    ) -> impl Future<Output = Result<Announced, AnnounceError>> + Send {
         let period = self.period();
         self.transcript.record(Call::Announce(period, eud.node()));
         future::ready(Ok(if (self.script(eud.node()).plugged)(period) {
@@ -280,9 +280,17 @@ fn every_problem_has_its_own_kind() {
         .kind(),
         AnnounceProblem::Send {
             node: node_id(1),
-            source: source(),
+            source: source().into(),
         }
         .kind(),
     ];
     assert_eq!(kinds, ["announce-open", "announce-table", "announce-send"]);
+}
+
+#[test]
+fn an_announcement_that_cannot_be_sent_names_its_node_and_keeps_the_kernels_errno() {
+    let failed = AnnounceError::Send(node_id(4), Errno::ENETUNREACH);
+    assert_eq!(failed.to_string(), "node 4's EUD announcing itself");
+    let source = std::error::Error::source(&failed).map(ToString::to_string);
+    assert_eq!(source, Some(Errno::ENETUNREACH.to_string()));
 }

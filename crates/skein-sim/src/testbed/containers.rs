@@ -39,7 +39,7 @@ use tracing::{debug, warn};
 use super::node_system::NodeSystem;
 use super::plan::{Netns, NodeContainer};
 use super::ports::{ContainerPower, Containers, FileAction, LeftoverContainers, PortError};
-use super::units::{Unit, Units};
+use super::units::ContainerUnits;
 use crate::fs::{
     FileMode, blocking, create_new_with, list_names, remove_all_if_there, remove_if_there,
 };
@@ -129,7 +129,7 @@ pub(crate) struct NodeContainers<U> {
     netns: PathBuf,
 }
 
-impl<U: Units + Sync> NodeContainers<U> {
+impl<U: ContainerUnits + Sync> NodeContainers<U> {
     /// The containers, controlled through `units`, with their files at `paths`, run in the node
     /// namespaces at `netns`.
     #[must_use]
@@ -143,7 +143,7 @@ impl<U: Units + Sync> NodeContainers<U> {
 
     /// Stops the node's container, then removes its files.
     async fn stop_and_remove(&self, node: NodeId) -> Result<(), PortError> {
-        self.units.stop(Unit::Container(node)).await?;
+        self.units.stop(node).await?;
         let paths = self.paths.clone();
         blocking(move || remove_files(&paths, node)).await
     }
@@ -155,7 +155,7 @@ pub(crate) struct PreparedContainer {
     node: NodeId,
 }
 
-impl<U: Units + Sync> Containers for NodeContainers<U> {
+impl<U: ContainerUnits + Sync> Containers for NodeContainers<U> {
     type Prepared = PreparedContainer;
 
     async fn prepare(&self, container: NodeContainer<'_>) -> Result<PreparedContainer, PortError> {
@@ -168,7 +168,7 @@ impl<U: Units + Sync> Containers for NodeContainers<U> {
 
     async fn boot(&self, container: &PreparedContainer) -> Result<(), PortError> {
         let node = container.node;
-        self.units.start(Unit::Container(node)).await?;
+        self.units.start(node).await?;
         debug!(%node, "container booted");
         Ok(())
     }
@@ -178,25 +178,25 @@ impl<U: Units + Sync> Containers for NodeContainers<U> {
     }
 }
 
-impl<U: Units + Sync> ContainerPower for NodeContainers<U> {
+impl<U: ContainerUnits + Sync> ContainerPower for NodeContainers<U> {
     async fn shut_down(&self, container: &PreparedContainer) -> Result<(), PortError> {
         let node = container.node;
-        self.units.stop(Unit::Container(node)).await?;
+        self.units.stop(node).await?;
         debug!(%node, "container shut down");
         Ok(())
     }
 
     async fn crash(&self, container: &PreparedContainer) -> Result<(), PortError> {
-        let unit = Unit::Container(container.node);
-        self.units.kill_container(container.node).await?;
-        self.units.stop(unit).await?;
-        self.units.reset_failed(unit).await?;
+        let node = container.node;
+        self.units.kill(node).await?;
+        self.units.stop(node).await?;
+        self.units.reset_failed(node).await?;
         debug!(node = %container.node, "container crashed");
         Ok(())
     }
 }
 
-impl<U: Units + Sync> LeftoverContainers for NodeContainers<U> {
+impl<U: ContainerUnits + Sync> LeftoverContainers for NodeContainers<U> {
     async fn list(&self) -> Result<Vec<NodeId>, PortError> {
         let paths = self.paths.clone();
         blocking(move || list(&paths)).await

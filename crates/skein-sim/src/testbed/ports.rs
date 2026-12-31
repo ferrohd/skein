@@ -246,10 +246,10 @@ pub(crate) struct Entrances(BTreeMap<Netns, Entrance>);
 impl Entrances {
     /// The entrances of `namespaces`.
     #[must_use]
-    pub(crate) fn of(namespaces: &[NetnsFd]) -> Self {
+    pub(crate) fn of<'a>(namespaces: impl IntoIterator<Item = &'a NetnsFd>) -> Self {
         Self(
             namespaces
-                .iter()
+                .into_iter()
                 .map(|held| (held.netns, held.entrance()))
                 .collect(),
         )
@@ -298,8 +298,8 @@ impl InNetns for NodeBed {
 }
 
 /// `what` with the namespace it goes in, held open: a port given one acts on `what` in its own
-/// namespace and no other. Only [`NetnsFd::place`] and [`place_among`] pair them, once they found
-/// that the two agree, and a placed node gives its EUD port ([`Placed::eud_port`]).
+/// namespace and no other. Only [`NetnsFd::place`] pairs them, once it found that the two agree,
+/// and a placed node gives its EUD port ([`Placed::eud_port`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Placed<'a, T> {
     what: T,
@@ -336,13 +336,6 @@ impl<'a> Placed<'a, &'a NodeBed> {
             netns: self.netns,
         })
     }
-}
-
-/// `what` in its own namespace among `namespaces`, if the run holds it.
-pub(crate) fn place_among<T: InNetns>(namespaces: &[NetnsFd], what: T) -> Option<Placed<'_, T>> {
-    let own = what.netns();
-    let netns = namespaces.iter().find(|held| held.netns == own)?;
-    Some(Placed { what, netns })
 }
 
 /// A node's EUD link with the namespaces of its ends, each its own: only [`PlacedVeth::new`] makes
@@ -648,9 +641,6 @@ pub enum PortError {
     /// A unit that should be stopped runs: something other than skein-sim started it.
     #[error("{0} is already running")]
     AlreadyRunning(Unit),
-    /// A node's EUD could not announce itself (ADR-132).
-    #[error("node {0}'s EUD announcing itself")]
-    Announce(NodeId, #[source] io::Error),
     /// What the port would act on is not in the namespace it was given.
     #[error("the wrong network namespace")]
     Misplaced(#[from] Misplaced),
@@ -673,7 +663,6 @@ impl PortError {
             Self::NameTaken(_) => "name-taken",
             Self::Systemd(e) => e.kind(),
             Self::AlreadyRunning(_) => "already-running",
-            Self::Announce(..) => "announce",
             Self::Misplaced(_) => "misplaced",
         }
     }
@@ -826,35 +815,6 @@ mod tests {
             PlacedVeth::new(link, &node_fd, &eud_fd).map(drop),
             Err(Misplaced { own, given })
         );
-    }
-
-    #[rstest]
-    #[case::node_1s_euds_end(
-        EudVeth::new(node_id(1), EudLink::Detached).eud_end(),
-        Some(Netns::Eud(node_id(1)))
-    )]
-    #[case::node_4s_eud_port(
-        EudVeth::new(node_id(4), EudLink::Attached).node_end(),
-        Some(Netns::Node(node_id(4)))
-    )]
-    #[case::node_4s_euds_end_in_no_namespace_held(
-        EudVeth::new(node_id(4), EudLink::Attached).eud_end(),
-        None
-    )]
-    fn what_goes_in_a_namespace_is_found_in_its_own_among_those_held_or_nowhere(
-        #[case] end: VethEnd,
-        #[case] expected: Option<Netns>,
-    ) {
-        let held: Vec<NetnsFd> = [
-            Netns::Node(node_id(1)),
-            Netns::Eud(node_id(1)),
-            Netns::Node(node_id(4)),
-        ]
-        .into_iter()
-        .map(NetnsFd::fake)
-        .collect();
-        let found = |end: VethEnd| place_among(&held, end).map(|end| end.netns().netns());
-        assert_eq!(found(end), expected);
     }
 
     #[test]

@@ -485,6 +485,7 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each(#[case] failing: Vec<Ca
 #[case::set_links(Step::SetLinks)]
 #[case::prepare_container(Step::PrepareContainer(node_id(4)))]
 #[case::boot_container(Step::BootContainer(node_id(4)))]
+#[case::place_events(Step::PlaceEvents)]
 fn every_step_says_what_it_does_and_what_it_acts_on(#[case] step: Step) {
     let text = match step {
         Step::StartMedium => "starting the medium (wmediumd)",
@@ -496,6 +497,7 @@ fn every_step_says_what_it_does_and_what_it_acts_on(#[case] step: Step) {
         Step::SetLinks => "setting every link's SNR in the medium",
         Step::PrepareContainer(_) => "writing the files of the container of node 4",
         Step::BootContainer(_) => "booting the container of node 4",
+        Step::PlaceEvents => "placing the run's events on the testbed's nodes",
     };
     assert_eq!(step.to_string(), text);
 }
