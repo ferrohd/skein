@@ -15,3 +15,9 @@
 
 # #791 (S3.16f): the validator moved out of skein-common into skein-config.
 562b32905814c4f0db47181f7ed412fad2da1ee7
+
+# #804 (S3.16g): the node settings moved out of skein-common into skein-settings.
+f3809cce0faeca7490cbe4f503bb8d9dd2a10fd9
+
+# #806 (S3.16h): the profile data moved out of skein-common into skein-profiles.
+ac238b45647d5fbac4a381d2b9af4e7109dc286c
