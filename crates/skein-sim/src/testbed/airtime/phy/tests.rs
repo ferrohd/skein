@@ -341,13 +341,13 @@ fn the_legacy_rates_are_declared_in_the_order_of_hwsims_rate_table() {
 }
 
 #[test]
-fn a_basic_rate_must_be_a_legacy_rate() {
+fn a_basic_rate_must_be_a_legacy_rate_and_each_counts_once_whatever_its_place() {
     assert_eq!(BasicRates::of_mbps([6, 7]), Err(UnknownBasicRate(7)));
     assert_eq!(
-        basic(&[1, 11, 54]),
+        basic(&[11, 54, 1, 11]),
         BasicRates {
-            dsss: vec![Dsss::Mbps1, Dsss::Mbps11],
-            ofdm: vec![Ofdm::Mbps54],
+            dsss: BTreeSet::from([Dsss::Mbps1, Dsss::Mbps11]),
+            ofdm: BTreeSet::from([Ofdm::Mbps54]),
         }
     );
 }

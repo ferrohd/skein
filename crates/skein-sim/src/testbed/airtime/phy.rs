@@ -17,6 +17,7 @@
 //! [`Rate::decode`] makes one, so its TXTIME follows its own band's rules, and an HT or VHT one
 //! holds its `N_DBPS`, whole and above 0, so its TXTIME is always defined.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::num::{NonZeroU8, NonZeroU64};
 use std::time::Duration;
@@ -65,8 +66,9 @@ const TAIL_BITS: u64 = 6;
 const SYMBOL_US: u64 = 4;
 /// The signal extension of an ERP-OFDM or HT PPDU on 2.4 GHz (µs) (18.3.2.4, 19.4.3).
 const SIGNAL_EXTENSION_US: u64 = 6;
-/// A VHT PSDU is an A-MPDU: the MPDU's delimiter, then padding to 4 octets (21.4.3).
+/// A VHT PSDU is an A-MPDU: the MPDU's delimiter before the MPDU (21.4.3).
 const MPDU_DELIMITER: Octets = Octets::new(4);
+/// The word an A-MPDU subframe is padded to (21.4.3): 4 octets.
 const A_MPDU_WORD: NonZeroU64 = nonzero(4);
 /// A DSSS PPDU's long and short preamble and header (µs) (15.3.6, 16.2.4).
 const DSSS_LONG_PREAMBLE_US: u64 = 192;
@@ -777,15 +779,7 @@ impl Rate {
     pub(crate) fn response(self, basic: &BasicRates) -> Self {
         let phy = match self.phy {
             Phy::Dsss(DsssRate { rate, preamble }) => {
-                // Every DSSS and HR/DSSS rate is mandatory: one at or below the frame's always is.
-                let rate = basic
-                    .dsss
-                    .iter()
-                    .copied()
-                    .filter(|&basic| basic <= rate)
-                    .max()
-                    .unwrap_or(rate);
-                Phy::Dsss(DsssRate::new(rate, preamble))
+                Phy::Dsss(DsssRate::new(basic.dsss_at_most(rate), preamble))
             }
             Phy::Ofdm(rate) => Phy::Ofdm(basic.ofdm_at_most(rate)),
             Phy::Ht(HtRate { mcs, .. }) => Phy::Ofdm(basic.ofdm_at_most(mcs.row().reference)),
@@ -847,11 +841,12 @@ pub(crate) const fn sifs(spectrum: Spectrum) -> Duration {
     })
 }
 
-/// A BSS's basic rates (the profile's `basic_rates_mbps`, 04 §4.1): those a control response may use.
+/// A BSS's basic rates (the profile's `basic_rates_mbps`, 04 §4.1): those a control response may use,
+/// each once, ordered by speed, as the response takes the highest at or below a rate.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct BasicRates {
-    dsss: Vec<Dsss>,
-    ofdm: Vec<Ofdm>,
+    dsss: BTreeSet<Dsss>,
+    ofdm: BTreeSet<Ofdm>,
 }
 
 /// A basic rate that is no legacy rate of 802.11.
@@ -868,22 +863,40 @@ impl BasicRates {
         let mut rates = Self::default();
         for value in mbps {
             match value {
-                1 => rates.dsss.push(Dsss::Mbps1),
-                2 => rates.dsss.push(Dsss::Mbps2),
-                11 => rates.dsss.push(Dsss::Mbps11),
+                1 => rates.dsss.insert(Dsss::Mbps1),
+                2 => rates.dsss.insert(Dsss::Mbps2),
+                11 => rates.dsss.insert(Dsss::Mbps11),
                 _ => rates
                     .ofdm
-                    .push(Ofdm::of_mbps(value).ok_or(UnknownBasicRate(value))?),
-            }
+                    .insert(Ofdm::of_mbps(value).ok_or(UnknownBasicRate(value))?),
+            };
         }
         Ok(rates)
     }
 
+    /// The highest basic DSSS or HR/DSSS rate at or below `rate`, else `rate`: every one is
+    /// mandatory (16.3.1).
+    fn dsss_at_most(&self, rate: Dsss) -> Dsss {
+        self.dsss
+            .range(..=rate)
+            .next_back()
+            .copied()
+            .unwrap_or(rate)
+    }
+
     /// The highest basic OFDM rate at or below `rate`, else the highest mandatory one.
     fn ofdm_at_most(&self, rate: Ofdm) -> Ofdm {
-        let at_most = |rates: &[Ofdm]| rates.iter().copied().filter(|&r| r <= rate).max();
-        at_most(&self.ofdm)
-            .or_else(|| at_most(&Ofdm::MANDATORY))
+        self.ofdm
+            .range(..=rate)
+            .next_back()
+            .copied()
+            .or_else(|| {
+                Ofdm::MANDATORY
+                    .iter()
+                    .copied()
+                    .filter(|&mandatory| mandatory <= rate)
+                    .max()
+            })
             .unwrap_or(Ofdm::Mbps6)
     }
 }

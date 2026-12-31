@@ -55,7 +55,7 @@ impl From<u16> for Octets {
 
 /// A second of the run: its n-th, from t = n s to t = n + 1 s, which a frame that starts in it
 /// counts in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct RunSecond(u64);
 
 impl RunSecond {
