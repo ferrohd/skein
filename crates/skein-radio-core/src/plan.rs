@@ -23,8 +23,9 @@
 //! item 1). A stop that is due and the card's settings come all the same, and with nothing else to
 //! do the band's reason is `link-unread` (ADR-225 items 1 and 2). A running band whose formula
 //! level falls below the level in force is stopped while its link is unread, as the lower level
-//! cannot be set on its interface (ADR-225 item 3). One function, `in_order`, sets that order. A failed TX power leaves its band unstarted: the shell
-//! runs none of a band's actions after one that fails.
+//! cannot be set on its interface (ADR-225 item 3). One function, `in_order`, sets that order. A
+//! failed TX power leaves its band unstarted: the shell runs none of a band's actions after one
+//! that fails.
 //!
 //! What a band's plan compares (ADR-115's follow-up): the desired plan with the one radiod started
 //! the band with, part by part ([`PlanChange`]), the passphrase by skein-passphrase's
@@ -651,8 +652,9 @@ fn stop_while_link_unread<R: BandRules>(
 
 /// The TX power level in force on a band as far as radiod knows it (ADR-225 item 3): the one it
 /// set last on the band's interface, before a start that did not report done too, or, on a band
-/// the shell adopted, which records none (ADR-191 item 1), the formula's level of the plan it was
-/// adopted with, at the card's maximum `card_max`.
+/// the shell adopted on an interface radiod did not set a level on (ADR-191 item 1), or one
+/// started at the driver's default (L5), the formula's level of its plan, at the card's maximum
+/// `card_max`.
 fn level_in_force<R: BandRules>(
     applied: &Applied<config::Plan<R>>,
     card_max: Reading<TxLevel>,

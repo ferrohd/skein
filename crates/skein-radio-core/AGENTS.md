@@ -30,8 +30,9 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   power, a start or `mesh_nolearn` planned (ADR-217): unread is not absent, and a creation over an interface that
   exists fails at every trigger. A stop that is due and the card's settings still come; a band left nothing else is
   `link-unread`, a running one too. A band with an interface whose unit may run and whose formula level is below the
-  level radiod knows to be in force (the one it set last on the interface, or, on an adopted band, the formula's level
-  of its plan) is stopped while its link is unread, as the lower level cannot be set (ADR-225, risk:high).
+  level radiod knows to be in force (the one it set last on the interface, or, on a band adopted on an interface
+  radiod set none on, the formula's level of its plan) is stopped while its link is unread, as the lower level cannot
+  be set (ADR-225, risk:high).
   The TX power is set before every start, except where the formula's only term is the unread card maximum (05 §6.2,
   L5; no shipped profile reaches it). A level set before a start that did not report done is kept as the interface's
   level in force, for the TX-power stop alone: it never lets a start skip its set, as every start sets it again
@@ -60,11 +61,12 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   its unit possibly running (read running, or unread): it is stopped, an unread one at every trigger. A failed unit of
   a down band runs nothing and is not stopped.
 - A band radiod has no record of starting is recorded as started only when the shell adopted it (`Adopted`, ADR-191):
-  with the plan the shell's check passed for and no TX power, so the TX power reconciles. Otherwise an interface it did
-  not create is `unrecorded` and starts again. An adoption replaces no record of a start, and one whose own readings
-  do not show its interface and its unit running is refused (ADR-191 item 1); the status says what each adoption came
-  to. The core never makes an `Adopted` from its own state; from S3.04 its only constructor is the core's adoption
-  decision over the shell's reads (ADR-197).
+  with the plan the shell's check passed for and no TX power, so the TX power reconciles, or, on radiod's own
+  interface, the level radiod set on it (ADR-225). Otherwise an interface it did not create is `unrecorded` and starts
+  again. An adoption replaces no record of a start, and one whose own readings do not show its interface and its unit
+  running is refused (ADR-191 item 1); the status says what each adoption came to. The core never makes an `Adopted`
+  from its own state; from S3.04 its only constructor is the core's adoption decision over the shell's reads
+  (ADR-197).
 - A mounting change touches `mesh5` only, an antenna change only that band's TX power, and a changed passphrase
   starts every running band again (05 §5.3, ADR-115's follow-up).
 - Readings are compared exactly, in their units' own rounding (ADR-183 item 5).

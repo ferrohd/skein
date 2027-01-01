@@ -711,6 +711,38 @@ fn start_timed_out(node_toml: &str) -> Observed {
     observed
 }
 
+/// ADR-225 item 3: the shell adopts a start that timed out and came up (ADR-191, ADR-192), here
+/// after an `/apply` that raised the antenna gain, and the record keeps the level radiod set on
+/// its own interface. So while the link is unread the band is stopped for the lower level, though
+/// the adopted plan's formula gives that lower level.
+#[test]
+fn an_adopted_start_that_timed_out_keeps_its_level_and_is_stopped_for_a_lower_one() {
+    let lower = testing::desired(&ground_with(HIGHER_GAIN));
+    let mut observed = start_timed_out(GROUND);
+    let running = Readings {
+        unit: RUNNING,
+        ..JOINED
+    };
+    let adoptions = observed.observe(
+        Observation::new(PerBand::new(running, running))
+            .adopting_mesh24(Adopted::checked(testing::mesh24_plan(&lower).clone())),
+    );
+    assert_eq!(adoptions, PerBand::new(Some(Adoption::Recorded), None));
+    assert_eq!(
+        observed.mesh24().applied().as_ref().map(|_| ()),
+        Applied::Started {
+            plan: (),
+            tx_power: Some(TxLevel::from_dbm(15))
+        }
+    );
+    observed.read(PerBand::new(unread_with(RUNNING), JOINED));
+    let plan = plan_of(&lower, &observed);
+    assert_eq!(
+        lines(plan.mesh24()),
+        to_strings(&["stop: tx-power-lowered (15 dBm to 13 dBm)"])
+    );
+}
+
 /// ADR-193 item 2: the level radiod recorded on the interface of a start that did not report done
 /// (ADR-225 item 3) never lets the next start skip its set, though it is the formula's level.
 #[test]
@@ -746,8 +778,9 @@ const HIGHER_GAIN: &str = "[radio.mesh24]\nantenna_gain_dbi = 7.0\n";
 /// `/apply` that raises the antenna gain (05 §5.3), it is stopped through its unit, and starts
 /// again at the new level, set before the join, once its link is read (ADR-193). The level in
 /// force is the one radiod set last on the band's interface, before a start that timed out too,
-/// or, on a band the shell adopted, which records none, the formula's level of the plan it was
-/// adopted with. A card's maximum read below it stops the band too, the safe direction. An equal or higher level stops nothing, and nor does a lower one where the unit
+/// or, on a band the shell adopted on an interface radiod did not set a level on, the formula's
+/// level of the plan it was adopted with. A card's maximum read below it stops the band too, the
+/// safe direction. An equal or higher level stops nothing, and nor does a lower one where the unit
 /// is read stopped: nothing transmits. With the card's maximum unread, the formula gives 15 dBm.
 #[rstest]
 #[case::a_lower_level(

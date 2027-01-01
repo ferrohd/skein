@@ -437,12 +437,14 @@ impl<P> ObservedBand<P> {
     /// (ADR-191 item 1): started with the plan the shell's check passed for, and no TX power, so
     /// the TX power reconciles from its read-back after the join, or is set before it. Only a
     /// band radiod has no record of starting is adopted, which includes one whose interface
-    /// radiod created (its start may have failed while the unit still came up, ADR-192); a start
-    /// radiod recorded stands, as it knows the level radiod set. An adoption whose own readings
-    /// do not show the band's interface and its unit running contradicts ADR-191 item 1 and is
-    /// refused: the band is then planned as one radiod has no record of. "Running" is the core's
-    /// `UnitState::Running`, which also covers `activating` and `deactivating`, which ADR-191
-    /// item 1's "active" would refuse; ADR-197's check in S3.04 takes the full `ActiveState`.
+    /// radiod created (its start may have failed while the unit still came up, ADR-192): on an
+    /// interface radiod set a level on, the record keeps that level, the one in force (ADR-225
+    /// item 3). A start radiod recorded stands, as it knows the level radiod set. An adoption
+    /// whose own readings do not show the band's interface and its unit running contradicts
+    /// ADR-191 item 1 and is refused: the band is then planned as one radiod has no record of.
+    /// "Running" is the core's `UnitState::Running`, which also covers `activating` and
+    /// `deactivating`, which ADR-191 item 1's "active" would refuse; ADR-197's check in S3.04
+    /// takes the full `ActiveState`.
     fn adopt(&mut self, adopted: Adopted<P>) -> Adoption {
         let interface = match self.readings.link {
             Reading::Known(MeshLink::NotJoined(_) | MeshLink::Joined(_)) => Ok(()),
@@ -456,6 +458,12 @@ impl<P> ObservedBand<P> {
             }
             Reading::Unknown => Err(Adoption::UnitUnread),
         };
+        // radiod set it on its own interface: the level in force, as for a start it recorded
+        // (ADR-225 item 3).
+        let kept = match &self.applied {
+            Applied::InterfaceCreated { tx_power } => *tx_power,
+            Applied::Stopped | Applied::Started { .. } => None,
+        };
         match (&self.applied, interface.and(unit)) {
             (
                 Applied::Started {
@@ -468,7 +476,7 @@ impl<P> ObservedBand<P> {
             (Applied::Stopped | Applied::InterfaceCreated { .. }, Ok(())) => {
                 self.applied = Applied::Started {
                     plan: *adopted.plan,
-                    tx_power: None,
+                    tx_power: kept,
                 };
                 Adoption::Recorded
             }

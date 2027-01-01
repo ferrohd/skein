@@ -113,9 +113,8 @@ pub enum StopReason {
     /// Its unit may run on its interface, the formula now gives a lower TX power than the level
     /// radiod knows to be in force (its antenna data or power request changed, 05 §5.3, or its
     /// card's maximum reads lower), and its link is unread, so the level cannot be set on its
-    /// interface. The stop goes through its unit, not the
-    /// interface, and the band starts again at the formula's level, set before the join (ADR-193),
-    /// once the link is read (ADR-225 item 3).
+    /// interface. The stop goes through its unit, not the interface, and the band starts again at
+    /// the formula's level, set before the join (ADR-193), once the link is read (ADR-225 item 3).
     #[strum_discriminants(strum(to_string = "tx-power-lowered"))]
     TxPowerLowered(TxLevelDrop),
 }

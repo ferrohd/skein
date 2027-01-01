@@ -805,7 +805,8 @@ fn an_adopted_band_its_verdict_keeps_down_is_stopped() {
 }
 
 /// A band whose interface radiod created but whose start it has no record of (the start
-/// failed, and the unit came up all the same, ADR-192) is adopted: radiod never started it.
+/// failed, and the unit came up all the same, ADR-192) is adopted: radiod never started it. The
+/// level radiod set on that interface stays the one in force (ADR-225 item 3).
 #[test]
 fn a_band_whose_interface_radiod_created_is_adopted() {
     let t0 = testing::start();
@@ -833,6 +834,14 @@ fn a_band_whose_interface_radiod_created_is_adopted() {
     assert_eq!(
         step.outcome(),
         &Outcome::NothingToDo(PerBand::new(Settled::Runs, Settled::Runs))
+    );
+    // The level radiod set on its own interface stays the one in force (ADR-225 item 3).
+    assert_eq!(
+        core.status().bands[Band::Mesh24].applied,
+        Applied::Started {
+            plan: (),
+            tx_power: Some(TxLevel::from_dbm(15))
+        }
     );
 }
 
