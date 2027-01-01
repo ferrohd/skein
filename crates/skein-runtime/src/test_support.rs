@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Helpers of this crate's own tests of the server and the client: an API with a daemon's routes.
+//! Helpers of this crate's own tests of the server and the client.
 
 use axum::Router;
 use tokio::sync::watch;

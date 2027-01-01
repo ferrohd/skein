@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A request sent again until its reply or a failure the rules never send again (ADR-184 item 4,
-//! amended by ADR-207): [`Backoff`]'s delays, one table per phase of an attempt
-//! ([`Retry::after_open`], [`Retry::after_exchange`], [`plain_post_exchange`]), and
-//! [`Client::send_retrying`], which runs them: a plain POST's connection is opened again, the
-//! request itself exchanged once.
+//! amended by ADR-207; a POST with any precondition is ADR-207's conditional POST, ADR-222 item
+//! 5): [`Backoff`]'s delays, one table per phase of an attempt ([`Retry::after_open`],
+//! [`Retry::after_exchange`], [`plain_post_exchange`]), and [`Client::send_retrying`], which runs
+//! them: a plain POST's connection is opened again, the request itself exchanged once.
 
-use std::iter::FusedIterator;
 use std::time::Duration;
 
 use skein_common::error::{ErrorChain, HasKind, is_kind};
@@ -63,26 +62,12 @@ impl Backoff {
     }
 }
 
-impl Iterator for Backoff {
-    type Item = Duration;
-
-    fn next(&mut self) -> Option<Duration> {
-        Some(self.next_delay())
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (usize::MAX, None)
-    }
-}
-
-impl FusedIterator for Backoff {}
-
 /// Whether a request may reach its peer twice (ADR-184 item 4, ADR-207; RFC 9110 §9.2.2).
 #[derive(Debug, Clone, Copy)]
 enum RequestClass {
     /// GET and PUT, which can be repeated, and a POST with any precondition (`If-Match` or
-    /// `If-None-Match: *`), whose repeat after a lost reply gets 412 once the first has run
-    /// (ADR-182 item 4, ADR-207).
+    /// `If-None-Match: *`), ADR-207's conditional POST (ADR-222 item 5), whose repeat after a lost
+    /// reply gets 412 once the first has run (ADR-182 item 4).
     Idempotent,
     /// A plain POST, which may have run already when its reply is lost.
     PlainPost,
@@ -143,7 +128,8 @@ pub enum Never {
     PlainPost,
     /// A failure no request is tried again after: an answer (412, another 4xx or 5xx), or a
     /// failure a repeat would meet again (another connect failure, a broken exchange, a reply over
-    /// the limit). After its exchange, the request may have run.
+    /// the limit). After its exchange, the request may have run: a 412 after retries may answer
+    /// the request's own first attempt, which ran while its reply was lost.
     #[strum(to_string = "final")]
     Final,
 }
@@ -183,16 +169,12 @@ impl Retry {
 }
 
 /// Why a plain POST whose exchange failed with `kind` is not sent again: its connection opened,
-/// so the failure never says that no peer listened.
+/// so the failure never says that no peer listened. Where an idempotent request would be sent
+/// again, it is the plain POST's rule that stops it.
 const fn plain_post_exchange(kind: ExchangeErrorKind) -> Never {
-    match kind {
-        ExchangeErrorKind::ClosedBeforeReply
-        | ExchangeErrorKind::Timeout
-        | ExchangeErrorKind::Unavailable => Never::PlainPost,
-        ExchangeErrorKind::Transport
-        | ExchangeErrorKind::PreconditionFailed
-        | ExchangeErrorKind::Status
-        | ExchangeErrorKind::TooLarge => Never::Final,
+    match Retry::after_exchange(kind) {
+        Retry::Again(_) => Never::PlainPost,
+        Retry::Never(why) => why,
     }
 }
 
@@ -212,14 +194,14 @@ impl Client {
         let mut attempts = Attempts::new(self, request);
         let reply = match attempts.class {
             RequestClass::Idempotent => loop {
-                let opened = self.open_retrying(&mut attempts).await?;
+                let opened = attempts.open().await?;
                 match opened.exchange(request).await {
                     Ok(reply) => break reply,
                     Err(error) => attempts.after_exchange(error).await?,
                 }
             },
             RequestClass::PlainPost => {
-                let opened = self.open_retrying(&mut attempts).await?;
+                let opened = attempts.open().await?;
                 opened
                     .exchange(request)
                     .await
@@ -229,16 +211,15 @@ impl Client {
         attempts.answered();
         Ok(reply)
     }
+}
 
-    /// A connection to the peer, opened again as the rules allow.
-    async fn open_retrying(&self, attempts: &mut Attempts<'_>) -> Result<Opened, NotRetried> {
-        loop {
-            match self.open().await {
-                Ok(opened) => return Ok(opened),
-                Err(error) => attempts.after_open(error).await?,
-            }
-        }
-    }
+/// A failed phase of an attempt, borrowed for its log line.
+#[derive(Debug, Clone, Copy)]
+enum Failed<'e> {
+    /// The connection did not open.
+    Open(&'e OpenError),
+    /// The exchange failed.
+    Exchange(&'e ExchangeError),
 }
 
 /// A request's retries: its client and request, which its log lines name, its class, its retries
@@ -263,17 +244,22 @@ impl<'a> Attempts<'a> {
         }
     }
 
+    /// A connection to the peer, opened again as the rules allow.
+    async fn open(&mut self) -> Result<Opened, NotRetried> {
+        loop {
+            match self.client.open().await {
+                Ok(opened) => return Ok(opened),
+                Err(error) => self.after_open(error).await?,
+            }
+        }
+    }
+
     /// After a connection that did not open with `error`: the next delay slept and the retry
     /// counted, if the rules open it again.
     async fn after_open(&mut self, error: OpenError) -> Result<(), NotRetried> {
         match Retry::after_open(self.class, error.kind()) {
             Retry::Again(why) => {
-                self.log_retry(
-                    why,
-                    &error,
-                    error.kind().into(),
-                    "opening the connection again",
-                );
+                self.log_retry(why, Failed::Open(&error));
                 drop(error);
                 self.wait_for_the_next_delay().await;
                 self.retries = self.retries.saturating_add(1);
@@ -288,8 +274,7 @@ impl<'a> Attempts<'a> {
     async fn after_exchange(&mut self, error: ExchangeError) -> Result<(), NotRetried> {
         match Retry::after_exchange(error.kind()) {
             Retry::Again(why) => {
-                let error = self.client.exchange_failed(error);
-                self.log_retry(why, &error, error.kind(), "sending the request again");
+                self.log_retry(why, Failed::Exchange(&error));
                 // The failure, whose body may be up to 2 MiB, is dropped before the sleep.
                 drop(error);
                 self.wait_for_the_next_delay().await;
@@ -319,23 +304,31 @@ impl<'a> Attempts<'a> {
     }
 
     /// Logs a retry: the first at warn level, the next at debug, each with the peer's socket, the
-    /// request's method and route, the failure's kind and chain, and why the phase is tried
+    /// request's method and route, the failed phase's kind and error chain, and why it is tried
     /// again. The fields are formatted for a line written only, never for a request that needs no
     /// retry (`obs-log-overhead`).
-    fn log_retry(
-        &self,
-        why: Again,
-        error: &(dyn std::error::Error + 'static),
-        kind: AttemptErrorKind,
-        what: &'static str,
-    ) {
+    fn log_retry(&self, why: Again, failed: Failed<'_>) {
         let socket = self.client.socket().as_path().display();
         let method = self.request.method();
         let path = self.request.path().as_str();
-        if self.retries == 0 {
-            warn!(%socket, %method, path, %kind, reason = %why, error = %ErrorChain(error), "{what}");
-        } else {
-            debug!(%socket, %method, path, %kind, reason = %why, retries = self.retries, error = %ErrorChain(error), "{what}");
+        let retries = self.retries;
+        match failed {
+            Failed::Open(error) if retries == 0 => {
+                let kind = error.kind();
+                warn!(%socket, %method, path, %kind, reason = %why, error = %ErrorChain(error), "opening the connection again");
+            }
+            Failed::Open(error) => {
+                let kind = error.kind();
+                debug!(%socket, %method, path, %kind, reason = %why, retries, error = %ErrorChain(error), "opening the connection again");
+            }
+            Failed::Exchange(error) if retries == 0 => {
+                let kind = error.kind();
+                warn!(%socket, %method, path, %kind, reason = %why, error = %ErrorChain(error), "sending the request again");
+            }
+            Failed::Exchange(error) => {
+                let kind = error.kind();
+                debug!(%socket, %method, path, %kind, reason = %why, retries, error = %ErrorChain(error), "sending the request again");
+            }
         }
     }
 
@@ -380,7 +373,8 @@ impl NotRetried {
         self.why
     }
 
-    /// The retries before it.
+    /// The retries before it. After retries, a 412 may answer the request's own first attempt,
+    /// which ran while its reply was lost ([`Never::Final`]).
     #[must_use]
     pub const fn retries(&self) -> u32 {
         self.retries

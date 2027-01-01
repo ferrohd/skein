@@ -7,6 +7,8 @@
 
 use std::convert::Infallible;
 use std::fmt::Write as _;
+use std::future::Future;
+use std::iter;
 use std::os::unix::net::UnixListener as StdListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -121,9 +123,32 @@ fn served_after(
     })
 }
 
+/// `work`'s output, run on a paused current-thread runtime, and what it logged at debug level and
+/// above: each line without its time, and `socket`'s temporary path as `[socket]`, what stays from
+/// run to run.
+fn logged_on_paused_time<T>(socket: &TempSocket, work: impl Future<Output = T>) -> (T, String) {
+    let mut output = None;
+    let log = logged_from(Level::DEBUG, || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a runtime");
+        output = Some(runtime.block_on(work));
+    });
+    let socket_path = socket.path().as_path().display().to_string();
+    let lines: Vec<String> = log
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(_time, line)| line.trim_start().replace(&socket_path, "[socket]"))
+        .collect();
+    (output.expect("the work ran"), lines.join("\n"))
+}
+
 #[test]
 fn the_delays_grow_by_1_6_from_1_s_to_15_s() {
-    let delays: Vec<Duration> = Backoff::new().take(8).collect();
+    let mut backoff = Backoff::new();
+    let delays: Vec<Duration> = iter::repeat_with(|| backoff.next_delay()).take(8).collect();
     assert_eq!(
         delays,
         [
@@ -223,26 +248,28 @@ async fn the_server_is_reached_at_the_attempt_after_it_listens(
     assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_plain_post_to_a_socket_that_refuses_opens_again_and_is_sent_once() {
+#[test]
+fn a_plain_post_to_a_socket_that_refuses_opens_again_is_sent_once_and_logs_each_retry() {
     let socket = TempSocket::new();
     drop(StdListener::bind(socket.path().as_path()).expect("a socket that ends"));
     let count = Arc::new(AtomicU32::new(0));
-    let start = Instant::now();
-    let server = served_after(
-        counted(&count, |_| (AxumStatus::OK, "{}")),
-        socket.path(),
-        secs(2.0),
-    );
-    let sent = Client::new(socket.path().clone())
-        .send_retrying(&Request::Post(STATE, Body::EMPTY))
-        .await;
-    assert!(sent.is_ok(), "{sent:?}");
-    assert_eq!(
-        (start.elapsed(), count.load(Ordering::Relaxed)),
-        (ms(2_600), 1)
-    );
-    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
+    let (elapsed, log) = logged_on_paused_time(&socket, async {
+        let start = Instant::now();
+        let server = served_after(
+            counted(&count, |_| (AxumStatus::OK, "{}")),
+            socket.path(),
+            secs(2.0),
+        );
+        let sent = Client::new(socket.path().clone())
+            .send_retrying(&Request::Post(STATE, Body::EMPTY))
+            .await;
+        assert!(sent.is_ok(), "{sent:?}");
+        let elapsed = start.elapsed();
+        assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
+        elapsed
+    });
+    assert_eq!((elapsed, count.load(Ordering::Relaxed)), (ms(2_600), 1));
+    insta::assert_snapshot!(log);
 }
 
 #[tokio::test(start_paused = true)]
@@ -258,7 +285,7 @@ async fn a_plain_post_to_a_full_listen_queue_is_not_sent_again() {
     let request = Request::Post(STATE, Body::EMPTY);
     let failed = timeout(secs(60.0), client.send_retrying(&request))
         .await
-        .expect("no retry: at once")
+        .expect("at once, no retry")
         .expect_err("not sent again");
     assert!(
         matches!(failed.error(), AttemptError::Open(OpenError::Busy { .. })),
@@ -274,45 +301,40 @@ async fn a_plain_post_to_a_full_listen_queue_is_not_sent_again() {
 fn a_get_is_sent_again_after_503_until_it_is_served_and_logs_each_retry() {
     let socket = TempSocket::new();
     let count = Arc::new(AtomicU32::new(0));
-    let mut elapsed = None;
-    let log = logged_from(Level::DEBUG, || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .build()
-            .expect("a runtime");
-        elapsed = Some(runtime.block_on(async {
-            let routes = counted(&count, |seen| {
-                if seen < 2 {
-                    (AxumStatus::SERVICE_UNAVAILABLE, "starting")
-                } else {
-                    (AxumStatus::OK, "{}")
-                }
-            });
-            let server = served(api_with(routes), socket.path()).await;
-            let start = Instant::now();
-            let reply = Client::new(socket.path().clone())
-                .send_retrying(&Request::Get(STATE))
-                .await;
-            assert!(reply.is_ok(), "served at the third attempt: {reply:?}");
-            let elapsed = start.elapsed();
-            assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
-            elapsed
-        }));
+    let (elapsed, log) = logged_on_paused_time(&socket, async {
+        let routes = counted(&count, |seen| {
+            if seen < 2 {
+                (AxumStatus::SERVICE_UNAVAILABLE, "starting")
+            } else {
+                (AxumStatus::OK, "{}")
+            }
+        });
+        let server = served(api_with(routes), socket.path()).await;
+        let start = Instant::now();
+        let reply = Client::new(socket.path().clone())
+            .send_retrying(&Request::Get(STATE))
+            .await;
+        assert!(reply.is_ok(), "served at the third attempt: {reply:?}");
+        let elapsed = start.elapsed();
+        assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
+        elapsed
     });
-    assert_eq!(
-        (elapsed, count.load(Ordering::Relaxed)),
-        (Some(ms(2_600)), 3)
-    );
-    // Each line without its time, and the temporary socket named as such: what stays from run to
-    // run.
-    let socket_path = socket.path().as_path().display().to_string();
-    let lines: Vec<String> = log
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .map(|(_time, line)| line.trim_start().replace(&socket_path, "[socket]"))
-        .collect();
-    insta::assert_snapshot!(lines.join("\n"));
+    assert_eq!((elapsed, count.load(Ordering::Relaxed)), (ms(2_600), 3));
+    insta::assert_snapshot!(log);
+}
+
+#[test]
+fn a_request_answered_at_once_logs_nothing() {
+    let socket = TempSocket::new();
+    let ((), log) = logged_on_paused_time(&socket, async {
+        let server = served(api_with(state()), socket.path()).await;
+        let reply = Client::new(socket.path().clone())
+            .send_retrying(&Request::Get(STATE))
+            .await;
+        assert!(reply.is_ok(), "{reply:?}");
+        assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
+    });
+    assert_eq!(log, "");
 }
 
 #[tokio::test(start_paused = true)]
@@ -389,9 +411,10 @@ async fn a_failure_the_rules_do_not_send_again_ends_the_request_at_once(
     )
     .await;
     let start = Instant::now();
-    let failed = Client::new(socket.path().clone())
-        .send_retrying(&request)
+    let client = Client::new(socket.path().clone());
+    let failed = timeout(secs(60.0), client.send_retrying(&request))
         .await
+        .expect("at once, no retry")
         .expect_err("not sent again");
     assert_eq!(
         (
@@ -457,8 +480,13 @@ async fn a_request_that_timed_out_is_sent_again_unless_it_is_a_plain_post(
     assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
+/// A 412 after a retry may answer the request's own first attempt, which ran while its reply was
+/// lost (`Never::Final`, `NotRetried::retries`).
+#[rstest]
 #[tokio::test(start_paused = true)]
-async fn a_conditional_post_that_timed_out_and_whose_repeat_is_stale_ends_with_412() {
+async fn a_conditional_post_that_timed_out_and_whose_repeat_is_stale_ends_with_412(
+    #[values(conditional_on_a_revision(), conditional_on_no_file())] request: Request,
+) {
     let socket = TempSocket::new();
     let count = Arc::new(AtomicU32::new(0));
     let seen = Arc::clone(&count);
@@ -479,10 +507,10 @@ async fn a_conditional_post_that_timed_out_and_whose_repeat_is_stale_ends_with_4
     );
     let server = served(api_with(routes), socket.path()).await;
     let start = Instant::now();
-    let request = conditional_on_a_revision();
-    let failed = Client::new(socket.path().clone())
-        .send_retrying(&request)
+    let client = Client::new(socket.path().clone());
+    let failed = timeout(secs(60.0), client.send_retrying(&request))
         .await
+        .expect("the repeat's 412 ends it")
         .expect_err("stale at its repeat");
     assert!(
         matches!(

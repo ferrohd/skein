@@ -1,0 +1,7 @@
+---
+source: crates/skein-runtime/src/retry/tests.rs
+expression: log
+---
+WARN skein_runtime::retry: opening the connection again socket=[socket] method=POST path="/state" kind=connection-refused reason=no-listener error=[socket] refuses connections: Connection refused (os error 111)
+DEBUG skein_runtime::retry: opening the connection again socket=[socket] method=POST path="/state" kind=connection-refused reason=no-listener retries=1 error=[socket] refuses connections: Connection refused (os error 111)
+INFO skein_runtime::retry: the peer answered after retries socket=[socket] method=POST path="/state" retries=2
