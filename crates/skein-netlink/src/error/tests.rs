@@ -2,11 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests of the netlink error: rtnetlink's and nl80211's errors read as the kernel's refusal, with
-//! its errno, or the exchange's failure, and the refusals that say the interface is gone.
+//! its errno, or the exchange's failure, the refusals that say the interface is gone, and each
+//! error's kind.
 
+use std::io;
+
+use genetlink::GenetlinkError;
 use netlink_packet_core::ErrorMessage;
 use nix::libc::{ENODEV, EPERM};
+use proptest::prelude::*;
 use rstest::rstest;
+use skein_common::testing::assert_text_forms;
 
 use super::*;
 
@@ -41,38 +47,95 @@ fn refusal(error: &NetlinkError) -> (Option<Errno>, bool) {
 }
 
 #[rstest]
-#[case::enodev(nack(ENODEV), "refused", Some(ENODEV), true)]
-#[case::eperm(nack(EPERM), "refused", Some(EPERM), false)]
-#[case::a_failed_request(rtnetlink::Error::RequestFailed, "netlink", None, false)]
+#[case::enodev(nack(ENODEV), NetlinkErrorKind::Refused, Some(ENODEV), true)]
+#[case::eperm(nack(EPERM), NetlinkErrorKind::Refused, Some(EPERM), false)]
+#[case::a_failed_request(
+    rtnetlink::Error::RequestFailed,
+    NetlinkErrorKind::Netlink,
+    None,
+    false
+)]
 fn an_rtnetlink_error_is_the_kernels_errno_or_the_exchanges_failure_and_enodev_is_gone(
     #[case] error: rtnetlink::Error,
-    #[case] kind: &str,
+    #[case] kind: NetlinkErrorKind,
     #[case] errno: Option<i32>,
     #[case] is_gone: bool,
 ) {
-    let error = refused(error);
+    let error = NetlinkError::from(error);
     assert_eq!(error.kind(), kind);
     assert_eq!(refusal(&error), (errno.map(Errno::from_raw), is_gone));
 }
 
 #[rstest]
-#[case::nl80211s_enodev_refusal(nl80211_nack(ENODEV), "refused", Some(ENODEV), true)]
-#[case::nl80211s_eperm_refusal(nl80211_nack(EPERM), "refused", Some(EPERM), false)]
+#[case::nl80211s_enodev_refusal(
+    nl80211_nack(ENODEV),
+    NetlinkErrorKind::Refused,
+    Some(ENODEV),
+    true
+)]
+#[case::nl80211s_eperm_refusal(nl80211_nack(EPERM), NetlinkErrorKind::Refused, Some(EPERM), false)]
 #[case::nl80211s_failed_request(
     Nl80211Error::RequestFailed("no".to_owned()),
-    "netlink",
+    NetlinkErrorKind::Netlink,
     None,
     false
 )]
 fn an_nl80211_error_is_the_kernels_errno_or_wl_nl80211s_failure_and_enodev_is_gone(
     #[case] error: Nl80211Error,
-    #[case] kind: &str,
+    #[case] kind: NetlinkErrorKind,
     #[case] errno: Option<i32>,
     #[case] is_gone: bool,
 ) {
-    let error = nl80211_refused(error);
+    let error = NetlinkError::from(error);
     assert_eq!(error.kind(), kind);
     assert_eq!(refusal(&error), (errno.map(Errno::from_raw), is_gone));
+}
+
+#[rstest]
+#[case::a_refusal(NetlinkError::Refused(Errno::EPERM), NetlinkErrorKind::Refused)]
+#[case::a_socket(
+    NetlinkError::Socket(NetlinkSocket::Route, io::Error::from(io::ErrorKind::PermissionDenied)),
+    NetlinkErrorKind::Socket
+)]
+#[case::a_generic_socket(
+    NetlinkError::GenericSocket(GenetlinkError::NoMessageReceived),
+    NetlinkErrorKind::Socket
+)]
+#[case::a_generic_request(
+    NetlinkError::Genetlink(GenetlinkError::NoMessageReceived),
+    NetlinkErrorKind::Netlink
+)]
+#[case::an_nl80211_request(
+    NetlinkError::Nl80211(Box::new(Nl80211Error::RequestFailed("no".to_owned()))),
+    NetlinkErrorKind::Netlink
+)]
+#[case::an_rtnetlink_exchange(
+    NetlinkError::Rtnetlink(Box::new(rtnetlink::Error::RequestFailed)),
+    NetlinkErrorKind::Netlink
+)]
+#[case::no_reply(NetlinkError::NoReply, NetlinkErrorKind::NoReply)]
+fn every_netlink_error_has_the_kind_a_count_tells_it_by(
+    #[case] error: NetlinkError,
+    #[case] kind: NetlinkErrorKind,
+) {
+    assert_eq!(error.kind(), kind, "{error:?}");
+}
+
+proptest! {
+    #[test]
+    fn any_nack_is_the_kernels_refusal_with_its_errno_from_either_crate(code in i32::MIN..0) {
+        let expected = errno(code);
+        let nack = ErrorMessage::new(code, Vec::new(), Vec::new());
+        let rtnetlink = NetlinkError::from(rtnetlink::Error::NetlinkError(nack.clone()));
+        let nl80211 = NetlinkError::from(Nl80211Error::NetlinkError { error: nack, request: None });
+        prop_assert!(matches!(rtnetlink, NetlinkError::Refused(errno) if errno == expected));
+        prop_assert!(matches!(nl80211, NetlinkError::Refused(errno) if errno == expected));
+    }
+}
+
+#[test]
+fn the_kinds_of_netlink_errors_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<NetlinkErrorKind>(&["refused", "socket", "netlink", "no-reply"]);
 }
 
 #[rstest]

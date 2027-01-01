@@ -24,7 +24,7 @@ pub mod nl80211;
 pub mod testing;
 
 pub use self::connection::{Connection, NetlinkSocket, Opened, Protocol};
-pub use self::error::{GONE, NetlinkError, refused};
-pub(crate) use self::error::{errno, nl80211_refused};
-pub use self::genl::NoChannelMax;
+pub(crate) use self::error::errno;
+pub use self::error::{GONE, NetlinkError, NetlinkErrorKind};
+pub use self::genl::{NoChannelMax, NoChannelMaxKind};
 pub use self::ifindex::IfIndex;

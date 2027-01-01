@@ -16,9 +16,10 @@ radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
   dump's reader alone (`Dump`, `Replies`), and a reply to another command is an error, not a guess.
 - **Refusals are errnos, read once:** a refusal a caller acts on is a named constant (`GONE`, `batman::INACTIVE`),
   never a number at the call site.
-- **Errors:** every error a caller logs or counts has a `kind()`, a stable label (`NetlinkError`, `BatmanError`);
-  `ReplyError`'s, a test's alone for now, and `StationError`'s come with #770. A refusal keeps the kernel's errno as
-  its source.
+- **Errors:** every error has a `…Kind` enum with a text form, which its `kind()` returns from an exhaustive `match`
+  (ADR-216): `NetlinkErrorKind`, `BatmanErrorKind`, `ReplyErrorKind`, `StationErrorKind`, `NoChannelMaxKind`. A
+  refusal keeps the kernel's errno as its source; rtnetlink's and wl-nl80211's errors become a `NetlinkError` through
+  `From`, their NACK a `Refused`, so a caller writes `?`.
 - **Numbers from C headers** (`nl80211.h`, `batman_adv.h`) are one-line constants whose doc comment starts with the C
   name; `checks.header-numbers` asserts each against the pinned header.
 - **Test code** sits in `tests.rs` and `testing.rs` (`checks.test-code-placement`); recorded replies keep the hex

@@ -234,8 +234,8 @@ impl Counted for ScrapeError {
 
     fn kind(&self) -> &'static str {
         match self {
-            Self::Dump(e) => e.kind(),
-            Self::Batman(e) => e.kind(),
+            Self::Dump(e) => e.kind().into(),
+            Self::Batman(e) => e.kind().into(),
             Self::Nl80211(_) => "nl80211-interfaces",
             Self::StationDump(_) | Self::Stations(_) => "nl80211-stations",
         }
@@ -274,11 +274,11 @@ pub enum OpenError {
 impl OpenError {
     /// Stable, low-cardinality label for logs and metrics: its source's.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::NotHeld(e) => e.kind(),
             Self::Enter(e) => e.kind(),
-            Self::Netlink(e) => e.kind(),
+            Self::Netlink(e) => e.kind().into(),
         }
     }
 }

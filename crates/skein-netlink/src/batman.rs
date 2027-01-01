@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use nix::errno::Errno;
 use skein_common::identity::MacAddress;
-use skein_common::name::UnknownName;
+use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, Throughput};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use crate::IfIndex;
@@ -250,23 +251,37 @@ fn neighbours_of(replies: &[Message<Batadv>]) -> Result<Vec<Neighbour>, BatmanEr
 }
 
 /// Why a batman-adv reply is not what the request asked for.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(BatmanErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`BatmanError`]: its label in logs and metrics (ADR-216). A reply's is \
+           one label, whatever the reply lacks ([`ReplyErrorKind`](crate::genl::ReplyErrorKind)), \
+           as a count tells the dump that failed; the log's error chain says why."
+)]
 pub enum BatmanError {
     /// A reply that lacks something, or holds it in another form.
     #[error("batman-adv's reply")]
+    #[strum_discriminants(strum(to_string = "batman-reply"))]
     Reply(#[from] ReplyError),
     /// A hard interface whose name is not a band's.
     #[error("a hard interface that is not a band's")]
+    #[strum_discriminants(strum(to_string = "batman-interface-unknown"))]
     Interface(#[source] UnknownName),
 }
 
+impl TextForm for BatmanErrorKind {
+    const WHAT: &'static str = "batman-adv error";
+}
+
 impl BatmanError {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Its kind, its label in logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub const fn kind(&self) -> BatmanErrorKind {
         match self {
-            Self::Reply(_) => "batman-reply",
-            Self::Interface(_) => "batman-interface-unknown",
+            Self::Reply(_) => BatmanErrorKind::Reply,
+            Self::Interface(_) => BatmanErrorKind::Interface,
         }
     }
 }

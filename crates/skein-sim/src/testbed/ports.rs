@@ -636,9 +636,9 @@ pub enum RadioError {
 impl RadioError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
-            Self::Netlink(e) => e.kind(),
+            Self::Netlink(e) => e.kind().into(),
             Self::File(_) => "io",
             Self::WiphyIndex { .. } => "wiphy-index",
             Self::NoCardMax { .. } => "no-card-max",
@@ -762,9 +762,9 @@ pub enum LinkError {
 impl LinkError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
-            Self::Netlink(e) => e.kind(),
+            Self::Netlink(e) => e.kind().into(),
             Self::Enter(e) => e.kind(),
         }
     }
@@ -895,7 +895,7 @@ pub enum PortError {
 impl PortError {
     /// Stable, low-cardinality label for logs and metrics: its family's.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Radio(e) => e.kind(),
             Self::Netns(e) => e.kind(),

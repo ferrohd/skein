@@ -24,7 +24,7 @@ use tokio::runtime::Handle;
 use super::netns::in_netns;
 use super::plan::{LinkState, NodeBed, VethEnd};
 use super::ports::{LinkError, LinkEvents, Links, NetnsFd, Placed, PlacedVeth};
-use skein_netlink::{Connection, GONE, NetlinkError, Opened, refused};
+use skein_netlink::{Connection, GONE, NetlinkError, Opened};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]
@@ -59,7 +59,7 @@ impl Links for Rtnl {
             .add(message)
             .execute()
             .await
-            .map_err(refused)?;
+            .map_err(NetlinkError::from)?;
         for end in ends {
             if let Some(ip) = end.get().ip() {
                 add_ip(end, ip).await?;
@@ -154,7 +154,7 @@ impl Socket {
             .execute()
             .try_collect()
             .await
-            .map_err(refused)
+            .map_err(NetlinkError::from)
     }
 
     /// Takes every link of its namespace that has a master out of it.
@@ -170,7 +170,7 @@ impl Socket {
             }
             let detached = LinkUnspec::new_with_ifindex(link.header.index).nocontroller();
             let set = self.handle().link().set(detached.build()).execute().await;
-            match set.map_err(refused) {
+            match set.map_err(NetlinkError::from) {
                 // Gone since the dump: nothing left to take out.
                 Ok(()) | Err(NetlinkError::Refused(GONE)) => {}
                 Err(e) => return Err(e),
@@ -202,7 +202,7 @@ impl Socket {
                 .del_ifindex(link.header.index)
                 .execute()
                 .await;
-            match removed.map_err(refused) {
+            match removed.map_err(NetlinkError::from) {
                 // Gone with one removed before it, such as a veth's peer.
                 Ok(()) | Err(NetlinkError::Refused(GONE)) => {}
                 Err(e) => return Err(e),
@@ -220,15 +220,13 @@ impl Socket {
             .match_name(end.name().as_str())
             .execute()
             .try_next()
-            .await
-            .map_err(refused)?
+            .await?
             .ok_or(NetlinkError::NoReply)?;
         self.handle()
             .address()
             .add_ip(link.header.index, IpAddr::V4(ip), end.prefix_length())
             .execute()
-            .await
-            .map_err(refused)?;
+            .await?;
         Ok(())
     }
 
@@ -239,12 +237,7 @@ impl Socket {
             LinkState::Up => link.up(),
             LinkState::Down => link.down(),
         };
-        self.handle()
-            .link()
-            .set(link.build())
-            .execute()
-            .await
-            .map_err(refused)?;
+        self.handle().link().set(link.build()).execute().await?;
         Ok(())
     }
 }

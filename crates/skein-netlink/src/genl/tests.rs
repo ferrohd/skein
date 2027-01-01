@@ -11,6 +11,7 @@ use std::os::fd::AsFd as _;
 use netlink_packet_core::{DoneMessage, Nla as _};
 use nix::errno::Errno;
 use rstest::rstest;
+use skein_common::testing::assert_text_forms;
 
 use super::testing::{emitted, header};
 use super::*;
@@ -208,6 +209,26 @@ mod card_max {
             card_max(&dump(), Khz::from_mhz(mhz)).map(TxLevel::dbm),
             expected
         );
+    }
+
+    #[rstest]
+    #[case::not_listed(NoChannelMax::NotListed, NoChannelMaxKind::NotListed)]
+    #[case::disabled(NoChannelMax::Disabled, NoChannelMaxKind::Disabled)]
+    #[case::without_a_power(NoChannelMax::NoPower, NoChannelMaxKind::NoPower)]
+    fn each_reason_for_no_card_max_has_its_own_kind(
+        #[case] reason: NoChannelMax,
+        #[case] kind: NoChannelMaxKind,
+    ) {
+        assert_eq!(reason.kind(), kind);
+    }
+
+    #[test]
+    fn the_kinds_of_no_card_max_print_as_their_labels_and_parse_back() {
+        assert_text_forms::<NoChannelMaxKind>(&[
+            "channel-not-listed",
+            "channel-disabled",
+            "channel-no-power",
+        ]);
     }
 
     #[test]

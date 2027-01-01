@@ -21,7 +21,9 @@ use netlink_packet_core::{
     NLM_F_DUMP, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
+use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Khz, TxLevel};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use wl_nl80211::{
     Nl80211Attr, Nl80211BandAttr, Nl80211Frequency, Nl80211FrequencyAttr, Nl80211Handle,
@@ -29,8 +31,8 @@ use wl_nl80211::{
 };
 
 pub(crate) use self::reply::Reader;
-pub use self::reply::ReplyError;
-use crate::{NetlinkError, errno, nl80211_refused};
+pub use self::reply::{ReplyError, ReplyErrorKind};
+use crate::{NetlinkError, errno};
 
 mod reply;
 
@@ -74,8 +76,7 @@ pub async fn wiphy_dump(handle: &Nl80211Handle, wiphy: Wiphy) -> Result<WiphyDum
         .execute()
         .await
         .try_collect()
-        .await
-        .map_err(nl80211_refused)?;
+        .await?;
     Ok(WiphyDump(
         replies.into_iter().map(|reply| reply.payload).collect(),
     ))
@@ -97,17 +98,43 @@ impl WiphyDump {
 }
 
 /// Why a wiphy dump gives no `card_max` for a channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(NoChannelMaxKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`NoChannelMax`]: its label in logs and metrics (ADR-216), which its \
+           message, the error's `Display`, is not."
+)]
 pub enum NoChannelMax {
     /// No message lists the channel.
     #[error("the card lists no such channel")]
+    #[strum_discriminants(strum(to_string = "channel-not-listed"))]
     NotListed,
     /// The channel is disabled (`NL80211_FREQUENCY_ATTR_DISABLED`).
     #[error("the channel is disabled")]
+    #[strum_discriminants(strum(to_string = "channel-disabled"))]
     Disabled,
     /// The channel is listed without a power (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER`).
     #[error("the channel has no maximum TX power")]
+    #[strum_discriminants(strum(to_string = "channel-no-power"))]
     NoPower,
+}
+
+impl TextForm for NoChannelMaxKind {
+    const WHAT: &'static str = "channel maximum error";
+}
+
+impl NoChannelMax {
+    /// Its kind, its label in logs and metrics.
+    #[must_use]
+    pub const fn kind(self) -> NoChannelMaxKind {
+        match self {
+            Self::NotListed => NoChannelMaxKind::NotListed,
+            Self::Disabled => NoChannelMaxKind::Disabled,
+            Self::NoPower => NoChannelMaxKind::NoPower,
+        }
+    }
 }
 
 /// What a wiphy dump's `messages` say the channel at `frequency` allows: its
