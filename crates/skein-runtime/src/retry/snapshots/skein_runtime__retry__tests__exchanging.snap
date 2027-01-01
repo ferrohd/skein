@@ -1,0 +1,12 @@
+---
+source: crates/skein-runtime/src/retry/tests.rs
+expression: exchanging
+---
+exchange failure | idempotent | plain POST
+closed-before-reply | again (unserved) | never (plain-post)
+transport | never (final) | never (final)
+timeout | again (unserved) | never (plain-post)
+unavailable | again (unserved) | never (plain-post)
+precondition-failed | never (final) | never (final)
+status | never (final) | never (final)
+body-too-large | never (final) | never (final)

@@ -26,7 +26,8 @@
 //! - `Api` (feature `server`): `/status`, `/metrics`, `/events` and the daemon's own routes on its
 //!   [`Service`]'s [`SocketPath`], with `MetricsBuilder`'s registry prefixed `skein_<service>_`.
 //! - `Client` (feature `client`): one request per connection to a daemon's socket, opened then
-//!   exchanged, each exchange at most `REQUEST_TIMEOUT`.
+//!   exchanged, each exchange at most `REQUEST_TIMEOUT`, sent again as ADR-184 item 4 and ADR-207
+//!   say (`Client::send_retrying`).
 //! - [`BODY_LIMIT`] and the built-in routes ([`STATUS`], [`METRICS`], [`EVENTS`]), which both ends
 //!   name.
 //!
@@ -42,6 +43,8 @@ mod log;
 #[cfg(feature = "server")]
 mod metrics;
 mod notify;
+#[cfg(feature = "client")]
+mod retry;
 #[cfg(feature = "server")]
 mod server;
 mod service;
@@ -65,6 +68,8 @@ pub use http::{BODY_LIMIT, EVENTS, METRICS, STATUS};
 pub use hyper::{Method, StatusCode};
 #[cfg(feature = "server")]
 pub use metrics::{Help, KindCounter, KindGauge, MetricName, Metrics, MetricsBuilder};
+#[cfg(feature = "client")]
+pub use retry::{Never, NotRetried};
 #[cfg(feature = "server")]
 pub use server::{
     Access, Api, Gid, Listening, NoChangeGid, NoChangeGidKind, NotASocketMode, NotASocketModeKind,

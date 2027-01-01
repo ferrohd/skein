@@ -1,0 +1,7 @@
+---
+source: crates/skein-runtime/src/retry/tests.rs
+expression: log
+---
+WARN skein_runtime::retry: sending the request again socket=[socket] method=GET path="/state" kind=unavailable reason=unserved error=the service is unavailable (503)
+DEBUG skein_runtime::retry: sending the request again socket=[socket] method=GET path="/state" kind=unavailable reason=unserved retries=1 error=the service is unavailable (503)
+INFO skein_runtime::retry: the peer answered after retries socket=[socket] method=GET path="/state" retries=2
