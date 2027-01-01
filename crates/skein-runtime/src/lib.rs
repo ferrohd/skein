@@ -81,6 +81,6 @@ pub use daemon::{Daemon, Exit, MainEnd, Outcome, Readied, run};
 pub use notify::{Notice, Notifier, NotifyError, NotifyErrorKind, SdNotify};
 pub use stop::Stop;
 pub(crate) use supervisor::Healthy;
-pub use supervisor::{Drained, Supervisor, TaskEnd, TaskEndKind};
+pub use supervisor::{Drained, Supervisor, TaskCause, TaskEnd, TaskEndKind};
 pub use task::{Ended, PanicMessage, Task, TaskName};
 pub use watchdog::{Pinged, WatchdogTimeout};

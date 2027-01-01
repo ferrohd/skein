@@ -3,20 +3,64 @@
 
 //! Fakes and constructors for the daemons' tests (feature `test-util`): a notifier that records
 //! each notice with its instant on tokio's clock, a notifier that fails, a daemon with one,
-//! [`supervise`], `run`'s life of a daemon, for a main loop's tests on paused time; and a socket
-//! in a temporary directory, with an API served on it (feature `server` too).
+//! [`supervise`], `run`'s life of a daemon, for a main loop's tests on paused time; a task's
+//! error with its kind, [`BusGone`], and a failed task's end, [`failed`]; and a socket in a
+//! temporary directory, with an API served on it (feature `server` too).
 
 use std::cell::RefCell;
 use std::future::Future;
 use std::io;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use skein_common::error::HasKind;
+use skein_common::name::{TextForm, UnknownName};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use tempfile::TempDir;
+use thiserror::Error;
 use tokio::time::Instant;
 
 use crate::notify::{Notice, Notifier, NotifyError};
 use crate::watchdog::WatchdogTimeout;
-use crate::{Daemon, Outcome, SocketPath};
+use crate::{Daemon, Outcome, SocketPath, TaskCause, TaskEnd, TaskName};
+
+/// A supervised task's error for the daemons' tests: "bus gone", of the kind `bus-gone`, as a
+/// reader whose bus went away ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("bus gone")]
+pub struct BusGone;
+
+/// The kind of a [`BusGone`].
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BusGoneKind {
+    /// [`BusGone`].
+    #[strum(to_string = "bus-gone")]
+    BusGone,
+}
+
+impl TextForm for BusGoneKind {
+    const WHAT: &'static str = "test task error";
+}
+
+impl HasKind for BusGone {
+    type Kind = BusGoneKind;
+
+    fn kind(&self) -> BusGoneKind {
+        BusGoneKind::BusGone
+    }
+}
+
+/// The end of `task` that failed with `error`, with its error's kind as its cause, as a
+/// supervisor reports it: for a test that builds a [`TaskEnd`] without running the task.
+pub fn failed<E: HasKind + Send + Sync + 'static>(task: TaskName, error: E) -> TaskEnd {
+    TaskEnd::Failed {
+        task,
+        cause: TaskCause::of(error.kind()),
+        error: Arc::new(error),
+    }
+}
 
 /// A notifier that records each notice with its instant; its clones share the record.
 #[derive(Debug, Clone, Default)]
@@ -115,10 +159,7 @@ impl TempSocket {
 /// # Panics
 /// If the socket cannot be bound.
 #[cfg(feature = "server")]
-pub async fn served(
-    api: crate::Api,
-    socket: &SocketPath,
-) -> crate::Task<Result<(), std::convert::Infallible>> {
+pub async fn served(api: crate::Api, socket: &SocketPath) -> crate::Task<Result<(), !>> {
     let listening = match api.bind(socket, crate::Access::Inherit).await {
         Ok(listening) => listening,
         Err(e) => panic!("{e}"),

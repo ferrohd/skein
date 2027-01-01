@@ -106,6 +106,50 @@ pub trait HasKind: Error {
     fn kind(&self) -> Self::Kind;
 }
 
+/// The kinds of the never type `!`, the error that never happens: none. A work that cannot fail
+/// (`Result<(), !>`, a server's `serve`) has an error type with a kind, as a supervisor asks of
+/// every task. `!` is no enum of ours, so its kind is this empty one, which carries the text forms
+/// `!` cannot derive. (`std::convert::Infallible` is `!`; Skein writes `!`.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoKind {}
+
+impl fmt::Display for NoKind {
+    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl From<NoKind> for &'static str {
+    fn from(kind: NoKind) -> Self {
+        match kind {}
+    }
+}
+
+impl FromStr for NoKind {
+    type Err = UnknownName;
+
+    /// No text is one: there is no kind.
+    fn from_str(text: &str) -> Result<Self, UnknownName> {
+        Err(UnknownName::of::<Self>(text))
+    }
+}
+
+impl TextForm for NoKind {
+    const WHAT: &'static str = "kind of no error";
+}
+
+impl VariantArray for NoKind {
+    const VARIANTS: &'static [Self] = &[];
+}
+
+impl HasKind for ! {
+    type Kind = NoKind;
+
+    fn kind(&self) -> NoKind {
+        match *self {}
+    }
+}
+
 /// An error, displayed with each of its sources after it: `a: b: c`, as `anyhow` displays an error
 /// with `{:#}`.
 #[derive(Debug, Clone, Copy)]

@@ -4,7 +4,6 @@
 //! Tests of a daemon's supervised tasks: each end before the stop reported with its task, the proof
 //! that every task runs, and the shutdown's drain, on paused time.
 
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -15,6 +14,7 @@ use tokio::runtime::Handle;
 use tokio::time::{Instant, sleep, timeout};
 
 use super::*;
+use crate::testing::{BusGone, BusGoneKind, failed};
 
 const READER: TaskName = TaskName::new("reader");
 const SERVER: TaskName = TaskName::new("server");
@@ -40,7 +40,7 @@ fn spawn_ending(supervisor: &mut Supervisor, task: TaskName, end: End, after: Du
         }
         match end {
             End::Returns => Ok(()),
-            End::Fails => Err(io::Error::other("bus gone")),
+            End::Fails => Err(BusGone),
             End::Panics => panic!("boom"),
         }
     });
@@ -58,7 +58,7 @@ fn spawn_ending_after_the_stop(
         sleep(cleanup).await;
         match end {
             End::Returns => Ok(()),
-            End::Fails => Err(io::Error::other("bus gone")),
+            End::Fails => Err(BusGone),
             End::Panics => panic!("boom"),
         }
     });
@@ -107,6 +107,42 @@ async fn a_task_that_ends_before_the_stop_is_reported_with_its_name(
     };
     assert_eq!((first.task(), first.kind()), (READER, kind));
     assert!(drained.is_empty(), "the server returned at the stop");
+}
+
+#[rstest]
+#[case::returned(End::Returns, None)]
+#[case::failed(End::Fails, Some("bus-gone"))]
+#[case::panicked(End::Panics, None)]
+#[tokio::test(start_paused = true)]
+async fn a_failed_tasks_end_has_its_errors_own_kind(#[case] end: End, #[case] cause: Option<&str>) {
+    let mut supervisor = Supervisor::new();
+    spawn_ending(&mut supervisor, READER, end, secs(1.0));
+    let ended = supervisor.ended().await;
+    assert_eq!(ended.cause().map(TaskCause::as_str), cause);
+}
+
+#[test]
+fn a_failed_end_built_for_a_test_has_its_errors_kind_as_its_cause() {
+    let end = failed(READER, BusGone);
+    assert_eq!(
+        (end.kind(), end.cause().map(TaskCause::as_str)),
+        (TaskEndKind::Failed, Some("bus-gone"))
+    );
+}
+
+#[test]
+fn the_test_tasks_error_kind_prints_as_its_label_and_parses_back() {
+    assert_text_forms::<BusGoneKind>(&["bus-gone"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_that_cannot_fail_is_supervised_too() {
+    let mut supervisor = Supervisor::new();
+    supervisor.spawn(READER, async |stop: Stop| {
+        stop.requested().await;
+        Ok::<(), !>(())
+    });
+    assert!(matches!(supervisor.shut_down().await, Drained::Clean));
 }
 
 #[tokio::test(start_paused = true)]
@@ -268,7 +304,7 @@ async fn dropping_the_supervisor_aborts_its_tasks() {
     let flag = Arc::clone(&dropped);
     supervisor.spawn(READER, async move |_stop| {
         let _held = Dropped(flag);
-        std::future::pending::<Result<(), io::Error>>().await
+        std::future::pending::<Result<(), !>>().await
     });
     sleep(secs(1.0)).await;
     drop(supervisor);
@@ -279,11 +315,7 @@ async fn dropping_the_supervisor_aborts_its_tasks() {
 
 #[rstest]
 #[case::returned(TaskEnd::Returned { task: READER }, TaskEndKind::Returned, "task reader returned before the stop")]
-#[case::failed(
-    TaskEnd::Failed { task: READER, error: Arc::new(io::Error::other("bus gone")) },
-    TaskEndKind::Failed,
-    "task reader failed"
-)]
+#[case::failed(failed(READER, BusGone), TaskEndKind::Failed, "task reader failed")]
 #[case::panicked(
     TaskEnd::Panicked { task: READER, message: PanicMessage::of(Box::new("boom")) },
     TaskEndKind::Panicked,

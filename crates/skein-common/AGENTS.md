@@ -1,10 +1,10 @@
 # skein-common
 
-The shared types of every Skein crate (07 §6.3, ADR-190 item 1): text forms (`name`), error chains (`error`), lists
-with at least one element (`non_empty`), physical units (`units`), the MTUs (`mtu`), node identity and addressing
-(`identity`), the radio vocabulary (`radio`: bands, mounting, profile names, regulatory domains, TX levels, channels
-and frequencies, interface indexes and names, what the kernel reports of a link, 04 §9's multicast groups and
-talkgroups), and the test constructors of all of them (`testing`).
+The shared types of every Skein crate (07 §6.3, ADR-190 item 1): text forms (`name`), error chains and kinds (`error`),
+lists with at least one element (`non_empty`), physical units (`units`), the MTUs (`mtu`), node identity and addressing
+(`identity`), the radio vocabulary (`radio`: bands, mounting, profile names, regulatory domains, TX levels, channels and
+frequencies, interface indexes and names, what the kernel reports of a link, 04 §9's multicast groups and talkgroups),
+and the test constructors of all of them (`testing`).
 
 - **Not here:** no file I/O, hashing, file format or secret (the profile data is skein-profiles', the node settings
   skein-settings', the validator skein-config's, the mesh passphrase skein-passphrase's); no async runtime, HTTP,

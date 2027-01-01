@@ -8,7 +8,6 @@
 //! every connection is drained (ADR-206 item 5); an aborted server ends them too, so no
 //! connection task outlives the server (ADR-157 item 4).
 
-use std::convert::Infallible;
 use std::fs::{self, Permissions};
 use std::future;
 use std::io;
@@ -161,7 +160,7 @@ fn metrics_reply(metrics: &Metrics) -> Response {
 fn event_stream<E>(
     receiver: broadcast::Receiver<E>,
     end: CancellationToken,
-) -> impl Stream<Item = Result<Event, Infallible>>
+) -> impl Stream<Item = Result<Event, !>>
 where
     E: Serialize + Clone + Send + 'static,
 {
@@ -379,7 +378,7 @@ impl Listening {
     ///
     /// # Errors
     /// None: the `Result` is a supervised task's signature.
-    pub async fn serve(self, stop: Stop) -> Result<(), Infallible> {
+    pub async fn serve(self, stop: Stop) -> Result<(), !> {
         let Self {
             listener,
             router,

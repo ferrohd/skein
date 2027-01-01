@@ -15,7 +15,7 @@ use thiserror::Error;
 use tokio::time::{sleep, sleep_until};
 
 use super::*;
-use crate::testing::{self, FailingNotifier, RecordingNotifier};
+use crate::testing::{self, BusGone, FailingNotifier, RecordingNotifier};
 use crate::{TaskEndKind, TaskName};
 
 const READER: TaskName = TaskName::new("reader");
@@ -69,7 +69,7 @@ fn spawn_ending<N: Notifier>(daemon: &mut Daemon<N>, end: End, after: Duration) 
         }
         match end {
             End::Returns => Ok(()),
-            End::Fails => Err(io::Error::other("bus gone")),
+            End::Fails => Err(BusGone),
             End::Panics => panic!("boom"),
         }
     });
@@ -82,7 +82,7 @@ fn spawn_ending_after_the_stop<N: Notifier>(daemon: &mut Daemon<N>, end: End, cl
         sleep(cleanup).await;
         match end {
             End::Returns => Ok(()),
-            End::Fails => Err(io::Error::other("bus gone")),
+            End::Fails => Err(BusGone),
             End::Panics => panic!("boom"),
         }
     });
@@ -381,10 +381,7 @@ fn logged_messages<E: HasKind + 'static>(outcome: Outcome<E>) -> Vec<String> {
 
 /// `READER`'s end: it failed with "bus gone".
 fn readers_failure() -> TaskEnd {
-    TaskEnd::Failed {
-        task: READER,
-        error: std::sync::Arc::new(bus_gone()),
-    }
+    testing::failed(READER, BusGone)
 }
 
 #[test]
@@ -403,6 +400,29 @@ fn a_task_end_the_main_loops_error_holds_is_logged_once() {
         drained: seen_before(),
     };
     assert_eq!(logged_messages(outcome), ["the main loop failed"]);
+}
+
+#[rstest]
+#[case::the_main_loops_error(
+    MainEnd::Failed(TaskEnded(readers_failure())),
+    seen_before(),
+    "the main loop failed"
+)]
+#[case::the_drain(MainEnd::Stopped, seen_before(), "a task failed")]
+fn a_failed_tasks_own_kind_is_logged_as_its_cause(
+    #[case] main: MainEnd<TaskEnded>,
+    #[case] drained: Drained,
+    #[case] message: &str,
+) {
+    let lines = logged_lines(Outcome { main, drained });
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, message);
+    assert!(
+        lines[0]
+            .1
+            .starts_with("kind=task-failed cause=bus-gone error="),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -459,7 +479,7 @@ async fn a_name_used_again_fails_again_and_both_ends_are_logged() {
     assert!(
         lines[1]
             .1
-            .starts_with("kind=task-failed error=task reader failed: bus gone"),
+            .starts_with("kind=task-failed cause=bus-gone error=task reader failed: bus gone"),
         "the second reader's failure: {lines:?}"
     );
 }

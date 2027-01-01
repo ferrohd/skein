@@ -33,3 +33,12 @@ fn an_error_is_displayed_with_each_of_its_sources_after_a_colon(
 ) {
     assert_eq!(ErrorChain(error).to_string(), expected);
 }
+
+#[test]
+fn no_kind_has_no_text_form_and_parses_none() {
+    crate::testing::assert_text_forms::<NoKind>(&[]);
+    assert_eq!(
+        "task-failed".parse::<NoKind>(),
+        Err(UnknownName::of::<NoKind>("task-failed"))
+    );
+}
