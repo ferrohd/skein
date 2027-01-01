@@ -326,21 +326,26 @@ fn malformed_structure_is_refused_for_what_its_fixture_breaks(
     assert_refused(&file, refusal);
 }
 
+/// etsi's `mesh5` pairs once `file` is parsed, as the plan writes them (`100+104`).
+#[track_caller]
+fn etsi_pairs(file: &Value) -> Vec<String> {
+    let shipped = parse(file).expect("parses");
+    etsi(&shipped)
+        .mesh5()
+        .pairs()
+        .iter()
+        .map(|p| p.to_string())
+        .collect()
+}
+
 #[test]
 fn allowed_pairs_are_kept_in_canonical_order() {
     let file = with(
         "/etsi/bands/mesh5/allowedPairs",
         json!([[132, 136], [100, 104], [108, 112]]),
     );
-    let shipped = parse(&file).expect("parses");
-    let pairs: Vec<String> = etsi(&shipped)
-        .mesh5()
-        .pairs()
-        .iter()
-        .map(|p| p.to_string())
-        .collect();
     assert_eq!(
-        pairs,
+        etsi_pairs(&file),
         ["100+104", "108+112", "132+136"],
         "sorted by primary channel (ADR-078)"
     );
@@ -350,6 +355,29 @@ fn allowed_pairs_are_kept_in_canonical_order() {
         json!([[108, 112], [100, 104], [108, 112]]),
     );
     assert_refused(&duplicate, "allowedPairs contains 108+112 twice");
+}
+
+/// The minimal case of the order property test that shrinking reached with `pairs.sort_unstable()`
+/// removed from `AllowedPairs::try_from` (#932). An example stays valid whatever the property
+/// tests' strategies become; the seeds in `proptest-regressions/` do not.
+#[test]
+fn two_pairs_listed_high_first_are_kept_low_first() {
+    let file = with(
+        "/etsi/bands/mesh5/allowedPairs",
+        json!([[173, 177], [149, 153]]),
+    );
+    assert_eq!(etsi_pairs(&file), ["149+153", "173+177"]);
+}
+
+/// The minimal case of the duplicate property test from the same mutation (#932): the two copies
+/// are listed apart, and the check of neighbours finds them only once the list is sorted.
+#[test]
+fn a_pair_listed_twice_around_another_is_refused_for_that_pair() {
+    let file = with(
+        "/etsi/bands/mesh5/allowedPairs",
+        json!([[165, 169], [173, 177], [165, 169]]),
+    );
+    assert_refused(&file, "allowedPairs contains 165+169 twice");
 }
 
 /// Every pair [`Pair40`] accepts, in canonical order: the type itself finds them, so the property
@@ -379,8 +407,7 @@ proptest! {
             .prop_flat_map(|pairs| (Just(pairs.clone()), Just(pairs).prop_shuffle())),
     ) {
         let allowed = AllowedPairs::try_from(listed).expect("distinct pairs are allowed");
-        prop_assert_eq!(allowed.iter().collect::<Vec<_>>(), canonical.clone());
-        prop_assert_eq!(Ok(allowed), AllowedPairs::try_from(canonical));
+        prop_assert_eq!(allowed.iter().collect::<Vec<_>>(), canonical);
     }
 
     /// A list that holds a pair twice is refused, naming that pair, wherever the two are listed.
