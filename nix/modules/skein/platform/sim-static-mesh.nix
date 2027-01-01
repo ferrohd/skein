@@ -71,10 +71,10 @@ in
             pkgs.iproute2
           ];
           enableStrictShellChecks = true;
+          # It writes into /run/skein, which tmpfiles makes (default.nix, ADR-209).
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
-            RuntimeDirectory = "skein";
           };
           script = ''
             skein-static-mesh ${runDir}
