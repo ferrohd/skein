@@ -2,8 +2,9 @@
 
 - **Status:** Accepted
 - **Date:** 2027-01-01
-- **Amends / supersedes:** amends ADR-115 items 2, 3 and 6 (the passphrase file's buffer: its type, how it is sized,
-  and the copy `fs::read` made)
+- **Amends / supersedes:** amends ADR-115 items 1, 2, 3 and 6 (the passphrase file's buffer: item 1, `FileContent` is
+  marked `ZeroizeOnDrop` and its field's `Zeroizing` is its `Drop`, not one of its own; item 2, its type; item 3, how
+  it is sized; item 6, the copy `fs::read` made)
 - **Issue / PR:** #874, PR #926 (the split-crates audit's G6)
 
 ## Decision
@@ -12,10 +13,11 @@ Owner decisions of 2027-01-01 (`risk:high`): the strict audit's five `risk:high`
 1. **A fixed buffer on the heap, filled once:** `skein_passphrase::read` opens the file and reads it into
    `FileContent`, whose buffer is a `Box<Zeroizing<[u8; 66]>>`: zeroed and full-size before the read fills it, so it
    never grows, and wiped in place by `Zeroizing` when the content is dropped. `FileContent` has no `Clone` or
-   `Display` and a redacted `Debug`. The read stops at the file's end or at 66 bytes, whichever comes first, retries
-   `EINTR`, and reads nothing past 66 bytes. 66 is one byte more than the longest passphrase file: 63 characters
-   (ADR-076) and the `\r\n` ADR-077 strips. This replaces item 2's `Zeroizing<Vec<u8>>` and item 3's "`fs::read` sizes
-   the passphrase file's buffer from the file".
+   `Display` and a redacted `Debug`; it is marked `ZeroizeOnDrop`, and its field's `Zeroizing` is its `Drop`, where
+   ADR-115 item 1 has each secret type implement its own. The read stops at the file's end or at 66 bytes, whichever
+   comes first, retries `EINTR`, and reads nothing past 66 bytes. 66 is one byte more than the longest passphrase
+   file: 63 characters (ADR-076) and the `\r\n` ADR-077 strips. This replaces item 2's `Zeroizing<Vec<u8>>` and item
+   3's "`fs::read` sizes the passphrase file's buffer from the file".
 2. **A content over 65 bytes is `PassphraseError::TooLong`,** refused before its bytes are looked at. The contents
    accepted and the passphrase made of them are those of ADR-076 and ADR-077, as before; only the reason for a content
    over 65 bytes changes, from `WrongLength(n)` or `NotPrintableAscii` by its bytes. The verdict stays
@@ -49,6 +51,9 @@ Owner decisions of 2027-01-01 (`risk:high`): the strict audit's five `risk:high`
 - skein-passphrase: `FileContent`, `read` returning it, `PassphraseError::TooLong`; its `AGENTS.md`. skein-config:
   `load` passes `FileContent::as_bytes` to `assess`.
 - Tests (PR #926): the boundaries of length and bytes; a property test of ADR-076/077's rule; a property test that a
-  file gives what its whole content gives; the read's bound; the buffer zero after the content is dropped; `load` with
-  a file of a mebibyte.
+  file gives what its whole content gives; the read's bound; `load` with a file of a mebibyte.
+- The wipe's proof is a compile-time pin that the buffer is a `Zeroizing` in its heap block, which stops building
+  (E0308) without it; zeroize's guarantee (ADR-115 item 5) does the rest. A runtime test reading the freed block
+  (through `/proc/self/mem`) was rejected: it depends on the allocator's layout and passes falsely under one that
+  clears freed memory, such as graphene-hardened malloc, which NixOS can preload.
 - ADR-115 marked.

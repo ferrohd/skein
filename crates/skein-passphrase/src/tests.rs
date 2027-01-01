@@ -184,31 +184,11 @@ fn a_file_contents_debug_output_hides_it() {
     assert_eq!(format!("{content:?}"), "FileContent(<redacted>)");
 }
 
-/// Where the bytes of a freed heap block start that glibc's `free` leaves alone: it writes its
-/// free-list links over the block's first two words (`tcache_entry`'s `next` and `key`, or a bin's
-/// `fd` and `bk`; `malloc/malloc.c`).
-const UNTOUCHED_FROM: usize = 16;
-/// How many: up to the last word of [`FileContent`]'s block, 72 usable bytes for its 66, which may
-/// become the next block's `prev_size` (`malloc/malloc.c`).
-const UNTOUCHED_LEN: usize = 48;
-
-#[test]
-fn a_file_contents_buffer_holds_zeros_once_the_content_is_dropped() {
-    let content = FileContent::read_from(&[b'a'; 66][..]).expect("read");
-    let block = content.as_bytes().as_ptr().addr();
-    // On the stack, and the file below opens without the heap, so nothing takes the freed block
-    // before it is read.
-    let mut freed = [0xff_u8; UNTOUCHED_LEN];
-    drop(content);
-    // Memory the allocator took back, which no safe Rust reads: through the kernel's view of it.
-    let mem = std::fs::File::open("/proc/self/mem").expect("this process's memory");
-    let at = block
-        .checked_add(UNTOUCHED_FROM)
-        .and_then(|at| u64::try_from(at).ok())
-        .expect("an address");
-    std::os::unix::fs::FileExt::read_exact_at(&mem, &mut freed, at).expect("the freed block");
-    assert_eq!(freed, [0; UNTOUCHED_LEN]);
-}
+/// `FileContent`'s buffer is wiped in place by zeroize's `Drop` (ADR-115 item 5, ADR-224): its
+/// heap block holds a `Zeroizing`. This stops compiling if the field loses either.
+const _: fn(FileContent) = |content| {
+    let _: Box<Zeroizing<[u8; READ_BOUND]>> = content.bytes;
+};
 
 /// A source that gives one byte a read, after a read interrupted by a signal (`EINTR`), as a pipe
 /// or a slow file system may.

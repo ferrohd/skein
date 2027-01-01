@@ -148,8 +148,8 @@ pub enum PassphraseProblem {
 
 /// The content of a passphrase file as [`read`] read it: the whole file, or, when it is longer
 /// than any passphrase file (63 characters and `\r\n`), as much of it as one byte past that, which
-/// [`Passphrase::from_file_content`] refuses as [`PassphraseError::TooLong`] (ADR-224). It has no `Display`, its `Debug` is redacted, and it is not
-/// `Clone`.
+/// [`Passphrase::from_file_content`] refuses as [`PassphraseError::TooLong`] (ADR-224). It has no
+/// `Display`, its `Debug` is redacted, and it is not `Clone`.
 ///
 /// Its buffer has its full size before the read fills it, so it never grows, and `Zeroizing` wipes
 /// it in place when the content is dropped (ADR-115, ADR-224). It sits on the heap, so moving the
