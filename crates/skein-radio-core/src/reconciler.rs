@@ -194,7 +194,7 @@ pub struct Status {
 /// use skein_common::radio::PerBand;
 /// use skein_radio_core::testing::{self, GROUND, READY_TO_START};
 /// use skein_radio_core::{
-///     BandResult, Command, EventSource, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore, Readings,
+///     BandResult, Command, EventSource, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore,
 /// };
 ///
 /// let t0 = testing::start();
@@ -202,10 +202,7 @@ pub struct Status {
 /// assert_eq!(step.outcome().kind(), OutcomeKind::Observe);
 /// assert_eq!(core.next_deadline(), t0.checked_add(PERIODIC_OBSERVE));
 ///
-/// // A band whose link is unread waits for it (ADR-217); each is read with no interface.
-/// let unread = PerBand::new(Readings::UNKNOWN, Readings::UNKNOWN);
-/// let step = core.handle(Input::Observed(unread.into()), t0);
-/// assert_eq!(step.outcome().kind(), OutcomeKind::NothingToDo);
+/// // Each band's link is read with no interface, and nothing else.
 /// let step = core.handle(Input::Observed(testing::fresh().into()), t0);
 /// let Some(Command::Run(plan)) = step.into_command() else {
 ///     panic!("a run")

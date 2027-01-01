@@ -26,8 +26,9 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   skein-api checks a body's actions against them). The interface is created where it is read not to exist, for every
   card; an interface radiod created and has not started the band on (`Applied::InterfaceCreated`) is its own, so the
   next start uses it, and no interface is created under a unit that may run a supplicant (read running, or unread): it
-  is stopped first (ADR-196 item 4). A band that should run, its link unread, waits with no action, its reason
-  `link-unread` (ADR-217): unread is not absent, and a creation over an interface that exists fails at every trigger.
+  is stopped first (ADR-196 item 4). While a band's link is unread, no interface is created, nor any action after a
+  creation planned (ADR-217): unread is not absent, and a creation over an interface that exists fails at every
+  trigger. A stop that is due and the card's settings still come; a band left nothing else is `link-unread`.
   The TX power is set before every start, except where the formula's only term is the unread card maximum (05 §6.2,
   L5; no shipped profile reaches it), and a level on a band radiod has not started is never recorded. A read-back is
   compared only after the join: before it mac80211 reports none, and a missing reading changes nothing.

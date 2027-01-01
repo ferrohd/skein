@@ -18,9 +18,10 @@
 //! its plan, and the interface never comes up with IPv6. No interface is created under a
 //! `wpa_supplicant@` unit that may run, which would bring it up and join first: the unit is
 //! stopped before unless it is read stopped, `inactive` or `failed` (ADR-196 item 4). Nor is one
-//! created while the band's link is unread, which says nothing of whether it exists: a band that
-//! should run waits for the reading with no action, its reason `link-unread` (ADR-217). One
-//! function, `in_order`, sets that order. A failed TX power leaves its band unstarted: the shell
+//! created while the band's link is unread, which says nothing of whether it exists, nor is any
+//! action after a creation planned: the band waits for the reading, though a stop that is due and
+//! the card's settings come, and with nothing else to do its reason is `link-unread` (ADR-217).
+//! One function, `in_order`, sets that order. A failed TX power leaves its band unstarted: the shell
 //! runs none of a band's actions after one that fails.
 //!
 //! What a band's plan compares (ADR-115's follow-up): the desired plan with the one radiod started
@@ -382,12 +383,12 @@ impl fmt::Display for Plan {
 /// decision reads before DFS (S3.06). Each band is planned alone (B16).
 ///
 /// # Examples
-/// A provisioned `ground` node that radiod has applied nothing to waits while its bands' links are
-/// unread (ADR-217). Once the shell read each link with no interface, and nothing else, it stops
-/// each band's unit, which may run (ADR-196 item 4), creates its interface and turns IPv6 off on
-/// it (ADR-180 item 3, ADR-210). Its TX power and its start come a trigger later, once IPv6 is
-/// read off on the interface (item 9, ADR-193); its cards' coverage class is unread, so it is not
-/// set.
+/// A provisioned `ground` node that radiod has applied nothing to, and of which the shell read each
+/// band's link with no interface, and nothing else, stops each band's unit, which may run (ADR-196
+/// item 4), creates its interface and turns IPv6 off on it (ADR-180 item 3, ADR-210). Its TX power
+/// and its start come a trigger later, once IPv6 is read off on the interface (item 9, ADR-193);
+/// its cards' coverage class is unread, so it is not set. With its links unread too, it stops each
+/// unit all the same, and its interfaces wait for the readings (ADR-217).
 ///
 /// ```
 /// use skein_radio_core::testing::{self, GROUND};
@@ -396,11 +397,6 @@ impl fmt::Display for Plan {
 /// let desired = testing::desired(GROUND);
 /// let plan_of = |observed: &Observed| plan(&desired, observed, testing::start()).to_string();
 /// assert_eq!(
-///     plan_of(&Observed::at_start()),
-///     "mesh24: nothing to do: link-unread\n\
-///      mesh5: nothing to do: link-unread\n",
-/// );
-/// assert_eq!(
 ///     plan_of(&testing::read_at_start(testing::fresh())),
 ///     "mesh24: stop: unit-may-run (unread)\n\
 ///      mesh24: create-interface: not-present\n\
@@ -408,6 +404,11 @@ impl fmt::Display for Plan {
 ///      mesh5: stop: unit-may-run (unread)\n\
 ///      mesh5: create-interface: not-present\n\
 ///      mesh5: ipv6-off: new-interface\n",
+/// );
+/// assert_eq!(
+///     plan_of(&Observed::at_start()),
+///     "mesh24: stop: unit-may-run (unread)\n\
+///      mesh5: stop: unit-may-run (unread)\n",
 /// );
 /// ```
 pub fn plan(desired: &Desired, observed: &Observed, _now: Instant) -> Plan {
@@ -470,20 +471,94 @@ enum Lifecycle {
         /// The TX power radiod set since it started the band, if it did.
         recorded: Option<TxLevel>,
     },
+    /// Its link is unread, so the core cannot tell whether its interface exists (ADR-217): no
+    /// interface is created, and none of the actions on the interface after a creation comes,
+    /// until the link is read. A stop needs no reading of the link, so a stop that is due comes.
+    LinkUnread {
+        /// Why it stops, if it does.
+        stop: Option<StopReason>,
+    },
 }
 
-/// A band that should run with `plan`; while its link is unread, it waits (ADR-217).
+/// A band that should run with `plan`; while its link is unread, it creates no interface and acts
+/// on none (ADR-217).
 fn run_steps<R: BandRules>(
     plan: &config::Plan<R>,
     observed: &ObservedBand<config::Plan<R>>,
 ) -> BandSteps<config::Plan<R>> {
     let readings = *observed.readings();
-    // ADR-217: unread is unknown, not absent. The band waits for its link's reading, with no
-    // action: a creation over an interface that exists fails at every trigger (ADR-189), and the
-    // stop of a unit that may run comes only before a creation (ADR-196 item 4).
-    let Reading::Known(link) = readings.link else {
-        return BandSteps::Settled(Settled::LinkUnread);
+    let lifecycle = match readings.link {
+        Reading::Known(link) => lifecycle(plan, observed.applied(), link, readings),
+        // ADR-217: unread is unknown, not absent, and a creation over an interface that exists
+        // fails at every trigger (ADR-189).
+        Reading::Unknown => Lifecycle::LinkUnread {
+            stop: stop_while_link_unread(plan, observed.applied(), readings),
+        },
     };
+    let regdomain = plan.link().regdomain();
+    let set_regdomain = match readings.regdomain {
+        Reading::Known(read) if read != regdomain => {
+            Some((regdomain, RegdomainReason::ReadBack(read)))
+        }
+        Reading::Known(_) | Reading::Unknown => None,
+    };
+    let set_coverage_class = coverage_class_to_set(plan.link(), readings.coverage);
+    let ipv6_off = ipv6_off_reason(&lifecycle, readings.ipv6_of_interface());
+    // The start and the TX power before it wait for the proof that IPv6 is off (ADR-180 item 9).
+    let proof = match &lifecycle {
+        Lifecycle::Start { .. } => readings.ipv6_off(),
+        Lifecycle::NewInterface { .. } | Lifecycle::Runs { .. } | Lifecycle::LinkUnread { .. } => {
+            None
+        }
+    };
+    // No power only where the card's maximum is the formula's one term and is not read (05 §6.2,
+    // L5): the driver's default, the channel's maximum, is then the formula's result.
+    let set_tx_power = desired_tx_power(plan.tx_ceiling(), readings).and_then(|power| {
+        let reason = match &lifecycle {
+            Lifecycle::NewInterface { .. } | Lifecycle::LinkUnread { .. } => None,
+            Lifecycle::Start { .. } => proof.map(|_| TxPowerReason::BeforeStart),
+            Lifecycle::Runs { recorded } => tx_power_reason(power.level(), readings, *recorded),
+        };
+        reason.map(|reason| (power, reason))
+    });
+    let set_mesh_nolearn = mesh_nolearn_reason(&lifecycle, readings);
+    // A band whose link is unread that is left nothing to do waits for the reading (ADR-217).
+    let settled = match lifecycle {
+        Lifecycle::LinkUnread { .. } => Settled::LinkUnread,
+        Lifecycle::NewInterface { .. } | Lifecycle::Start { .. } | Lifecycle::Runs { .. } => {
+            Settled::Runs
+        }
+    };
+    let (stop, create_interface, start) = match lifecycle {
+        Lifecycle::NewInterface { stop, create } => (stop, Some(create), None),
+        Lifecycle::Start { start } => (None, None, proof.map(|proof| (proof, start))),
+        Lifecycle::Runs { recorded: _ } => (None, None, None),
+        Lifecycle::LinkUnread { stop } => (stop, None, None),
+    };
+    let start = start.map(|(proof, reason)| (plan.clone(), proof, reason));
+    BandSteps::steps_or_settled(
+        in_order(
+            stop,
+            set_regdomain,
+            set_coverage_class,
+            create_interface,
+            ipv6_off,
+            set_tx_power,
+            start,
+            set_mesh_nolearn,
+        ),
+        settled,
+    )
+}
+
+/// What a band that should run with `plan` needs of its lifecycle, from radiod's record `applied`
+/// and the readings, its link read as `link`.
+fn lifecycle<R: BandRules>(
+    plan: &config::Plan<R>,
+    applied: &Applied<config::Plan<R>>,
+    link: MeshLink,
+    readings: Readings,
+) -> Lifecycle {
     let interface_gone = link == MeshLink::NoInterface;
     // ADR-196 item 4: no interface is created under a unit that may run a supplicant, whatever
     // the record says. Its unit survives a driver reload and radiod's restarts, and would bring
@@ -492,7 +567,7 @@ fn run_steps<R: BandRules>(
         stop: readings.unit_may_run().map(StopReason::UnitMayRun),
         create,
     };
-    let lifecycle = match observed.applied() {
+    match applied {
         Applied::Stopped => match link {
             MeshLink::NoInterface => on_new_interface(CreateInterfaceReason::NotPresent),
             MeshLink::NotJoined(_) | MeshLink::Joined(_) => Lifecycle::NewInterface {
@@ -524,51 +599,27 @@ fn run_steps<R: BandRules>(
                 recorded: *tx_power,
             },
         },
-    };
-    let regdomain = plan.link().regdomain();
-    let set_regdomain = match readings.regdomain {
-        Reading::Known(read) if read != regdomain => {
-            Some((regdomain, RegdomainReason::ReadBack(read)))
-        }
-        Reading::Known(_) | Reading::Unknown => None,
-    };
-    let set_coverage_class = coverage_class_to_set(plan.link(), readings.coverage);
-    let ipv6_off = ipv6_off_reason(&lifecycle, readings.ipv6_of_interface());
-    // The start and the TX power before it wait for the proof that IPv6 is off (ADR-180 item 9).
-    let proof = match &lifecycle {
-        Lifecycle::Start { .. } => readings.ipv6_off(),
-        Lifecycle::NewInterface { .. } | Lifecycle::Runs { .. } => None,
-    };
-    // No power only where the card's maximum is the formula's one term and is not read (05 §6.2,
-    // L5): the driver's default, the channel's maximum, is then the formula's result.
-    let set_tx_power = desired_tx_power(plan.tx_ceiling(), readings).and_then(|power| {
-        let reason = match &lifecycle {
-            Lifecycle::NewInterface { .. } => None,
-            Lifecycle::Start { .. } => proof.map(|_| TxPowerReason::BeforeStart),
-            Lifecycle::Runs { recorded } => tx_power_reason(power.level(), readings, *recorded),
-        };
-        reason.map(|reason| (power, reason))
-    });
-    let set_mesh_nolearn = mesh_nolearn_reason(&lifecycle, readings);
-    let (stop, create_interface, start) = match lifecycle {
-        Lifecycle::NewInterface { stop, create } => (stop, Some(create), None),
-        Lifecycle::Start { start } => (None, None, proof.map(|proof| (proof, start))),
-        Lifecycle::Runs { recorded: _ } => (None, None, None),
-    };
-    let start = start.map(|(proof, reason)| (plan.clone(), proof, reason));
-    BandSteps::steps_or_settled(
-        in_order(
-            stop,
-            set_regdomain,
-            set_coverage_class,
-            create_interface,
-            ipv6_off,
-            set_tx_power,
-            start,
-            set_mesh_nolearn,
-        ),
-        Settled::Runs,
-    )
+    }
+}
+
+/// The stop a band that should run with `plan`, its link unread, is due, if it is: an unread link
+/// holds back no stop (ADR-217), which needs no reading of it. A band radiod has no record of may
+/// need a new interface, so its unit is stopped where it may run (ADR-196 item 4); a band that runs
+/// with another plan is stopped for it. A band whose interface radiod created or started, with
+/// the desired plan, is not.
+fn stop_while_link_unread<R: BandRules>(
+    plan: &config::Plan<R>,
+    applied: &Applied<config::Plan<R>>,
+    readings: Readings,
+) -> Option<StopReason> {
+    match applied {
+        Applied::Stopped => readings.unit_may_run().map(StopReason::UnitMayRun),
+        Applied::InterfaceCreated => None,
+        Applied::Started {
+            plan: applied,
+            tx_power: _,
+        } => changes(plan, applied).map(StopReason::Changed),
+    }
 }
 
 /// The node's coverage class (04 §4.2, ADR-063): one value for the card, for the longer of the
@@ -625,6 +676,7 @@ const fn ipv6_off_reason(lifecycle: &Lifecycle, ipv6: Reading<Ipv6>) -> Option<I
             Reading::Known(Ipv6::On(_)) => Some(Ipv6OffReason::ReadOn),
             Reading::Known(Ipv6::Off(_)) | Reading::Unknown => None,
         },
+        Lifecycle::LinkUnread { .. } => None,
     }
 }
 
@@ -638,7 +690,10 @@ fn mesh_nolearn_reason(lifecycle: &Lifecycle, readings: Readings) -> Option<Mesh
         {
             Some(MeshNolearnReason::ReadOff)
         }
-        Lifecycle::NewInterface { .. } | Lifecycle::Start { .. } | Lifecycle::Runs { .. } => None,
+        Lifecycle::NewInterface { .. }
+        | Lifecycle::Start { .. }
+        | Lifecycle::Runs { .. }
+        | Lifecycle::LinkUnread { .. } => None,
     }
 }
 

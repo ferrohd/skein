@@ -105,7 +105,9 @@ pub enum StopReason {
     Unrecorded,
     /// It needs a new interface, and its `wpa_supplicant@` unit runs or is unread, so a supplicant
     /// may bring the interface up and join at the driver's default power before its TX power is
-    /// set: it is stopped first, whatever radiod's record says (ADR-196 item 4).
+    /// set: it is stopped first, whatever radiod's record says (ADR-196 item 4). So is one radiod
+    /// has no record of whose link is unread, which may need one: the stop needs no reading of
+    /// the link, and the creation waits for it (ADR-217).
     #[strum_discriminants(strum(to_string = "unit-may-run"))]
     UnitMayRun(MayRun),
 }
@@ -146,8 +148,8 @@ impl fmt::Display for StopReason {
 )]
 pub enum CreateInterfaceReason {
     /// The shell read the band's link with no interface, and radiod has no record of making one:
-    /// since radiod started, or since it stopped the band. An unread link is no reason: the band
-    /// waits for its reading ([`Settled::LinkUnread`], ADR-217).
+    /// since radiod started, or since it stopped the band. An unread link is no reason: the
+    /// creation waits for its reading (ADR-217).
     #[strum_discriminants(strum(to_string = "not-present"))]
     NotPresent,
     /// radiod made the band's interface, or started the band, and the interface is gone (a
@@ -437,8 +439,9 @@ pub enum Settled {
     #[strum_discriminants(strum(to_string = "down"))]
     Down(DownReason),
     /// It should run, and its link is unread, so the core cannot tell whether its interface
-    /// exists: it waits for the next observation that reads the link (ADR-217), as a creation
-    /// over an interface that exists would fail at every trigger.
+    /// exists: no interface is created nor acted on until an observation reads the link
+    /// (ADR-217), as a creation over an interface that exists would fail at every trigger, and
+    /// nothing else is left to do.
     #[strum_discriminants(strum(to_string = "link-unread"))]
     LinkUnread,
 }

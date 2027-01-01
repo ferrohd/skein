@@ -564,7 +564,8 @@ fn mesh24_lines(step: Step) -> Vec<String> {
 /// from its read-back after the join, or is set before it, and a plan that differs starts it
 /// again. A band the shell did not adopt is stopped and started (`unrecorded`), and so is one
 /// whose adoption its own readings contradict, as they show no interface; one whose link they
-/// leave unread waits for it (ADR-217). `mesh5` is read [`FRESH`], so each plan runs.
+/// leave unread is stopped, and its interface waits for the reading (ADR-217). `mesh5` is read
+/// [`FRESH`], so each plan runs.
 #[rstest]
 #[case::at_the_desired_level(
     Found::Adopted,
@@ -615,7 +616,7 @@ fn mesh24_lines(step: Step) -> Vec<String> {
     Found::Adopted,
     Readings { link: Reading::Unknown, ..joined_at(15) },
     Some(Adoption::InterfaceUnread),
-    &["nothing to do: link-unread"]
+    &["stop: unit-may-run (running)"]
 )]
 #[case::its_unit_inactive(
     Found::Adopted,
