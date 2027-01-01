@@ -20,6 +20,10 @@ use crate::{
 /// The index of a band's interface in the tests.
 pub const INTERFACE: IfIndex = if_index(3);
 
+/// The index of an interface that is not the band's ([`INTERFACE`]): the one a driver reload
+/// replaced, which a reading or a kept TX power bound from before the reload names.
+pub const REPLACED: IfIndex = if_index(4);
+
 /// IPv6 read off on [`INTERFACE`].
 pub const IPV6_OFF: Reading<Ipv6> = Reading::Known(Ipv6::Off(INTERFACE));
 

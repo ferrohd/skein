@@ -8,8 +8,7 @@
 use insta::assert_snapshot;
 use rstest::rstest;
 
-use skein_common::radio::{Band, IfIndex, Mounting, TxLevel};
-use skein_common::testing::if_index;
+use skein_common::radio::{Band, Mounting, TxLevel};
 use skein_config::{DownReason, MissingItem};
 
 use super::*;
@@ -18,8 +17,8 @@ use crate::observed::{
     StartedLevel, UnitState,
 };
 use crate::testing::{
-    self, FRESH, GROUND, IPV6_OFF, IPV6_ON, JOINED, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET,
-    joined, joined_at, lines, link_and_unit,
+    self, FRESH, GROUND, IPV6_OFF, IPV6_ON, JOINED, OTHER_PASSPHRASE, PASSPHRASE, REPLACED, UAS,
+    UNSET, joined, joined_at, lines, link_and_unit,
 };
 
 /// The test node's `mesh24` link, read joined at its 15 dBm, with its `mesh_nolearn` read
@@ -501,7 +500,8 @@ impl Before {
         Self::AdoptedWithNoBound,
     ];
 
-    /// Whether radiod's record has the band started, or adopted, with `GROUND`'s plan.
+    /// Whether radiod's record has the band started, or adopted, with no plan change from the
+    /// desired plan.
     const fn runs_with_the_desired_plan(self) -> bool {
         match self {
             Self::Started | Self::Adopted | Self::AdoptedWithBound | Self::AdoptedWithNoBound => {
@@ -1177,10 +1177,6 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
     // replaced) × 5 coverage-class readings × 2 verdicts.
     assert_eq!(cases, 57_600);
 }
-
-/// The index of the interface an IPv6 reading from before a driver reload names: not the one the
-/// band has now ([`testing::INTERFACE`]).
-const REPLACED: IfIndex = if_index(4);
 
 /// The reference node's coverage class with `GROUND`: its 5000 m `mesh24` distance (04 §4.2).
 const GROUND_COVERAGE: CoverageClass = CoverageClass::new(12);
