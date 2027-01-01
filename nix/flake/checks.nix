@@ -6,12 +6,22 @@
 {
   self,
   lib,
+  config,
   ...
 }:
 let
-  # Packages that are checks too, so that `nix flake check` builds them. CI builds them as packages
-  # and leaves them out of the checks by this list (ci.nix).
-  packageChecks = [
+  inherit (config.skein) packageChecks;
+in
+{
+  options.skein.packageChecks = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    description = ''
+      Packages that are checks too, so that `nix flake check` builds them. CI builds them as packages and leaves
+      them out of the checks by this list (ci.nix).
+    '';
+  };
+
+  config.skein.packageChecks = [
     "batman-adv"
     "batctl"
     "cfg80211"
@@ -19,11 +29,8 @@ let
     "wmediumd"
     "mac80211-hwsim"
   ];
-in
-{
-  _module.args = { inherit packageChecks; };
 
-  perSystem =
+  config.perSystem =
     {
       config,
       pkgs,

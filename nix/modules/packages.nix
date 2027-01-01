@@ -8,6 +8,7 @@
 { rustInputs }:
 { pkgs, ... }:
 {
+  _class = "nixos";
   key = "skein/packages";
   _module.args.skeinPkgs = import ../pkgs { inherit pkgs rustInputs; };
 }

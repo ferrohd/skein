@@ -12,7 +12,10 @@
 }:
 let
   packages = lib.modules.importApply ../modules/packages.nix { rustInputs = skeinRustInputs; };
+  # `_class`: imported into another module system (a flake-parts module, home-manager), a module
+  # fails with the class it expects instead of a misleading option error (ADR-221).
   withPackages = module: {
+    _class = "nixos";
     _file = module;
     imports = [
       module

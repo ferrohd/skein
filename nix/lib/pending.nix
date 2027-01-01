@@ -6,103 +6,25 @@
 # eval-pending holds a test value for every row.
 { lib }:
 let
-  table = [
-    {
-      option = [
-        "skein"
-        "radios"
-        "wifi"
-        "card"
-      ];
-      task = "S3.03";
-    }
-    {
-      option = [
-        "skein"
-        "batman"
-        "origIntervalMs"
-      ];
-      task = "S3.07";
-    }
-    {
-      option = [
-        "skein"
-        "batman"
-        "elpIntervalMs"
-        "mesh24"
-      ];
-      task = "S3.07";
-    }
-    {
-      option = [
-        "skein"
-        "batman"
-        "elpIntervalMs"
-        "mesh5"
-      ];
-      task = "S3.07";
-    }
-    {
-      option = [
-        "skein"
-        "batman"
-        "fastRepair"
-      ];
-      task = "S5.03";
-    }
-    {
-      option = [
-        "skein"
-        "gossip"
-        "hmac"
-      ];
-      task = "S4.03";
-    }
-    {
-      option = [
-        "skein"
-        "gateway"
-        "uplink"
-        "interface"
-      ];
-      task = "S6.02";
-    }
-    {
-      option = [
-        "skein"
-        "gateway"
-        "health"
-        "intervalS"
-      ];
-      task = "S6.04";
-    }
-    {
-      option = [
-        "skein"
-        "gateway"
-        "health"
-        "failures"
-      ];
-      task = "S6.04";
-    }
-    {
-      option = [
-        "skein"
-        "gateway"
-        "health"
-        "successes"
-      ];
-      task = "S6.04";
-    }
-    {
-      option = [
-        "skein"
-        "cot"
-        "tcpPort"
-      ];
-      task = "A1.04";
-    }
-  ];
+  # Each option declared ahead of its implementation, by its name, and the task that implements it: the table of
+  # ADR-085 item 5.
+  rows = {
+    "skein.radios.wifi.card" = "S3.03";
+    "skein.batman.origIntervalMs" = "S3.07";
+    "skein.batman.elpIntervalMs.mesh24" = "S3.07";
+    "skein.batman.elpIntervalMs.mesh5" = "S3.07";
+    "skein.batman.fastRepair" = "S5.03";
+    "skein.gossip.hmac" = "S4.03";
+    "skein.gateway.uplink.interface" = "S6.02";
+    "skein.gateway.health.intervalS" = "S6.04";
+    "skein.gateway.health.failures" = "S6.04";
+    "skein.gateway.health.successes" = "S6.04";
+    "skein.cot.tcpPort" = "A1.04";
+  };
+  table = lib.mapAttrsToList (name: task: {
+    option = lib.splitString "." name;
+    inherit task;
+  }) rows;
 in
 {
   inherit table;
