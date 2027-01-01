@@ -100,15 +100,12 @@ impl LinkSettings {
     }
 
     /// The node's coverage class (04 §4.2, ADR-063, ADR-210): one value for the card, the class of
-    /// the longer of the two bands' distances whichever bands run, as `iw phy set distance`
-    /// computes it. A18 keeps both distances of a profile the node trusts within class 255, at
-    /// build time (05 §4, ADR-076), so this is that distance's class; a longer distance, which no
-    /// such profile has, gets the largest class, 255 (owner decision of 2027-01-01, #974): the
-    /// parse refuses no profile data again, and no caller is left with an error it can only drop.
+    /// the longer of the two bands' distances whichever bands run ([`CoverageClass::for_distance`]:
+    /// the largest past A18, which no profile the node trusts reaches).
     #[must_use]
     pub fn coverage_class(&self) -> CoverageClass {
         let longest = self.distance(Band::Mesh24).max(self.distance(Band::Mesh5));
-        CoverageClass::for_distance(longest).unwrap_or(CoverageClass::LARGEST)
+        CoverageClass::for_distance(longest)
     }
 
     /// Maximum mesh peer links.

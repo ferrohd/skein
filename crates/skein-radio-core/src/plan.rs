@@ -745,23 +745,18 @@ fn formula_level<R: BandRules>(
     desired_tx_power(plan.tx_ceiling(), card_max).map(|power| power.level())
 }
 
-/// The node's coverage class (04 §4.2, ADR-063): one value for the card, for the longer of the
-/// profile's two band distances whichever bands run, as `iw phy set distance` computes it
-/// (ADR-210). The profile's link settings give it (`LinkSettings::coverage_class`).
-fn node_coverage_class(link: &LinkProfile) -> CoverageClass {
-    link.settings().coverage_class()
-}
-
-/// The coverage class a band's card is set, and why, if it is (04 §4.2, ADR-210): the node's,
-/// where the card reads another. Like the regdomain, an unread class is not set. Nor is one the
-/// card's quirk module rules out, its reason in the readings (ADR-210 item 2, ADR-211): a card
-/// without one ([`Coverage::Unsupported`], `mac80211_hwsim`), whose refusal would fail the band's
-/// actions at every trigger, and one it reads [`Coverage::Unverified`] (mt7996e).
+/// The coverage class a band's card is set, and why, if it is (04 §4.2, ADR-210): the node's, one
+/// value for the card, for the longer of the profile's two band distances whichever bands run
+/// (ADR-063), as its link settings give it (`LinkSettings::coverage_class`), where the card reads
+/// another. Like the regdomain, an unread class is not set. Nor is one the card's quirk module
+/// rules out, its reason in the readings (ADR-210 item 2, ADR-211): a card without one
+/// ([`Coverage::Unsupported`], `mac80211_hwsim`), whose refusal would fail the band's actions at
+/// every trigger, and one it reads [`Coverage::Unverified`] (mt7996e).
 fn coverage_class_to_set(
     link: &LinkProfile,
     coverage: Reading<Coverage>,
 ) -> Option<(CoverageClass, CoverageClassReason)> {
-    let class = node_coverage_class(link);
+    let class = link.settings().coverage_class();
     match coverage {
         Reading::Known(Coverage::Class(read)) if read != class => {
             Some((class, CoverageClassReason::ReadBack(read)))

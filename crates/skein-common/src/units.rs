@@ -293,6 +293,7 @@ fn directed_hundredths(value: f64, rounding: Rounding) -> i32 {
 /// A distance in whole metres, at least 1: a band's link distance as the profile gives it (05 §2.1
 /// `distanceM`, Nix `types.ints.positive`), which sets the card's coverage class (04 §4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(transparent)]
 pub struct Metres(NonZeroU64);
 
 impl Metres {

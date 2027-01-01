@@ -14,6 +14,7 @@ use serde::Deserialize;
 /// A rate in whole Mb/s, at least 1: a mesh's basic or multicast rate as the profile gives it
 /// (05 §2.1 `basicRatesMbps`, `mcastRateMbps`, Nix `types.ints.positive`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(transparent)]
 pub struct Mbps(NonZeroU64);
 
 impl Mbps {

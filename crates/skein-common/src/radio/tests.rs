@@ -148,7 +148,7 @@ fn a_tx_level_is_its_dbm_in_mbm_in_the_power_and_in_text() {
 fn a_distance_gives_the_coverage_class_iw_sets(#[case] n: u64, #[case] class: u8) {
     assert_eq!(
         CoverageClass::for_distance(crate::testing::metres(n)),
-        Ok(CoverageClass::new(class))
+        CoverageClass::new(class)
     );
 }
 
@@ -177,7 +177,7 @@ fn a_rate_reads_as_its_count_of_mbps(#[case] json: &str) {
 fn the_largest_class_is_the_last_distances() {
     assert_eq!(
         CoverageClass::for_distance(crate::testing::metres(114_750)),
-        Ok(CoverageClass::LARGEST)
+        CoverageClass::LARGEST
     );
     assert_eq!(CoverageClass::LARGEST.get(), 255);
 }
@@ -185,10 +185,10 @@ fn the_largest_class_is_the_last_distances() {
 #[rstest]
 #[case::just_past_the_last_class(114_751)]
 #[case::the_longest(u64::MAX)]
-fn a_distance_past_class_255_is_too_long(#[case] n: u64) {
+fn a_distance_past_class_255_gets_the_largest_class(#[case] n: u64) {
     assert_eq!(
         CoverageClass::for_distance(crate::testing::metres(n)),
-        Err(DistanceTooLong(n))
+        CoverageClass::LARGEST
     );
 }
 

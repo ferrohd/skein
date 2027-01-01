@@ -293,20 +293,13 @@ impl CoverageClass {
 
     /// The class for a link `distance` long, as `iw phy <phy> set distance` computes it (04 §4.2,
     /// ADR-210): the distance over 450 m, rounded up, `(distance + 449) / 450` (iw 6.17
-    /// `phy.c:685`).
-    ///
-    /// A node's class is never refused: past A18's 114 750 m, which no profile the node trusts has
-    /// (05 §4, ADR-076), a node takes [`Self::LARGEST`] (owner decision of 2027-01-01, #974; the
-    /// profile's `LinkSettings::coverage_class`).
-    ///
-    /// # Errors
-    /// [`DistanceTooLong`] beyond class 255, 114 750 m, which iw refuses too (`phy.c:686-687`).
-    pub fn for_distance(distance: Metres) -> Result<Self, DistanceTooLong> {
-        let metres = distance.get().get();
-        u8::try_from(metres.div_ceil(METRES_PER_COVERAGE_CLASS))
-            .ok()
-            .map(Self)
-            .ok_or(DistanceTooLong(metres))
+    /// `phy.c:685`). Past 114 750 m, where iw refuses (`phy.c:686-687`) and A18 fails the build
+    /// (05 §4), the largest class (owner decision of 2027-01-01, #974): profile data the node
+    /// trusts never gets there, and no caller is left with an error it can only drop.
+    #[must_use]
+    pub fn for_distance(distance: Metres) -> Self {
+        u8::try_from(distance.get().get().div_ceil(METRES_PER_COVERAGE_CLASS))
+            .map_or(Self::LARGEST, Self)
     }
 
     /// The class, as nl80211 sets it.
@@ -368,14 +361,6 @@ impl fmt::Display for IfIndex {
         write!(f, "{}", self.0)
     }
 }
-
-/// A link distance beyond coverage class 255 (114 750 m), which no card can be set to.
-///
-/// No kind: it reaches no log or metric, as skein-radio-core's plan takes it as no action
-/// (ADR-216 item 1); #867 decides whether that discard stays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("a distance of {0} m is beyond coverage class 255 (114750 m)")]
-pub struct DistanceTooLong(u64);
 
 /// A channel's width: one of nl80211's (`enum nl80211_chan_width`, in its order). The text form is
 /// the `width` column's: the MHz, `20-noht` or `80+80` (ADR-111).
