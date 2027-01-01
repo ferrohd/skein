@@ -29,7 +29,7 @@ use thiserror::Error;
 use tokio::sync::watch;
 use tokio::task::{self, JoinError};
 
-use crate::shell::{StartError, Started};
+use crate::shell::{Readiness, StartError, Started};
 use crate::units::UnitStates;
 
 fn main() -> ExitCode {
@@ -71,7 +71,10 @@ async fn life<U: UnitStates, N: Notifier>(
 ) -> Result<(), Failure> {
     let (started, snapshot) = Started::start(loaded, units, daemon).await?;
     serve(snapshot);
-    started.ready(daemon)?.run(daemon).await?;
+    match started.ready(daemon)? {
+        Readiness::Ready(ready) => ready.run(daemon).await?,
+        Readiness::Stopping => {}
+    }
     Ok(())
 }
 
@@ -106,7 +109,7 @@ enum Failure {
     #[strum_discriminants(strum(to_string = "not-ready"))]
     Ready(#[from] NotifyError),
     /// A supervised task ended before the stop (ADR-206 item 1).
-    #[error(transparent)]
+    #[error("a supervised task ended")]
     #[strum_discriminants(strum(to_string = "task-ended"))]
     Task(#[from] TaskEnd),
 }

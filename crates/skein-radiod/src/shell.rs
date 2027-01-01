@@ -17,7 +17,7 @@ use skein_radio_core::{
     BandSteps, Command, Desired, Input, NoSuchAction, Observation, Outcome, RadioCore, Reading,
     Readings, Status, Step,
 };
-use skein_runtime::{Daemon, Notifier, NotifyError, TaskEnd};
+use skein_runtime::{Daemon, Notifier, NotifyError, Readied, TaskEnd};
 use thiserror::Error;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
@@ -48,6 +48,21 @@ pub(crate) struct Started<U> {
 #[derive(Debug)]
 #[must_use = "radiod runs nothing until its loop runs"]
 pub(crate) struct Ready<U>(Started<U>);
+
+/// What [`Started::ready`] led to.
+#[derive(Debug)]
+#[must_use = "only a ready radiod runs its loop"]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value at radiod's start, matched at once: a box would only add an allocation"
+)]
+pub(crate) enum Readiness<U> {
+    /// `READY=1` was sent: the loop may run.
+    Ready(Ready<U>),
+    /// The stop was requested before `READY=1`, which was not sent: radiod runs no command, the
+    /// first plan's included, and stops (ADR-183 item 1).
+    Stopping,
+}
 
 impl<U: UnitStates> Started<U> {
     /// Starts the core on `loaded` and makes its first plan from the full observe it asks for
@@ -89,14 +104,20 @@ impl<U: UnitStates> Started<U> {
         Ok((started, receiver))
     }
 
-    /// Sends `READY=1`: only then may the loop run the first plan's command.
+    /// Sends `READY=1`: only then may the loop run the first plan's command. Once the stop is
+    /// requested, none is sent, and radiod is [`Readiness::Stopping`].
     ///
     /// # Errors
     /// [`NotifyError`] if the notice could not be sent: systemd would stop radiod at
     /// `TimeoutStartSec` anyway.
-    pub(crate) fn ready<N: Notifier>(self, daemon: &Daemon<N>) -> Result<Ready<U>, NotifyError> {
-        daemon.ready()?;
-        Ok(Ready(self))
+    pub(crate) fn ready<N: Notifier>(
+        self,
+        daemon: &Daemon<N>,
+    ) -> Result<Readiness<U>, NotifyError> {
+        Ok(match daemon.ready()? {
+            Readied::Sent => Readiness::Ready(Ready(self)),
+            Readied::Stopping => Readiness::Stopping,
+        })
     }
 }
 
@@ -409,7 +430,7 @@ pub(crate) enum StartError {
     #[error("a first plan /state cannot carry")]
     FirstPlan(#[source] BodyError),
     /// A supervised task ended before a read, so no ping could precede it.
-    #[error(transparent)]
+    #[error("a supervised task ended")]
     Task(#[from] TaskEnd),
 }
 

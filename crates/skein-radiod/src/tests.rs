@@ -3,9 +3,10 @@
 
 //! radiod's [`life`], as `main` runs it, on paused time with a fake units' port.
 
+use std::error::Error;
 use std::future::{self, Future};
-use std::io;
 use std::time::Duration;
+use std::{io, iter};
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -335,17 +336,18 @@ async fn the_stop_ends_the_loop_with_stopping() {
 }
 
 /// #840's review (2027-01-01): no command runs once the stop is requested, the first plan's
-/// included when the stop comes while radiod makes it.
+/// included when the stop comes while radiod makes it; nor is `READY=1` sent (#1006).
 #[tokio::test(start_paused = true)]
 async fn a_stop_during_the_start_runs_no_command() {
     let active = Answer::State(ActiveState::Active);
     // The first plan's two reads take 200 ms; the stop comes after 50. Running units are stopped
     // (ADR-225 item 2), so the first plan asks for a run.
     let units = FakeUnits::answering(active, active, Duration::from_millis(100));
+    let notifier = RecordingNotifier::default();
     let (outcome, snapshot) = lived(
         &ground(),
         units.clone(),
-        RecordingNotifier::default(),
+        notifier.clone(),
         WatchdogTimeout::OFF,
         sleep(Duration::from_millis(50)),
     )
@@ -355,9 +357,16 @@ async fn a_stop_during_the_start_runs_no_command() {
     let snapshot = snapshot.expect("started");
     assert_eq!(snapshot.borrow().plan.outcome(), OutcomeKind::Planned);
     assert_eq!(units.reads().len(), 2, "{:?}", units.reads());
+    assert_eq!(
+        sent(&notifier, Notice::Ready),
+        [],
+        "{:?}",
+        notifier.notices()
+    );
 }
 
-/// ADR-206 item 1: a supervised task's end ends the loop, and no ping follows it.
+/// ADR-206 item 1: a supervised task's end ends the loop, and no ping follows it. radiod's
+/// failure holds the end among its sources, so skein-runtime's drain does not log it twice (#1006).
 #[tokio::test(start_paused = true)]
 async fn a_supervised_tasks_end_ends_the_loop_with_no_later_ping() {
     let notifier = RecordingNotifier::default();
@@ -378,9 +387,14 @@ async fn a_supervised_tasks_end_ends_the_loop_with_no_later_ping() {
         },
     )
     .await;
+    let MainEnd::Failed(failure @ Failure::Task(_)) = &outcome.main else {
+        panic!("not a task's end: {outcome:?}");
+    };
+    let failure: &(dyn Error + 'static) = failure;
     assert!(
-        matches!(outcome.main, MainEnd::Failed(Failure::Task(_))),
-        "{outcome:?}"
+        iter::successors(Some(failure), |&error| error.source())
+            .any(|error| error.downcast_ref::<TaskEnd>().is_some()),
+        "{failure:?}"
     );
     let ended = start.checked_add(ends_after).expect("a later instant");
     // At the end itself, not at the next ping's check (10 s), as the loop waits for it.

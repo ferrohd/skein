@@ -22,7 +22,8 @@ it observes through its ports and publishes one snapshot per step. The root `AGE
 
 ## Invariants
 - The lifecycle is typestate: `Started` once the first plan is made, `Ready` once `READY=1` is sent, and only
-  `Ready::run` runs the loop. radiod observes and plans before `READY=1`, so `/state` always has a plan: its `watch`
+  `Ready::run` runs the loop. A stop requested before `READY=1` sends none (#1006) and is `Readiness::Stopping`:
+  radiod then runs no command. radiod observes and plans before `READY=1`, so `/state` always has a plan: its `watch`
   exists only from the first plan's `LastPlan` (#659, 2027-01-01). `main`'s `life` is the one sequence; tests run it.
 - One task owns the core and is its only writer: the loop. A step's command runs before any other input (ADR-175
   item 5).
