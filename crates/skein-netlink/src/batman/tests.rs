@@ -73,8 +73,8 @@ fn without_address() -> Vec<DefaultNla> {
 }
 
 #[rstest]
-#[case::no_address(Message::reply(BATADV_CMD_GET_TRANSTABLE_LOCAL.number(), without_address()))]
-#[case::an_originators_entry(Message::reply(
+#[case::no_address(Message::from_parts(BATADV_CMD_GET_TRANSTABLE_LOCAL.number(), without_address()))]
+#[case::an_originators_entry(Message::from_parts(
     BATADV_CMD_GET_ORIGINATORS.number(),
     eud_translation().attributes().to_vec()
 ))]
@@ -168,12 +168,12 @@ fn best_with(kind: AttributeType<Batadv>, value: Option<Vec<u8>>) -> Message<Bat
         .cloned()
         .collect();
     attributes.extend(value.map(|value| DefaultNla::new(kind.number(), value)));
-    Message::reply(BATADV_CMD_GET_ORIGINATORS.number(), attributes)
+    Message::from_parts(BATADV_CMD_GET_ORIGINATORS.number(), attributes)
 }
 
 #[rstest]
 #[case::a_neighbours_entry_in_an_originators_dump(
-    Message::reply(
+    Message::from_parts(
         BATADV_CMD_GET_NEIGHBORS.number(),
         recorded::<Batadv>(NEIGHBOURS[0]).attributes().to_vec()
     ),

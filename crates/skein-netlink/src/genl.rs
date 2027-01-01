@@ -6,6 +6,7 @@
 //! attributes read where it enters (`Reader`). The families are their modules': nl80211's wiphys
 //! ([`nl80211`](crate::nl80211)), batman-adv ([`batman`](crate::batman)), the simulator's hwsim.
 
+use std::any;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -76,7 +77,10 @@ impl<F> Eq for Command<F> {}
 
 impl<F> fmt::Debug for Command<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Command").field(&self.number).finish()
+        f.debug_struct("Command")
+            .field("family", &any::type_name::<F>())
+            .field("number", &self.number)
+            .finish()
     }
 }
 
@@ -122,7 +126,10 @@ impl<F> Eq for AttributeType<F> {}
 
 impl<F> fmt::Debug for AttributeType<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("AttributeType").field(&self.number).finish()
+        f.debug_struct("AttributeType")
+            .field("family", &any::type_name::<F>())
+            .field("number", &self.number)
+            .finish()
     }
 }
 
@@ -169,7 +176,10 @@ impl<F> Attribute<F> {
 
 impl<F> fmt::Debug for Attribute<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Attribute").field(&self.nla).finish()
+        f.debug_struct("Attribute")
+            .field("family", &any::type_name::<F>())
+            .field("nla", &self.nla)
+            .finish()
     }
 }
 
@@ -215,7 +225,7 @@ impl<F> Message<F> {
     /// ```
     #[must_use]
     pub fn new(command: Command<F>, attributes: Vec<Attribute<F>>) -> Self {
-        Self::reply(
+        Self::from_parts(
             command.number(),
             attributes
                 .into_iter()
@@ -224,8 +234,9 @@ impl<F> Message<F> {
         )
     }
 
-    /// A reply as it came: its command's number and its attributes, whatever their types.
-    pub(crate) const fn reply(command: u8, attributes: Vec<DefaultNla>) -> Self {
+    /// The message of `command` and `attributes`, numbers as they go out or came in, whatever their
+    /// types: a request's, or a reply's as it came.
+    pub(crate) const fn from_parts(command: u8, attributes: Vec<DefaultNla>) -> Self {
         Self {
             command,
             attributes,
@@ -383,7 +394,7 @@ impl<F> Emitable for Message<F> {
 
 impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
     fn parse_with_param(buffer: &[u8], header: GenlHeader) -> Result<Self, DecodeError> {
-        Ok(Self::reply(header.cmd, attributes_of(buffer)?))
+        Ok(Self::from_parts(header.cmd, attributes_of(buffer)?))
     }
 }
 

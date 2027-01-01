@@ -50,7 +50,7 @@ fn dumped_as(
 
 #[rstest]
 #[case::a_reply(
-    NetlinkPayload::InnerMessage(GenlMessage::from_payload(Message::reply(49, Vec::new()))),
+    NetlinkPayload::InnerMessage(GenlMessage::from_payload(Message::from_parts(49, Vec::new()))),
     Ok(Some(49))
 )]
 #[case::an_acknowledgement(
