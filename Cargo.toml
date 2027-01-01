@@ -16,8 +16,8 @@ repository = "https://github.com/ferrohd/skein"
 publish = false
 
 # Every dependency of every crate is declared here, so the workspace has one version of each; crates write
-# `name.workspace = true` and may only add features (AGENTS.md, checks.workspace-deps). Cargo's
-# unused_workspace_dependencies lint keeps this list to what is used.
+# `name.workspace = true` and may only add features (AGENTS.md; cargo-deny's [bans.workspace-dependencies],
+# deny.toml). Cargo's unused_workspace_dependencies lint keeps this list to what is used.
 [workspace.dependencies]
 skein-api = { path = "crates/skein-api" }
 skein-common = { path = "crates/skein-common" }

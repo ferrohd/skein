@@ -60,6 +60,14 @@ deny = [
   ], reason = "ADR-126: rind only through its adapters" },
 ]
 
+# Every dependency declared once, in the root [workspace.dependencies] (AGENTS.md): a dependency that two crates declare
+# fails unless each inherits it with `workspace = true`, Skein's own crates (path dependencies) included (ADR-221
+# item 2). Cargo's unused_workspace_dependencies lint keeps the table to what is used, so `unused` is Cargo's.
+[bans.workspace-dependencies]
+duplicates = "deny"
+include-path-dependencies = true
+unused = "allow"
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

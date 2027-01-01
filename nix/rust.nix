@@ -37,9 +37,8 @@ let
   # `fixtures` and `examples` are #[cfg(test)] or cfg(any(test, feature = "test-util")), a feature only
   # dev-dependencies turn on (checks.test-util-dev-only); a crate's `tests/` holds its integration tests and their
   # fixtures, `snapshots/` and `proptest-regressions/` hold test data. A change to these alone rebuilds no binary, no
-  # sim-node and no VM test. A production file left out by mistake fails the build (E0583), never silently. The
-  # checks of production code (checks.core-purity, checks.test-code-placement) leave out the same names, and
-  # checks.test-code-placement keeps test code out of every other file.
+  # sim-node and no VM test. A production file left out by mistake fails the build (E0583), never silently; test code in
+  # a production file only costs rebuilds, which review keeps out (AGENTS.md, ADR-221 item 2).
   testOnlyDirs = [
     "tests"
     "fakes"
@@ -198,39 +197,7 @@ let
   manifests = lib.mapAttrs (crate: _: lib.importTOML (../crates + "/${crate}/Cargo.toml")) (
     lib.filterAttrs (_: type: type == "directory") (builtins.readDir ../crates)
   );
-  inherit (crates) depTables isInherited;
-
-  # Every crate's `src/` as nix/lib/crates.nix reads it: a Rust file's text under its name, a directory's tree under
-  # its name. Lazy, so a rule reads only the crates it checks.
-  rustTree =
-    dir:
-    let
-      isRust = name: type: type == "directory" || (type == "regular" && lib.hasSuffix ".rs" name);
-      read =
-        name: type:
-        if type == "directory" then rustTree (dir + "/${name}") else builtins.readFile (dir + "/${name}");
-    in
-    lib.mapAttrs read (lib.filterAttrs isRust (builtins.readDir dir));
-  sourceTrees = {
-    sources = lib.mapAttrs (crate: _: rustTree (../crates + "/${crate}/src")) manifests;
-    inherit testOnlyDirs testOnlyFiles;
-  };
-  coreFiles = crates.coreFiles sourceTrees;
-  productionFiles = crates.productionFiles sourceTrees;
-  cores = lib.unique (map (file: file.crate) coreFiles);
-
-  # Every dependency is declared once in [workspace.dependencies], so the workspace has one version of each
-  # (AGENTS.md); a crate writes `name.workspace = true` and may only add features.
-  notInherited = lib.concatLists (
-    lib.mapAttrsToList (
-      crate: manifest:
-      map (dep: "crates/${crate}: ${dep}") (
-        lib.concatMap (table: lib.attrNames (lib.filterAttrs (_: spec: !isInherited spec) table)) (
-          depTables [ "dependencies" "dev-dependencies" "build-dependencies" ] manifest
-        )
-      )
-    ) manifests
-  );
+  inherit (crates) depTables;
 
   # ADR-075 item 4, a list per crate since ADR-114 item 4, for every pure crate and daemon core since ADR-188 (a new one
   # joins here with its list): each of these crates has its direct dependencies (normal, build and target-specific) on
@@ -504,19 +471,6 @@ in
           exit 1
         ''
     );
-    workspace-deps = pkgs.runCommand "workspace-deps" { } (
-      if notInherited == [ ] then
-        ''
-          echo 'all dependencies of ${toString (lib.length (lib.attrNames manifests))} crates come from [workspace.dependencies]'
-          touch $out
-        ''
-      else
-        ''
-          echo 'Declare these in the root [workspace.dependencies] and use `name.workspace = true` (AGENTS.md):' >&2
-          ${lib.concatMapStrings (entry: "echo ${lib.escapeShellArg "  ${entry}"} >&2\n") notInherited}
-          exit 1
-        ''
-    );
     crate-deps = pkgs.runCommand "crate-deps" { } (
       if extraDeps == { } then
         lib.concatMapStrings (crate: ''
@@ -545,36 +499,6 @@ in
         "Only [dev-dependencies] turn on a test-util feature (ADR-176 item 6), so no binary compiles test helpers:"
         "feature unification hides one turned on by a normal dependency in workspace builds. A crate's own test-util"
         "feature may turn on its dependencies' test-util."
-      ];
-    };
-    core-purity = manifestCheck "core-purity" {
-      failures = crates.corePurityFailures sourceTrees;
-      summary = [
-        "${toString (lib.length coreFiles)} production files of ${toString cores}:"
-        "none names std::${lib.concatStringsSep ", std::" crates.systemModules}"
-      ];
-      rules = [
-        "A daemon's core opens no file or socket, starts no thread or process, reads no environment variable and"
-        "uses no platform's own module, std::os (ADR-175 item 2): its shell does, and passes in what it got. Addresses"
-        "are core::net's types. Comments and literals are left out, and test code by the names the binaries' sources"
-        "leave it out by (testOnlyDirs, testOnlyFiles)."
-      ];
-    };
-    test-code-placement = manifestCheck "test-code-placement" {
-      failures = crates.testPlacementFailures sourceTrees;
-      summary = [
-        "${toString (lib.length productionFiles)} production files of ${toString (lib.length (lib.attrNames manifests))}"
-        "crates: no test-gated item but the declarations of their test modules"
-      ];
-      rules = [
-        "Test code sits in the files the binaries' sources leave out (ADR-176 item 5: testOnlyDirs, testOnlyFiles), so"
-        "a test-only edit rebuilds no binary. A production file declares its modules of test code, as"
-        "#[cfg(test)] mod tests; or #[cfg(any(test, feature = \"test-util\"))] pub mod testing;, and holds no other"
-        "cfg(test), cfg(doctest) or test-util item, cfg_attr or cfg!, and no #[test], #[tokio::test], #[rstest] or"
-        "#[should_panic]: a test helper goes in its module's testing.rs or tests.rs, an inherent impl there keeps the"
-        "item's callers and its access to the module's private items, and a derive only tests use becomes an impl"
-        "there. not(test) is production code's only in an inner attribute, a whole module's lint level. Comments and"
-        "literals are left out."
       ];
     };
     passphrase-binaries = manifestCheck "passphrase-binaries" {

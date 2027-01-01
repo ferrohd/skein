@@ -68,9 +68,8 @@ in
             reuse lint
             touch $out
           '';
-          # The rule of checks.test-util-dev-only and the binaries' closures on seeded manifests (ADR-176),
-          # checks.core-purity's (ADR-175) and checks.test-code-placement's (ADR-176) on seeded
-          # sources, checks.passphrase-binaries' on seeded manifests (ADR-190, ADR-198).
+          # The rules of checks.test-util-dev-only and checks.passphrase-binaries, and the binaries'
+          # closures, on seeded manifests (ADR-176, ADR-190, ADR-198).
           eval-crates = import ../tests/eval-crates.nix {
             inherit pkgs;
             inherit (pkgs) lib;
@@ -211,10 +210,6 @@ in
             inherit (inputs.nixpkgs.lib) nixosSystem;
             skeinModule = self.nixosModules.skein;
             simNode = self.nixosConfigurations.sim-node;
-          };
-          sim-node-closure = import ../tests/sim-node-closure.nix {
-            inherit pkgs;
-            nixosConfiguration = self.nixosConfigurations.sim-node;
           };
           eval-profiles-readonly = import ../tests/eval-profiles-readonly.nix {
             inherit pkgs;

@@ -142,9 +142,10 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   code where a vetted crate would do needs a reason in the PR.
 - **Dependencies** (`proj-workspace-deps`): every dependency of every crate, internal or external, is declared once in
   the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
-  `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`). cargo-deny
-  fails a second version of a crate anywhere in the graph (`deny.toml`, `multiple-versions = "deny"`); a duplicate no
-  update can merge yet is a `skip` there with its reason.
+  `name.workspace = true` (adding `features` if needed), never its own version. cargo-deny fails a dependency two crates
+  declare without `workspace = true` (`deny.toml`, `[bans.workspace-dependencies]`) and a second version of a crate
+  anywhere in the graph (`multiple-versions = "deny"`); a duplicate no update can merge yet is a `skip` there with its
+  reason.
 - **Crate dependencies** (ADR-188, ADR-190): the pure crates and the daemon cores (`skein-common`, `skein-settings`,
   `skein-profiles`, `skein-passphrase`, `skein-config`, `skein-proto`, `skein-sim-model`, `skein-api`, `skein-http`,
   each `skein-*-core`) have their dependency lists in `nix/rust.nix`
@@ -183,8 +184,8 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
 - **Daemons are a pure core and a thin shell** (ADR-175): a daemon with decision logic (radiod, gossipd, linkd; later
   pttd, videod, cotd) is a library `skein-<name>-core` and a binary `skein-<name>d`. The core is synchronous and pure:
   no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/rust.nix`; no production file
-  of a `skein-*-core` names std's `fs`, `net`, `thread`, `process`, `env` or `os` (`checks.core-purity`; addresses
-  are `core::net`'s). Its `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome with its reason and
+  of a `skein-*-core` names std's `fs`, `net`, `thread`, `process`, `env` or `os` (addresses are `core::net`'s; kept by
+  review, ADR-221). Its `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome with its reason and
   the commands for the shell; `next_deadline()` says when it wants to run again, `status()` is plain data and never
   holds a secret. Its outputs depend on its inputs alone: hash maps are fine, but no iteration order of one reaches an
   output or a command. Clippy fails a hash map's or set's iteration methods (`disallowed-methods`) and a `for` loop
@@ -237,7 +238,7 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   file, not an inline `mod tests` block (ADR-176). A production file holds no test-gated item but the declarations of
   its test modules (`#[cfg(test)] mod tests;`, `#[cfg(any(test, feature = "test-util"))] pub mod testing;`): a test
   helper goes in its module's `testing.rs` or `tests.rs`, an impl there keeping its callers, a derive only tests use
-  becomes an impl there, and no test function sits outside them (`checks.test-code-placement`).
+  becomes an impl there, and no test function sits outside them (kept by review, ADR-221).
 - **Comments** explain why, not what. A number in a comment cites its source (§, ADR, measurement and date); counts
   that go stale ("all 4 crates") stay out.
 

@@ -78,11 +78,8 @@ in
         "cargo-doc"
         "cargo-deny"
         "rust-version"
-        "workspace-deps"
         "crate-deps"
         "test-util-dev-only"
-        "core-purity"
-        "test-code-placement"
         "passphrase-binaries"
         "eval-crates"
         "devshell"
@@ -108,9 +105,10 @@ in
             "checks"
         );
 
-      # The outputs no job builds but `nix flake check` evaluates, and the experiments, which nothing
-      # else does (experiments.nix): evaluating this check evaluates them, so an error in one fails
-      # the job. Its own output names none of them, so it stays cached when they change.
+      # The outputs no job builds but `nix flake check` evaluates, and the experiments and reports,
+      # which nothing else does (experiments.nix, reports.nix): evaluating this check evaluates them,
+      # so an error in one fails the job. Its own output names none of them, so it stays cached when
+      # they change.
       flake-outputs = lib.foldr builtins.seq (pkgs.writeText "flake-outputs-evaluated" "") (
         map (host: host.config.system.build.toplevel.drvPath) (lib.attrValues self.nixosConfigurations)
         ++ lib.concatMap (
@@ -119,6 +117,7 @@ in
             [ self.formatter.${s} ]
             ++ lib.attrValues self.devShells.${s}
             ++ lib.attrValues self.legacyPackages.${s}.experiments
+            ++ lib.attrValues self.legacyPackages.${s}.reports
           )
           ++ map (app: app.program) (lib.attrValues self.apps.${s})
         ) systems
@@ -131,9 +130,10 @@ in
       grouped = lib.mapAttrs (_: lib.listToAttrs) (
         lib.groupBy (check: jobName check.name check.value) (lib.attrsToList checks)
       );
-      # The packages join `checks`, whose sim-node-closure built skein-static-mesh again on a runner
-      # of its own (#581). flake-outputs joins it by name: grouping looks at a check's value,
-      # which for this one is the evaluation of every output it names.
+      # The packages join `checks`, so sim-scenarios, which runs skein-sim, finds it built on the
+      # same runner (#581). flake-outputs joins it by name:
+      # grouping looks at a check's value, which for this one is the evaluation of every output it
+      # names.
       jobs =
         assert lib.assertMsg (clashes == [ ]) "ci.nix: checks named like a package: ${toString clashes}";
         if primary then
