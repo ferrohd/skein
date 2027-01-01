@@ -17,6 +17,10 @@ use skein_settings::{NODE_PATH, SettingsError, SettingsErrorKind};
 use strum::VariantArray;
 
 use super::*;
+use skein_http::Current;
+use skein_http::testing::tag;
+
+use crate::fixtures::radiod::{STATE_FRESH_NODE, STATE_PLAN};
 use crate::testing::{down, missing_items, not_provisioned};
 
 /// A reason of the validator's of kind `kind`.
@@ -255,26 +259,59 @@ fn a_fresh_node_lacks_every_item_in_order() {
     }
 }
 
-#[rstest]
-#[case::hex_digits("9f86d081884c7d65")]
-#[case::empty("")]
-#[case::every_character_allowed("!#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~")]
-fn an_opaque_tag_is_a_revision(#[case] text: &str) {
-    let revision = Revision::try_from(text.to_owned()).expect("a revision");
-    assert_eq!(revision.as_str(), text);
-    assert_eq!(revision.entity_tag().to_string(), format!("\"{text}\""));
+/// The revision of the reference `ground` node's `node.toml` (skein-config's `Revision`).
+const GROUND_REVISION: &str = "15376c483efe41316a493403491f8fa2fd2236d0aafd356642f300b70dc7aa0e";
+
+#[test]
+fn a_sha_256_digest_in_lowercase_hex_is_a_revision() {
+    let revision = Revision::try_from(GROUND_REVISION.to_owned()).expect("a revision");
+    assert_eq!(revision.to_string(), GROUND_REVISION);
+    assert_eq!(
+        StrongETag::from(&revision).to_string(),
+        format!("\"{GROUND_REVISION}\"")
+    );
 }
 
-#[rstest]
-#[case::a_double_quote("ab\"c")]
-#[case::a_space("ab c")]
-#[case::a_control_character("ab\tc")]
-#[case::delete("ab\u{7f}")]
-#[case::non_ascii("abé")]
-fn a_text_outside_an_opaque_tag_is_not_a_revision(#[case] text: &str) {
+/// A body refuses a revision that is not a digest in lowercase hex (skein-config's `FromStr`).
+#[test]
+fn a_body_with_a_revision_other_than_a_digest_is_refused() {
+    let short = serde_json::from_value::<Revision>(json!("9f86d081884c7d65"));
+    assert!(short.is_err(), "{short:?}");
+    let upper = serde_json::from_value::<Revision>(json!(GROUND_REVISION.to_uppercase()));
+    assert!(upper.is_err(), "{upper:?}");
+}
+
+/// A strong tag whose opaque-tag is no digest names no revision, as a client's `If-Match` of
+/// another server's tag.
+#[test]
+fn a_strong_tag_that_is_no_digest_names_no_revision() {
+    let tag = tag("9f86");
+    assert_eq!(Revision::try_from(&tag), Err(RevisionError::Length(4)));
+}
+
+/// ADR-182 item 4: a draft of a state with a revision is sent with `If-Match`, which passes for
+/// that revision's file alone; one of a state with none with `If-None-Match: *`, which no file
+/// passes.
+#[test]
+fn a_drafts_precondition_is_its_states_revision_or_no_file() {
+    let state: State = serde_json::from_str(STATE_PLAN).expect("the golden state");
+    let revision = state.revision.expect("a provisioned node's revision");
+    let current = StrongETag::from(&revision);
+    let other = tag(&"0".repeat(64));
     assert_eq!(
-        Revision::try_from(text.to_owned()),
-        Err(RevisionError(text.to_owned()))
+        state.precondition(),
+        Precondition::of(Some(current.clone()))
+    );
+    assert!(state.precondition().passes(Current::Tagged(&current)));
+    assert!(!state.precondition().passes(Current::Tagged(&other)));
+    assert!(!state.precondition().passes(Current::Absent));
+    let fresh: State = serde_json::from_str(STATE_FRESH_NODE).expect("the golden state");
+    assert_eq!(fresh.precondition(), Precondition::of(None));
+    assert!(fresh.precondition().passes(Current::Absent));
+    assert!(!fresh.precondition().passes(Current::Tagged(&current)));
+    assert!(
+        !fresh.precondition().passes(Current::Untagged),
+        "a node.toml that cannot be read exists (RFC 9110 §13.1.2)"
     );
 }
 
@@ -615,6 +652,14 @@ proptest! {
     #[test]
     fn the_validators_revision_of_any_file_is_an_opaque_tag(bytes: Vec<u8>) {
         let revision = Revision::from(skein_config::Revision::of(&bytes));
-        prop_assert_eq!(Revision::try_from(revision.as_str().to_owned()), Ok(revision));
+        prop_assert_eq!(Revision::try_from(revision.to_string()), Ok(revision));
+    }
+
+    /// ADR-222: every revision is a strong entity tag's opaque-tag, and the tag names it again.
+    #[test]
+    fn every_revision_round_trips_through_its_strong_entity_tag(text in "[0-9a-f]{64}") {
+        let revision = Revision::try_from(text).expect("a digest in lowercase hex");
+        let tag = StrongETag::from(&revision);
+        prop_assert_eq!(Revision::try_from(&tag), Ok(revision));
     }
 }

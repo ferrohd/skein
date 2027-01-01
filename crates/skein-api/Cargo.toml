@@ -20,6 +20,8 @@ workspace = true
 serde.workspace = true
 skein-common.workspace = true
 skein-config.workspace = true
+# ADR-222: the revision to and from skein-http's strong entity tag, and a state's precondition.
+skein-http.workspace = true
 # ADR-198: `/state`'s plan carries radiod's core's own kinds.
 skein-radio-core.workspace = true
 strum.workspace = true
@@ -36,6 +38,7 @@ rstest.workspace = true
 serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 skein-config = { workspace = true, features = ["test-util"] }
+skein-http = { workspace = true, features = ["test-util"] }
 skein-passphrase.workspace = true
 skein-settings.workspace = true
 # Its integration tests read the golden JSON as a client does, through the `test-util` items.

@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-http"
+description = "HTTP's strong entity tags and conditional request fields as Skein's daemons send them, over headers (ADR-214, ADR-222)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Only the dependencies on its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`): no async runtime, no
+# I/O.
+[dependencies]
+headers.workspace = true
+http.workspace = true
+skein-common.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+
+[features]
+# Test constructors for skein-http's users' tests: a tag and a request's fields (`testing`).
+test-util = []
+
+[dev-dependencies]
+proptest.workspace = true
+rstest.workspace = true
+skein-common = { workspace = true, features = ["test-util"] }

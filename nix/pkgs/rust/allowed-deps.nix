@@ -49,7 +49,18 @@
     "skein-config"
     # ADR-198 item 2: the bodies carry the cores' own kinds, and skein-api converts from the cores' types.
     "skein-radio-core"
+    # ADR-222: the revision to and from skein-http's strong entity tag, and `State::precondition`.
+    "skein-http"
     "serde"
+    "strum"
+    "thiserror"
+  ];
+  # ADR-222 (amending ADR-214): HTTP's strong entity tags and conditional request fields, pure: headers' typed
+  # values and http's header map, with its own opaque-tag check; no async runtime, no I/O.
+  skein-http = [
+    "skein-common"
+    "headers"
+    "http"
     "strum"
     "thiserror"
   ];
