@@ -313,7 +313,9 @@ impl fmt::Display for CoverageClass {
 pub struct IfIndex(NonZeroU32);
 
 /// The interface at the index a netlink reply gives; 0, which names none, is std's
-/// [`TryFromIntError`].
+/// [`TryFromIntError`]. Every reader so far takes 0 as no interface. One that must report it wraps
+/// this error in its own, which names the attribute and has a kind (ADR-216), as radiod's reading
+/// of its `RTM_NEWLINK` reply will (S3.02).
 impl TryFrom<u32> for IfIndex {
     type Error = TryFromIntError;
 

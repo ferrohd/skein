@@ -244,6 +244,7 @@ impl Socket {
             .try_next()
             .await?
             .and_then(Link::of)
+            // A reply numbered 0, which the kernel never sends, names no link: as none at all.
             .ok_or(NetlinkError::NoReply)?;
         self.handle()
             .address()
