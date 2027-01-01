@@ -116,7 +116,7 @@ pub struct Station {
 /// here (`interfaces`).
 ///
 /// # Errors
-/// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Nl80211`] if
+/// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Exchange`] if
 /// wl-nl80211 could not send it or decode a reply.
 pub async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, NetlinkError> {
     let replies: Vec<_> = handle
@@ -134,7 +134,7 @@ pub async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, Ne
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump
 /// ([`GONE`](crate::GONE) if the interface is no longer there),
-/// [`NetlinkError::Nl80211`] if wl-nl80211 could not send it or decode a reply.
+/// [`NetlinkError::Exchange`] if wl-nl80211 could not send it or decode a reply.
 pub async fn station_dump(
     handle: &Nl80211Handle,
     interface: Interface,
@@ -379,19 +379,14 @@ pub enum StationError {
 }
 
 impl TextForm for StationErrorKind {
-    const WHAT: &'static str = "station error";
+    const WHAT: &'static str = "station error kind";
 }
 
 impl StationError {
-    /// Its kind, its label in logs and metrics.
+    /// Its kind, its label in logs and metrics: its discriminant.
     #[must_use]
-    pub const fn kind(&self) -> StationErrorKind {
-        match self {
-            Self::Command(_) => StationErrorKind::Command,
-            Self::NoAddress => StationErrorKind::NoAddress,
-            Self::NoInfo => StationErrorKind::NoInfo,
-            Self::Plink(_) => StationErrorKind::Plink,
-        }
+    pub fn kind(&self) -> StationErrorKind {
+        self.into()
     }
 }
 

@@ -66,7 +66,7 @@ const MBM_PER_DBM: u32 = 100;
 /// [`WiphyDump::card_max`] reads.
 ///
 /// # Errors
-/// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Nl80211`] if
+/// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Exchange`] if
 /// wl-nl80211 could not send it or decode a reply.
 pub async fn wiphy_dump(handle: &Nl80211Handle, wiphy: Wiphy) -> Result<WiphyDump, NetlinkError> {
     let replies: Vec<_> = handle
@@ -122,18 +122,14 @@ pub enum NoChannelMax {
 }
 
 impl TextForm for NoChannelMaxKind {
-    const WHAT: &'static str = "channel maximum error";
+    const WHAT: &'static str = "channel maximum error kind";
 }
 
 impl NoChannelMax {
-    /// Its kind, its label in logs and metrics.
+    /// Its kind, its label in logs and metrics: its discriminant.
     #[must_use]
-    pub const fn kind(self) -> NoChannelMaxKind {
-        match self {
-            Self::NotListed => NoChannelMaxKind::NotListed,
-            Self::Disabled => NoChannelMaxKind::Disabled,
-            Self::NoPower => NoChannelMaxKind::NoPower,
-        }
+    pub fn kind(&self) -> NoChannelMaxKind {
+        self.into()
     }
 }
 
@@ -338,17 +334,17 @@ impl<D: Dump> fmt::Debug for Replies<D> {
 ///
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump or ended it with an error, and
-/// [`NetlinkError::Genetlink`] if the request could not be sent or a reply received.
+/// [`NetlinkError::Exchange`] if the request could not be sent or a reply received.
 pub async fn dump<D: Dump>(handle: &GenetlinkHandle, dump: &D) -> Result<Replies<D>, NetlinkError> {
     let mut message = NetlinkMessage::from(GenlMessage::from_payload(dump.request()));
     message.header.flags = NLM_F_REQUEST | NLM_F_DUMP;
     let mut replies = handle
         .request(message)
         .await
-        .map_err(NetlinkError::Genetlink)?;
+        .map_err(NetlinkError::genetlink)?;
     let mut messages = Vec::new();
     while let Some(reply) = replies.next().await {
-        let payload = reply.map_err(NetlinkError::Genetlink)?.payload;
+        let payload = reply.map_err(NetlinkError::genetlink)?.payload;
         messages.extend(dumped(payload)?);
     }
     Ok(Replies {
@@ -460,7 +456,7 @@ fn attributes_of(bytes: &[u8]) -> Result<Vec<DefaultNla>, DecodeError> {
 /// Sends `request` over `handle` and waits for the kernel's acknowledgement: `acknowledgement`.
 ///
 /// # Errors
-/// [`NetlinkError::Refused`] if the kernel refused the request, [`NetlinkError::Genetlink`] if it
+/// [`NetlinkError::Refused`] if the kernel refused the request, [`NetlinkError::Exchange`] if it
 /// could not be sent or its acknowledgement received, and [`NetlinkError::NoReply`] if the kernel
 /// acknowledged nothing.
 pub async fn acknowledged<F: Family>(
@@ -472,9 +468,9 @@ pub async fn acknowledged<F: Family>(
     let mut replies = handle
         .request(message)
         .await
-        .map_err(NetlinkError::Genetlink)?;
+        .map_err(NetlinkError::genetlink)?;
     while let Some(reply) = replies.next().await {
-        let reply = reply.map_err(NetlinkError::Genetlink)?;
+        let reply = reply.map_err(NetlinkError::genetlink)?;
         if let NetlinkPayload::Error(error) = reply.payload {
             return acknowledgement(&error);
         }

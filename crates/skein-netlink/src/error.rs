@@ -7,10 +7,13 @@
 //! refusals apart by matching their errno: [`GONE`], the interface asked about not there, is what
 //! a node that is off or booting gives.
 
+use std::io;
+
+use genetlink::GenetlinkError;
 use netlink_packet_core::ErrorMessage;
 use nix::errno::Errno;
 use skein_common::name::{TextForm, UnknownName};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use wl_nl80211::Nl80211Error;
 
@@ -20,70 +23,104 @@ use super::NetlinkSocket;
 /// booting, or an interface gone since a dump found it.
 pub const GONE: Errno = Errno::ENODEV;
 
-/// Why a netlink request failed, or its socket could not be opened.
-#[derive(Debug, Error)]
+/// Why a netlink request failed, or its socket could not be opened. What failed is the variant; the
+/// crate whose error says why is the source alone, behind [`SocketError`] and [`ExchangeError`], so
+/// a caller matches what failed, never a foreign error.
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(NetlinkErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`NetlinkError`]: its label in logs and metrics (ADR-216)."
+)]
 pub enum NetlinkError {
     /// The kernel refused the request, with this errno.
     #[error("the kernel refused it")]
+    #[strum_discriminants(strum(to_string = "refused"))]
     Refused(#[source] Errno),
-    /// A netlink socket could not be opened.
+    /// A netlink socket could not be opened, or its descriptor duplicated.
     #[error("opening a {0} socket")]
-    Socket(NetlinkSocket, #[source] std::io::Error),
-    /// A generic netlink socket could not be opened.
-    #[error("opening a generic netlink socket")]
-    GenericSocket(#[source] genetlink::GenetlinkError),
-    /// A generic netlink request could not be sent.
-    #[error("a generic netlink request")]
-    Genetlink(#[source] genetlink::GenetlinkError),
-    /// An nl80211 request failed. Boxed, as it is the largest of these errors (80 bytes in
-    /// wl-nl80211 1.0.0-rc3), and every result of a port carries this type.
-    #[error("an nl80211 request")]
-    Nl80211(#[source] Box<Nl80211Error>),
-    /// An rtnetlink exchange failed: the socket, or a reply that is not one. Boxed, as
-    /// [`Self::Nl80211`] is (80 bytes in rtnetlink 1.0.0-rc2).
-    #[error("rtnetlink")]
-    Rtnetlink(#[source] Box<rtnetlink::Error>),
+    #[strum_discriminants(strum(to_string = "socket"))]
+    Socket(NetlinkSocket, #[source] SocketError),
+    /// A request or its reply failed on the way: the socket, or a reply that is not one.
+    #[error(transparent)]
+    #[strum_discriminants(strum(to_string = "netlink"))]
+    Exchange(ExchangeError),
     /// The kernel acknowledged nothing.
     #[error("the kernel did not reply")]
-    NoReply,
-}
-
-/// The kind of a [`NetlinkError`]: its label in logs and metrics (ADR-216). Several errors share
-/// one, as a count tells a refusal from a socket or an exchange that failed, not which crate's
-/// error it was.
-#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NetlinkErrorKind {
-    /// The kernel refused the request ([`NetlinkError::Refused`]).
-    #[strum(to_string = "refused")]
-    Refused,
-    /// A socket could not be opened ([`NetlinkError::Socket`], [`NetlinkError::GenericSocket`]).
-    #[strum(to_string = "socket")]
-    Socket,
-    /// A request or its reply failed on the way ([`NetlinkError::Genetlink`],
-    /// [`NetlinkError::Nl80211`], [`NetlinkError::Rtnetlink`]).
-    #[strum(to_string = "netlink")]
-    Netlink,
-    /// The kernel acknowledged nothing ([`NetlinkError::NoReply`]).
-    #[strum(to_string = "no-reply")]
+    #[strum_discriminants(strum(to_string = "no-reply"))]
     NoReply,
 }
 
 impl TextForm for NetlinkErrorKind {
-    const WHAT: &'static str = "netlink error";
+    const WHAT: &'static str = "netlink error kind";
+}
+
+/// Why a netlink socket could not be opened: the error of the crate that opened it, only ever its
+/// source, as the log shows it.
+#[derive(Debug, Error)]
+#[error(transparent)]
+pub struct SocketError(SocketCause);
+
+/// The crate's error behind a [`SocketError`].
+#[derive(Debug, Error)]
+enum SocketCause {
+    /// The socket's system call: rtnetlink's socket, or a descriptor's duplicate.
+    #[error(transparent)]
+    Io(io::Error),
+    /// genetlink's socket, with its family lookup.
+    #[error(transparent)]
+    Genetlink(GenetlinkError),
+}
+
+/// Why a request or its reply failed on the way: the error of the crate that carried it, only ever
+/// its source, as the log shows it. Boxed, as wl-nl80211's and rtnetlink's errors are 80 bytes
+/// (1.0.0-rc3, 1.0.0-rc2), and every result of a port carries a [`NetlinkError`].
+#[derive(Debug, Error)]
+#[error(transparent)]
+pub struct ExchangeError(Box<Exchange>);
+
+/// The crate's error behind an [`ExchangeError`], with what the log says of it.
+#[derive(Debug, Error)]
+enum Exchange {
+    /// A generic netlink request could not be sent, or its reply received.
+    #[error("a generic netlink request")]
+    Genetlink(#[source] GenetlinkError),
+    /// An nl80211 request failed.
+    #[error("an nl80211 request")]
+    Nl80211(#[source] Nl80211Error),
+    /// An rtnetlink exchange failed.
+    #[error("rtnetlink")]
+    Rtnetlink(#[source] rtnetlink::Error),
 }
 
 impl NetlinkError {
-    /// Its kind, its label in logs and metrics.
+    /// Its kind, its label in logs and metrics: its discriminant.
     #[must_use]
-    pub const fn kind(&self) -> NetlinkErrorKind {
-        match self {
-            Self::Refused(_) => NetlinkErrorKind::Refused,
-            Self::Socket(..) | Self::GenericSocket(_) => NetlinkErrorKind::Socket,
-            Self::Genetlink(_) | Self::Nl80211(_) | Self::Rtnetlink(_) => NetlinkErrorKind::Netlink,
-            Self::NoReply => NetlinkErrorKind::NoReply,
-        }
+    pub fn kind(&self) -> NetlinkErrorKind {
+        self.into()
+    }
+
+    /// The socket of `socket` whose system call failed with `error`.
+    pub(crate) const fn socket(socket: NetlinkSocket, error: io::Error) -> Self {
+        Self::Socket(socket, SocketError(SocketCause::Io(error)))
+    }
+
+    /// The generic netlink socket genetlink could not open, with `error`.
+    pub(crate) const fn generic_socket(error: GenetlinkError) -> Self {
+        Self::Socket(
+            NetlinkSocket::Generic,
+            SocketError(SocketCause::Genetlink(error)),
+        )
+    }
+
+    /// The generic netlink request or reply genetlink failed with `error`.
+    pub(crate) fn genetlink(error: GenetlinkError) -> Self {
+        Self::exchange(Exchange::Genetlink(error))
+    }
+
+    fn exchange(exchange: Exchange) -> Self {
+        Self::Exchange(ExchangeError(Box::new(exchange)))
     }
 
     /// The kernel's refusal `nack`, whose code is its errno negated (netlink(7)).
@@ -100,7 +137,7 @@ pub(crate) const fn errno(code: i32) -> Errno {
 }
 
 /// The error of an rtnetlink request: the kernel's refusal is its errno
-/// ([`NetlinkError::Refused`]), anything else the exchange's failure ([`NetlinkError::Rtnetlink`]).
+/// ([`NetlinkError::Refused`]), anything else the exchange's failure ([`NetlinkError::Exchange`]).
 impl From<rtnetlink::Error> for NetlinkError {
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -109,13 +146,13 @@ impl From<rtnetlink::Error> for NetlinkError {
     fn from(error: rtnetlink::Error) -> Self {
         match error {
             rtnetlink::Error::NetlinkError(nack) => Self::nack(&nack),
-            failed => Self::Rtnetlink(Box::new(failed)),
+            failed => Self::exchange(Exchange::Rtnetlink(failed)),
         }
     }
 }
 
 /// The error of an nl80211 request: the kernel's refusal is its errno
-/// ([`NetlinkError::Refused`]), anything else wl-nl80211's failure ([`NetlinkError::Nl80211`]).
+/// ([`NetlinkError::Refused`]), anything else the exchange's failure ([`NetlinkError::Exchange`]).
 impl From<Nl80211Error> for NetlinkError {
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -124,7 +161,7 @@ impl From<Nl80211Error> for NetlinkError {
     fn from(error: Nl80211Error) -> Self {
         match error {
             Nl80211Error::NetlinkError { error: nack, .. } => Self::nack(&nack),
-            failed => Self::Nl80211(Box::new(failed)),
+            failed => Self::exchange(Exchange::Nl80211(failed)),
         }
     }
 }

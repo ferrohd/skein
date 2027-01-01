@@ -773,8 +773,8 @@ impl LinkError {
 /// Why the medium failed: wmediumd's unit, its configuration, and its wserver socket.
 #[derive(Debug, Error)]
 pub enum MediumError {
-    /// systemd did not do what it was asked. Boxed, as [`NetlinkError::Nl80211`] is (96 bytes
-    /// since it holds the unit's name, measured 2026-12-30).
+    /// systemd did not do what it was asked. Boxed (96 bytes since it holds the unit's name,
+    /// measured 2026-12-30), as a [`NetlinkError`]'s exchange is.
     #[error("systemd")]
     Systemd(#[source] Box<SystemdError>),
     /// wmediumd runs when it should be stopped: something other than skein-sim started it.

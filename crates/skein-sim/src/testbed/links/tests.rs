@@ -40,15 +40,17 @@ async fn a_request_that_fails_early_aborts_the_connection_of_its_socket(
     let ip = end.ip().expect("the EUD's end has an address");
     let (returned, aborted) =
         on_failing_socket(async |socket| request(socket, end, ip).await).await;
+    // The exchange failed, and rtnetlink's error after it says why: its connection is gone.
+    let exchange = match &returned {
+        Err(e @ NetlinkError::Exchange(_)) => std::error::Error::source(e),
+        _ => None,
+    };
     assert!(
         matches!(
-            &returned,
-            Err(NetlinkError::Rtnetlink(e)) if matches!(
-                **e,
-                rtnetlink::Error::NetlinkProtoError(
-                    rtnetlink::proto::NetlinkProtoError::ConnectionClosed
-                )
-            )
+            exchange.and_then(|source| source.downcast_ref::<rtnetlink::Error>()),
+            Some(rtnetlink::Error::NetlinkProtoError(
+                rtnetlink::proto::NetlinkProtoError::ConnectionClosed
+            ))
         ),
         "{returned:?}"
     );

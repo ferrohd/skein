@@ -5,16 +5,20 @@
 //! its errno, or the exchange's failure, the refusals that say the interface is gone, and each
 //! error's kind.
 
-use std::io;
+use std::collections::BTreeSet;
+use std::error::Error;
+use std::iter;
 
-use genetlink::GenetlinkError;
-use netlink_packet_core::ErrorMessage;
 use nix::libc::{ENODEV, EPERM};
 use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::testing::assert_text_forms;
+use strum::VariantArray;
 
 use super::*;
+use crate::batman::BatmanErrorKind;
+use crate::genl::{NoChannelMaxKind, ReplyErrorKind};
+use crate::nl80211::StationErrorKind;
 
 /// The kernel's NACK of `errno`, which it carries negated as its code (netlink(7)).
 fn nack_message(errno: i32) -> ErrorMessage {
@@ -51,7 +55,7 @@ fn refusal(error: &NetlinkError) -> (Option<Errno>, bool) {
 #[case::eperm(nack(EPERM), NetlinkErrorKind::Refused, Some(EPERM), false)]
 #[case::a_failed_request(
     rtnetlink::Error::RequestFailed,
-    NetlinkErrorKind::Netlink,
+    NetlinkErrorKind::Exchange,
     None,
     false
 )]
@@ -76,7 +80,7 @@ fn an_rtnetlink_error_is_the_kernels_errno_or_the_exchanges_failure_and_enodev_i
 #[case::nl80211s_eperm_refusal(nl80211_nack(EPERM), NetlinkErrorKind::Refused, Some(EPERM), false)]
 #[case::nl80211s_failed_request(
     Nl80211Error::RequestFailed("no".to_owned()),
-    NetlinkErrorKind::Netlink,
+    NetlinkErrorKind::Exchange,
     None,
     false
 )]
@@ -91,51 +95,84 @@ fn an_nl80211_error_is_the_kernels_errno_or_wl_nl80211s_failure_and_enodev_is_go
     assert_eq!(refusal(&error), (errno.map(Errno::from_raw), is_gone));
 }
 
+/// The text of `error` and of each of its sources, outermost first: what the log writes of it.
+fn chain(error: &(dyn Error + 'static)) -> Vec<String> {
+    iter::successors(Some(error), |&e| e.source())
+        .map(ToString::to_string)
+        .collect()
+}
+
 #[rstest]
-#[case::a_refusal(NetlinkError::Refused(Errno::EPERM), NetlinkErrorKind::Refused)]
-#[case::a_socket(
-    NetlinkError::Socket(NetlinkSocket::Route, io::Error::from(io::ErrorKind::PermissionDenied)),
-    NetlinkErrorKind::Socket
+#[case::a_route_socket(
+    NetlinkError::socket(NetlinkSocket::Route, io::Error::other("no sockets left")),
+    &["opening a rtnetlink socket", "no sockets left"]
 )]
-#[case::a_generic_socket(
-    NetlinkError::GenericSocket(GenetlinkError::NoMessageReceived),
-    NetlinkErrorKind::Socket
+#[case::a_descriptor_not_duplicated(
+    NetlinkError::socket(NetlinkSocket::Generic, io::Error::other("no descriptors left")),
+    &["opening a generic netlink socket", "no descriptors left"]
+)]
+#[case::genetlinks_socket(
+    NetlinkError::generic_socket(GenetlinkError::NoMessageReceived),
+    &[
+        "opening a generic netlink socket",
+        &GenetlinkError::NoMessageReceived.to_string(),
+    ]
 )]
 #[case::a_generic_request(
-    NetlinkError::Genetlink(GenetlinkError::NoMessageReceived),
-    NetlinkErrorKind::Netlink
+    NetlinkError::genetlink(GenetlinkError::NoMessageReceived),
+    &["a generic netlink request", &GenetlinkError::NoMessageReceived.to_string()]
 )]
 #[case::an_nl80211_request(
-    NetlinkError::Nl80211(Box::new(Nl80211Error::RequestFailed("no".to_owned()))),
-    NetlinkErrorKind::Netlink
+    NetlinkError::from(Nl80211Error::RequestFailed("no".to_owned())),
+    &["an nl80211 request", &Nl80211Error::RequestFailed("no".to_owned()).to_string()]
 )]
 #[case::an_rtnetlink_exchange(
-    NetlinkError::Rtnetlink(Box::new(rtnetlink::Error::RequestFailed)),
-    NetlinkErrorKind::Netlink
+    NetlinkError::from(rtnetlink::Error::RequestFailed),
+    &["rtnetlink", &rtnetlink::Error::RequestFailed.to_string()]
 )]
-#[case::no_reply(NetlinkError::NoReply, NetlinkErrorKind::NoReply)]
-fn every_netlink_error_has_the_kind_a_count_tells_it_by(
+fn a_socket_or_an_exchange_says_what_failed_and_its_crates_error_after_it(
     #[case] error: NetlinkError,
-    #[case] kind: NetlinkErrorKind,
+    #[case] logged: &[&str],
 ) {
-    assert_eq!(error.kind(), kind, "{error:?}");
+    assert_eq!(chain(&error), logged);
 }
+
+/// The largest errno, 4095 (`MAX_ERRNO`, include/linux/err.h): the kernel's errnos are 1 to it.
+const LARGEST_ERRNO: i32 = 4095;
 
 proptest! {
     #[test]
-    fn any_nack_is_the_kernels_refusal_with_its_errno_from_either_crate(code in i32::MIN..0) {
-        let expected = errno(code);
-        let nack = ErrorMessage::new(code, Vec::new(), Vec::new());
-        let rtnetlink = NetlinkError::from(rtnetlink::Error::NetlinkError(nack.clone()));
-        let nl80211 = NetlinkError::from(Nl80211Error::NetlinkError { error: nack, request: None });
-        prop_assert!(matches!(rtnetlink, NetlinkError::Refused(errno) if errno == expected));
-        prop_assert!(matches!(nl80211, NetlinkError::Refused(errno) if errno == expected));
+    fn any_nack_is_the_kernels_refusal_with_its_errno_from_either_crate(
+        errno in 1..=LARGEST_ERRNO,
+    ) {
+        let expected = Errno::from_raw(errno);
+        let rtnetlink = NetlinkError::from(nack(errno));
+        let nl80211 = NetlinkError::from(nl80211_nack(errno));
+        prop_assert!(matches!(rtnetlink, NetlinkError::Refused(refused) if refused == expected));
+        prop_assert!(matches!(nl80211, NetlinkError::Refused(refused) if refused == expected));
     }
 }
 
 #[test]
 fn the_kinds_of_netlink_errors_print_as_their_labels_and_parse_back() {
     assert_text_forms::<NetlinkErrorKind>(&["refused", "socket", "netlink", "no-reply"]);
+}
+
+/// The labels of every variant of the kind `K`.
+fn labels<K: VariantArray + Into<&'static str> + Copy>() -> impl Iterator<Item = &'static str> {
+    K::VARIANTS.iter().map(|&kind| kind.into())
+}
+
+#[test]
+fn no_two_kinds_of_the_crates_errors_share_a_label() {
+    let labels: Vec<&str> = labels::<NetlinkErrorKind>()
+        .chain(labels::<BatmanErrorKind>())
+        .chain(labels::<ReplyErrorKind>())
+        .chain(labels::<StationErrorKind>())
+        .chain(labels::<NoChannelMaxKind>())
+        .collect();
+    let distinct: BTreeSet<&str> = labels.iter().copied().collect();
+    assert_eq!(distinct.len(), labels.len(), "{labels:?}");
 }
 
 #[rstest]

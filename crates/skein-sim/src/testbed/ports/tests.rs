@@ -14,6 +14,7 @@ use strum::VariantArray as _;
 use super::*;
 use crate::testbed::plan::{LinkState, NODE_EUD_PORT, Plan};
 use skein_netlink::NetlinkSocket;
+use skein_netlink::testing::socket_error;
 
 /// Node 1 with an attached EUD, node 4 without one.
 fn plan() -> Plan {
@@ -164,16 +165,12 @@ fn a_file_error_says_what_was_done_with_which_file() {
     );
     assert_eq!(error.kind(), "io");
     // A netlink error is the port's error as it is: its message, and its label.
-    let socket = PortError::from(RadioError::from(NetlinkError::Socket(
+    let socket = PortError::from(RadioError::from(socket_error(
         NetlinkSocket::Generic,
         io::Error::other("no"),
     )));
     assert_eq!(socket.to_string(), "opening a generic netlink socket");
-    let generic = PortError::from(RadioError::from(NetlinkError::GenericSocket(
-        genetlink::GenetlinkError::NoMessageReceived,
-    )));
-    assert_eq!(generic.to_string(), "opening a generic netlink socket");
-    assert_eq!(generic.kind(), "socket");
+    assert_eq!(socket.kind(), "socket");
 }
 
 /// The texts of `error` and of each of its sources, outermost first.

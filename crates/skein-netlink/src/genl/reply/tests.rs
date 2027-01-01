@@ -44,7 +44,7 @@ fn a_reply_is_read_or_refused_with_the_kind_of_its_reason(
 fn the_kinds_of_reply_errors_print_as_their_labels_and_parse_back() {
     assert_text_forms::<ReplyErrorKind>(&[
         "reply-command",
-        "attribute-missing",
-        "attribute-malformed",
+        "reply-attribute-missing",
+        "reply-attribute-malformed",
     ]);
 }

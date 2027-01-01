@@ -272,17 +272,14 @@ pub enum BatmanError {
 }
 
 impl TextForm for BatmanErrorKind {
-    const WHAT: &'static str = "batman-adv error";
+    const WHAT: &'static str = "batman-adv error kind";
 }
 
 impl BatmanError {
-    /// Its kind, its label in logs and metrics.
+    /// Its kind, its label in logs and metrics: its discriminant.
     #[must_use]
-    pub const fn kind(&self) -> BatmanErrorKind {
-        match self {
-            Self::Reply(_) => BatmanErrorKind::Reply,
-            Self::Interface(_) => BatmanErrorKind::Interface,
-        }
+    pub fn kind(&self) -> BatmanErrorKind {
+        self.into()
     }
 }
 

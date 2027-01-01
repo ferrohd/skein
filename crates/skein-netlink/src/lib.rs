@@ -25,6 +25,6 @@ pub mod testing;
 
 pub use self::connection::{Connection, NetlinkSocket, Opened, Protocol};
 pub(crate) use self::error::errno;
-pub use self::error::{GONE, NetlinkError, NetlinkErrorKind};
-pub use self::genl::{NoChannelMax, NoChannelMaxKind};
+pub use self::error::{ExchangeError, GONE, NetlinkError, NetlinkErrorKind, SocketError};
+pub use self::genl::NoChannelMax;
 pub use self::ifindex::IfIndex;

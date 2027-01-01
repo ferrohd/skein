@@ -16,7 +16,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 use skein_common::radio::Band;
 
-use super::IfIndex;
+use super::{IfIndex, NetlinkError, NetlinkSocket};
 pub use crate::genl::testing::{changed, emitted, header, recorded, recorded_bytes, reply_of};
 use crate::nl80211::{Channel, Interface};
 
@@ -31,6 +31,13 @@ pub const fn if_index(index: u32) -> IfIndex {
         Some(index) => index,
         None => panic!("an interface index is never 0"),
     }
+}
+
+/// The error of a socket of `socket` that could not be opened, with `error` as its source: for the
+/// tests of errors that carry a netlink error.
+#[must_use]
+pub const fn socket_error(socket: NetlinkSocket, error: io::Error) -> NetlinkError {
+    NetlinkError::socket(socket, error)
 }
 
 /// The mesh interface of `band` at `index`, on `channel` if it is on one, as an interface dump reads
