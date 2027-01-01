@@ -31,8 +31,10 @@ impl TaskName {
     /// The name `name`.
     ///
     /// # Panics
-    /// If `name` is no task name (see the type): in a constant, at compile time.
+    /// If `name` is no task name (see the type): in a constant, at compile time; else at the
+    /// caller's line.
     #[must_use]
+    #[track_caller]
     pub const fn new(name: &'static str) -> Self {
         assert!(
             is_task_name(name.as_bytes()),

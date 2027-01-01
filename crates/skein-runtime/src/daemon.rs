@@ -317,20 +317,21 @@ impl<E> Outcome<E> {
     pub const fn exit(&self) -> Exit {
         match (&self.main, &self.drained) {
             (MainEnd::Stopped, Drained::Clean) => Exit::Success,
-            (MainEnd::Stopped, Drained::Failed(_))
+            (MainEnd::Stopped, Drained::Failed(_) | Drained::SeenBefore { .. })
             | (
                 MainEnd::Failed(_) | MainEnd::ReturnedBeforeTheStop,
-                Drained::Clean | Drained::Failed(_),
+                Drained::Clean | Drained::Failed(_) | Drained::SeenBefore { .. },
             ) => Exit::Failure,
         }
     }
 }
 
 impl<E: HasKind + 'static> Outcome<E> {
-    /// Logs how the daemon ended, each failure with its kind, and gives its exit status. A task's
-    /// end that main's error holds, one of its sources, was logged with it: the drain's line
-    /// leaves it out. An `#[error(transparent)]` wrapper hides its end from the sources, so that
-    /// end is logged twice.
+    /// Logs how the daemon ended, each failure with its kind, and gives its exit status. The end
+    /// seen before the stop ([`Drained::SeenBefore`]'s `first`), which main's error may hold as
+    /// itself or one of its sources, was logged with it then and is left out; every end of the
+    /// drain is logged. An `#[error(transparent)]` wrapper hides its end from the sources, so
+    /// that end is logged twice.
     fn logged(self) -> Exit {
         let exit = self.exit();
         match &self.main {
@@ -345,24 +346,31 @@ impl<E: HasKind + 'static> Outcome<E> {
                 );
             }
         }
-        if let Drained::Failed(ends) = &self.drained {
-            for end in ends.iter().filter(|end| !self.main_holds(end)) {
-                error!(kind = %end.kind(), error = %ErrorChain(end), "a task failed");
+        let task_failed =
+            |end: &TaskEnd| error!(kind = %end.kind(), error = %ErrorChain(end), "a task failed");
+        match &self.drained {
+            Drained::Clean => {}
+            Drained::Failed(ends) => ends.iter().for_each(task_failed),
+            Drained::SeenBefore { first, drained } => {
+                if !self.main_holds(first) {
+                    task_failed(first);
+                }
+                drained.iter().for_each(task_failed);
             }
         }
         exit
     }
 
-    /// Whether main's error is `end`, or holds it as one of its sources: a task's end is told by
-    /// its task, as a supervisor has one task of a name and reports its end once.
-    fn main_holds(&self, end: &TaskEnd) -> bool {
+    /// Whether main's error is `first`, the one end the supervisor handed out, or holds it as one
+    /// of its sources: an end of `first`'s task and kind there can be no other.
+    fn main_holds(&self, first: &TaskEnd) -> bool {
         let MainEnd::Failed(error) = &self.main else {
             return false;
         };
         let error: &(dyn Error + 'static) = error;
         iter::successors(Some(error), |&error| error.source())
             .filter_map(|error| error.downcast_ref::<TaskEnd>())
-            .any(|held| held.task() == end.task())
+            .any(|held| (held.task(), held.kind()) == (first.task(), first.kind()))
     }
 }
 

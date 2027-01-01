@@ -102,11 +102,11 @@ async fn a_task_that_ends_before_the_stop_is_reported_with_its_name(
         said(&ended),
         (kind, message.to_owned(), source.map(str::to_owned))
     );
-    let Drained::Failed(failed) = supervisor.shut_down().await else {
+    let Drained::SeenBefore { first, drained } = supervisor.shut_down().await else {
         panic!("the end stays reported in the drain");
     };
-    let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
-    assert_eq!(ends, [(READER, kind)], "the server returned at the stop");
+    assert_eq!((first.task(), first.kind()), (READER, kind));
+    assert!(drained.is_empty(), "the server returned at the stop");
 }
 
 #[tokio::test(start_paused = true)]
@@ -238,16 +238,16 @@ async fn a_name_is_free_again_once_its_end_is_reported() {
     spawn_ending(&mut supervisor, READER, End::Returns, secs(1.0));
     assert_eq!(supervisor.ended().await.task(), READER);
     spawn_ending_after_the_stop(&mut supervisor, READER, End::Fails, secs(1.0));
-    let Drained::Failed(failed) = supervisor.shut_down().await else {
+    let Drained::SeenBefore { first, drained } = supervisor.shut_down().await else {
         panic!("the second reader failed in the drain");
     };
-    let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
+    let drained: Vec<_> = drained.iter().map(|e| (e.task(), e.kind())).collect();
     assert_eq!(
-        ends,
-        [
+        ((first.task(), first.kind()), drained),
+        (
             (READER, TaskEndKind::Returned),
-            (READER, TaskEndKind::Failed)
-        ],
+            vec![(READER, TaskEndKind::Failed)]
+        ),
         "the first reader's end, reported before the stop, then the second's"
     );
 }

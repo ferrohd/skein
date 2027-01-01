@@ -279,16 +279,27 @@ async fn a_drain_with_a_failure_is_a_failure() {
 #[rstest]
 #[case::a_clean_stop(MainEnd::Stopped, Drained::Clean, Exit::Success)]
 #[case::a_stop_whose_drain_failed(MainEnd::Stopped, failed_drain(), Exit::Failure)]
+#[case::a_stop_after_a_failure_seen(MainEnd::Stopped, seen_before(), Exit::Failure)]
 #[case::the_main_loops_error(MainEnd::Failed(bus_gone()), Drained::Clean, Exit::Failure)]
 #[case::the_main_loops_error_and_a_failed_drain(
     MainEnd::Failed(bus_gone()),
     failed_drain(),
     Exit::Failure
 )]
+#[case::the_main_loops_error_after_a_failure_seen(
+    MainEnd::Failed(bus_gone()),
+    seen_before(),
+    Exit::Failure
+)]
 #[case::a_return_before_the_stop(MainEnd::ReturnedBeforeTheStop, Drained::Clean, Exit::Failure)]
 #[case::a_return_before_the_stop_and_a_failed_drain(
     MainEnd::ReturnedBeforeTheStop,
     failed_drain(),
+    Exit::Failure
+)]
+#[case::a_return_before_the_stop_after_a_failure_seen(
+    MainEnd::ReturnedBeforeTheStop,
+    seen_before(),
     Exit::Failure
 )]
 fn the_exit_is_a_success_only_for_a_clean_stop(
@@ -315,11 +326,11 @@ async fn a_failure_seen_before_the_stop_leads_the_drains_report() {
     )
     .await;
     assert!(matches!(outcome.main, MainEnd::Stopped));
-    let Drained::Failed(failed) = &outcome.drained else {
+    let Drained::SeenBefore { first, drained } = &outcome.drained else {
         panic!("the failure seen before the stop is in the drain's report");
     };
-    let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
-    assert_eq!(ends, [(READER, TaskEndKind::Failed)]);
+    assert_eq!((first.task(), first.kind()), (READER, TaskEndKind::Failed));
+    assert!(drained.is_empty(), "{drained:?}");
     assert_eq!(outcome.exit(), Exit::Failure);
 }
 
@@ -336,14 +347,35 @@ impl HasKind for TaskEnded {
     }
 }
 
-/// The messages of the lines `outcome` logs at warning level and above.
-fn logged_messages<E: HasKind + 'static>(outcome: Outcome<E>) -> Vec<String> {
+impl HasKind for LoopError {
+    type Kind = TaskEndKind;
+
+    fn kind(&self) -> TaskEndKind {
+        match self {
+            Self::Task(end) => end.kind(),
+        }
+    }
+}
+
+/// The lines `outcome` logs at warning level and above: each one's message, then its fields.
+fn logged_lines<E: HasKind + 'static>(outcome: Outcome<E>) -> Vec<(String, String)> {
     let mut exit = None;
     let log = logged(|| exit = Some(outcome.logged()));
     assert_eq!(exit, Some(Exit::Failure));
     log.lines()
-        .filter_map(|line| line.split_once(": ").map(|(_, message)| message))
-        .map(|message| message.split(" kind=").next().unwrap_or(message).to_owned())
+        .filter_map(|line| line.split_once(": ").map(|(_, rest)| rest))
+        .map(|rest| match rest.split_once(" kind=") {
+            Some((message, fields)) => (message.to_owned(), format!("kind={fields}")),
+            None => (rest.to_owned(), String::new()),
+        })
+        .collect()
+}
+
+/// The messages of the lines `outcome` logs at warning level and above.
+fn logged_messages<E: HasKind + 'static>(outcome: Outcome<E>) -> Vec<String> {
+    logged_lines(outcome)
+        .into_iter()
+        .map(|(message, _fields)| message)
         .collect()
 }
 
@@ -359,7 +391,7 @@ fn readers_failure() -> TaskEnd {
 fn a_task_end_that_is_the_main_loops_error_is_logged_once() {
     let outcome = Outcome {
         main: MainEnd::Failed(readers_failure()),
-        drained: Drained::Failed(NonEmpty::new(readers_failure())),
+        drained: seen_before(),
     };
     assert_eq!(logged_messages(outcome), ["the main loop failed"]);
 }
@@ -368,18 +400,68 @@ fn a_task_end_that_is_the_main_loops_error_is_logged_once() {
 fn a_task_end_the_main_loops_error_holds_is_logged_once() {
     let outcome = Outcome {
         main: MainEnd::Failed(TaskEnded(readers_failure())),
-        drained: Drained::Failed(NonEmpty::new(readers_failure())),
+        drained: seen_before(),
     };
     assert_eq!(logged_messages(outcome), ["the main loop failed"]);
+}
+
+#[test]
+fn a_task_end_behind_a_transparent_wrapper_is_logged_twice() {
+    // `#[error(transparent)]` forwards `source()` to the end's own source, so the end is no
+    // source of main's error: the drain's line cannot know main logged it.
+    let outcome = Outcome {
+        main: MainEnd::Failed(LoopError::Task(readers_failure())),
+        drained: seen_before(),
+    };
+    assert_eq!(
+        logged_messages(outcome),
+        ["the main loop failed", "a task failed"]
+    );
 }
 
 #[test]
 fn a_task_end_is_logged_when_the_main_loop_stopped() {
     let outcome = Outcome::<TaskEnded> {
         main: MainEnd::Stopped,
+        drained: seen_before(),
+    };
+    assert_eq!(logged_messages(outcome), ["a task failed"]);
+}
+
+#[test]
+fn every_end_of_the_drain_is_logged() {
+    let outcome = Outcome::<TaskEnded> {
+        main: MainEnd::Stopped,
         drained: Drained::Failed(NonEmpty::new(readers_failure())),
     };
     assert_eq!(logged_messages(outcome), ["a task failed"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_used_again_fails_again_and_both_ends_are_logged() {
+    let outcome = supervise(
+        RecordingNotifier::default(),
+        WatchdogTimeout::OFF,
+        sleep(secs(2.0)),
+        async |daemon: &mut Daemon<RecordingNotifier>| {
+            spawn_ending(daemon, End::Returns, secs(1.0));
+            let first = daemon.supervisor().ended().await;
+            // `READER`'s name is free again once its end is reported: a second one runs.
+            spawn_ending_after_the_stop(daemon, End::Fails, secs(1.0));
+            daemon.stop().requested().await;
+            Err(TaskEnded(first))
+        },
+    )
+    .await;
+    let lines = logged_lines(outcome);
+    let messages: Vec<_> = lines.iter().map(|(message, _)| message.as_str()).collect();
+    assert_eq!(messages, ["the main loop failed", "a task failed"]);
+    assert!(
+        lines[1]
+            .1
+            .starts_with("kind=task-failed error=task reader failed: bus gone"),
+        "the second reader's failure: {lines:?}"
+    );
 }
 
 /// The main loop's error: an I/O error, "bus gone".
@@ -390,6 +472,14 @@ fn bus_gone() -> io::Error {
 /// A drain in which `READER` failed.
 fn failed_drain() -> Drained {
     Drained::Failed(NonEmpty::new(TaskEnd::Returned { task: READER }))
+}
+
+/// A drain after `READER`'s failure was seen before the stop, in which nothing else failed.
+fn seen_before() -> Drained {
+    Drained::SeenBefore {
+        first: readers_failure(),
+        drained: Vec::new(),
+    }
 }
 
 #[test]

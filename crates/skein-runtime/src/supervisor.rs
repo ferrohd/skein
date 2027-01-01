@@ -113,15 +113,18 @@ impl Supervisor {
 
     /// Requests the stop and waits for every task to end, however long its cleanup takes: the
     /// unit's `TimeoutStopSec` bounds the drain (ADR-206). Consumes the supervisor, so
-    /// nothing is spawned after the stop. The first failure, if one was seen before, leads the
-    /// report: it stays reported.
+    /// nothing is spawned after the stop. A failure seen before the stop stays reported:
+    /// [`Drained::SeenBefore`].
     pub async fn shut_down(mut self) -> Drained {
         self.stop.cancel();
-        let mut failed: Vec<TaskEnd> = self.failed.take().into_iter().collect();
+        let mut drained = Vec::new();
         while let Some((task, joined)) = self.tasks.join_next().await {
-            failed.extend(self.end_of(task, joined));
+            drained.extend(self.end_of(task, joined));
         }
-        NonEmpty::try_from_vec(failed).map_or(Drained::Clean, Drained::Failed)
+        match self.failed.take() {
+            Some(first) => Drained::SeenBefore { first, drained },
+            None => NonEmpty::try_from_vec(drained).map_or(Drained::Clean, Drained::Failed),
+        }
     }
 
     /// What the end `joined` of `task` is: a failure, or nothing for a task that returned after
@@ -215,15 +218,22 @@ impl TaskEnd {
     }
 }
 
-/// How the shutdown's drain ended.
+/// How the shutdown's drain ended, with every failure the supervisor saw.
 #[derive(Debug)]
 #[must_use]
 pub enum Drained {
-    /// Every task ended without an error or a panic.
+    /// Every task ended without an error or a panic, and none failed before the stop.
     Clean,
-    /// These tasks failed, in the order they ended: the first failure seen before the stop, if
-    /// any, then those of the drain.
+    /// No task failed before the stop; these failed in the drain, in the order they ended.
     Failed(NonEmpty<TaskEnd>),
+    /// A task failed before the stop.
+    SeenBefore {
+        /// Its end, the one [`Supervisor::ended`] and the pings handed out: the only end the main
+        /// loop can hold.
+        first: TaskEnd,
+        /// The tasks that failed in the drain, in the order they ended.
+        drained: Vec<TaskEnd>,
+    },
 }
 
 #[cfg(test)]
