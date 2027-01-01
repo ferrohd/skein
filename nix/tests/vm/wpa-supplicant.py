@@ -31,7 +31,7 @@ unit_mesh5 and the access points neighbour_ap, obss_ap (store paths, written by 
 (radiod's runtime directory, skein.wpaSupplicant.configDirectory, which the units read their configurations from);
 slow_stop, no_job_timeout and collect_failed (runtime drop-ins: an ExecStop that outlasts TimeoutStopSec, no
 JobTimeoutSec, CollectMode=inactive-or-failed); netlink_release (netlink_release.py); guest_files (guest_files.py, which
-reads a file or a long output whole).
+reads a file or a long output whole); journal (journal.py, the mesh5 unit's journal: a line waited for in the guest).
 """
 
 import re
@@ -41,6 +41,10 @@ from datetime import timedelta
 from typing import Literal, NamedTuple
 
 guest_files = runpy.run_path(params["guest_files"])
+# The bands' units, as the killed-stop subtests and the CAC waits name them.
+MESH24 = "wpa_supplicant@mesh24.service"
+MESH5 = "wpa_supplicant@mesh5.service"
+mesh5_journal = runpy.run_path(params["journal"])["Journal"](machine, MESH5, guest_files["output"])
 
 # wpa_supplicant's key ID of a mesh IGTK (`mesh_rsn.c`).
 IGTK_INDEX = 4
@@ -203,19 +207,6 @@ def peered(band: Band) -> None:
     retry(lambda _: "ESTAB" in plinks(None, band).values(), timeout=timedelta(seconds=30))
 
 
-def cac_starts() -> int:
-    """How many CACs the mesh5 unit's wpa_supplicant has started, as its journal says. grep exits with 1 when it counts
-    none, and with 2 on an error, which fails the command."""
-    return int(
-        machine.succeed("journalctl -o cat -u wpa_supplicant@mesh5.service | grep -c DFS-CAC-START || [ $? -eq 1 ]")
-    )
-
-
-def cac_started(before: int) -> None:
-    """Until the mesh5 unit's wpa_supplicant has started a CAC since it had started `before`."""
-    retry(lambda _: cac_starts() > before, timeout=timedelta(seconds=30))
-
-
 def p99(durations: list[float]) -> float:
     """The 99th percentile, linearly interpolated between the closest ranks (inclusive): with fewer than 100 durations,
     between the two longest."""
@@ -249,19 +240,18 @@ with subtest("the wpa_supplicant@ units started and stopped over D-Bus through s
     # Both bands at once, as radiod runs them, so their waits overlap: mesh24 joins its peer while mesh5 is in its CAC.
     # Each start of mesh5 begins a CAC, as none has completed on 108+112 in the root namespace.
     for _ in range(RUNS):
-        before = cac_starts()
         timed(START_MESH24)
         timed(START_MESH5_BEFORE_ITS_CAC)
         peered("mesh24")
-        cac_started(before)
+        # This run's CAC: the unit's current invocation, as the earlier runs' lines stay in its journal.
+        mesh5_journal.wait("DFS-CAC-START", invocation=mesh5_journal.invocation(), timeout=timedelta(seconds=30))
         timed(STOP_MESH24_JOINED)
         timed(STOP_MESH5_IN_ITS_CAC)
     # Joined: after one CAC of 60 s (ETSI), the channel stays available (cfg80211's pre-CAC in ETSI), so the starts
     # after it join at once; a CAC on every start would fail `peered`.
     unit_job("start", "mesh5")
-    machine.wait_until_succeeds(
-        "journalctl -o cat -u wpa_supplicant@mesh5.service | grep -q 'DFS-CAC-COMPLETED success=1'",
-        timeout=timedelta(seconds=90),
+    mesh5_journal.wait(
+        "DFS-CAC-COMPLETED success=1", invocation=mesh5_journal.invocation(), timeout=timedelta(seconds=90)
     )
     peered("mesh5")
     timed(STOP_MESH5_JOINED)
@@ -291,7 +281,6 @@ with subtest("a band's stop leaves the control socket of the other band's wpa_su
     machine.wait_until_succeeds('test -z "$(ip netns pids c)"', timeout=timedelta(seconds=30))
 
 
-MESH24 = "wpa_supplicant@mesh24.service"
 DROP_INS = f"/run/systemd/system/{MESH24}.d"
 # The runtime drop-ins the test installs on mesh24's unit, each a key of `params`.
 DropIn = Literal["slow_stop", "no_job_timeout", "collect_failed"]

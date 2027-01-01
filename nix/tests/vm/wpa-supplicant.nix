@@ -167,5 +167,6 @@ pkgs.testers.runNixOSTest {
       collect_failed = "${collectFailed}";
       netlink_release = "${./lib/netlink_release.py}";
       guest_files = "${./lib/guest_files.py}";
+      journal = "${./lib/journal.py}";
     };
 }
