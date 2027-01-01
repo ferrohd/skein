@@ -14,7 +14,7 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# Only the dependencies on its list in `nix/rust.nix` (ADR-190 item 5, `checks.crate-deps`).
+# Only the dependencies on its list in `nix/pkgs/rust/allowed-deps.nix` (ADR-190 item 5, `checks.crate-deps`).
 [dependencies]
 chacha20.workspace = true
 hex.workspace = true

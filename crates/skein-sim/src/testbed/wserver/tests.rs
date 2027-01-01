@@ -49,7 +49,7 @@ fn a_gray_request_is_the_type_the_two_addresses_and_a_byte(
     #[case] unicast_data: UnicastData,
     #[case] byte: u8,
 ) {
-    // As nix/tests/vm/wserver.py packs it ("!B6s6sB"), which the VM test wmediumd checks against
+    // As nix/tests/vm/lib/wserver.py packs it ("!B6s6sB"), which the VM test wmediumd checks against
     // patch 0011: 27, the sender, the receiver, 1 gray or 0 not.
     assert_eq!(
         gray_update(unicast_data).request().to_vec(),
@@ -92,7 +92,7 @@ fn a_gray_reply_to_another_request_does_not_answer_it(#[case] wrong: [u8; GRAY_R
 
 #[test]
 fn a_request_is_the_type_the_two_addresses_and_the_snr_in_network_order() {
-    // As nix/tests/vm/wserver.py packs it ("!B6s6si"), which the VM test wmediumd checks against
+    // As nix/tests/vm/lib/wserver.py packs it ("!B6s6si"), which the VM test wmediumd checks against
     // the fork: 25, the sender, the receiver, a signed 32-bit SNR, big-endian.
     let expected = |snr: [u8; 4]| {
         let mut bytes = vec![

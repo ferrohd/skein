@@ -5,7 +5,7 @@
 
 Independent of the Rust code on purpose: Python standard library only, SHA-256 from hashlib and
 ChaCha20 written from RFC 8439. It checks itself against the RFC 8439 test vectors, then prints
-the vectors as JSON (crates/skein-config/tests/fixtures/chan-seq-v1.json, via nix/fixtures.nix).
+the vectors as JSON (crates/skein-config/tests/fixtures/chan-seq-v1.json, via nix/checks/rust-fixtures/fixtures.nix).
 """
 
 import hashlib

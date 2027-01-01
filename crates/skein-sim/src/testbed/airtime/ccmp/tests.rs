@@ -219,7 +219,7 @@ fn key_ids_end_at_3() {
     assert_eq!(KeyId::new(4), None, "an IGTK's");
 }
 
-/// `tools/ccmp-reference` (nix/fixtures.nix keeps it equal).
+/// `tools/ccmp-reference` (nix/checks/rust-fixtures/fixtures.nix keeps it equal).
 const REFERENCE: &str = include_str!("../../../../tests/fixtures/ccmp-v1.json");
 
 #[derive(Debug, Deserialize)]

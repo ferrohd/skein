@@ -18,7 +18,7 @@
 //! `skein_config::Plan`, appears here only as its aliases `Mesh24Plan` and `Mesh5Plan`.
 //!
 //! Pure and synchronous (ADR-175 item 2): no async runtime, sockets, files, threads or clock, and
-//! only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Time comes as the `now`
+//! only the dependencies listed in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`). Time comes as the `now`
 //! argument. No hash map is used, so no iteration order reaches an output. skein-api converts the
 //! core's plan into its wire types, by the kinds' text forms (ADR-198); the core knows nothing of
 //! it.

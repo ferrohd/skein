@@ -4,7 +4,7 @@ The bodies of the daemons' Unix-socket HTTP APIs, pinned by golden JSON (ADR-177
 
 ## Must not
 - No tokio or other async runtime, no sockets, files, threads or clock, no HTTP crate: the server and the client
-  are skein-runtime's (S3.01l). Its dependencies are its list in `nix/rust.nix` (`checks.crate-deps`).
+  are skein-runtime's (S3.01l). Its dependencies are its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`).
 - No domain logic: a body carries what a daemon decided, it decides nothing. The conversions from the domain's types
   (`From<&config::Assessment>`, `From<&config::DownReason>`, `From<&skein_radio_core::BandAction<P>>`,
   `TryFrom<(&Outcome, &skein_radio_core::Status)>`, …) only map them onto their wire form, each an exhaustive match;

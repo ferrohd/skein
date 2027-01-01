@@ -15,7 +15,7 @@
 //! passphrase skein-passphrase.
 //!
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or
-//! systemd, and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared
+//! systemd, and only the dependencies listed in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`). Code shared
 //! by the daemons (supervision, watchdog, Unix-socket HTTP, metrics) belongs in `skein-runtime`.
 //!
 //! Other crates' tests build its shared values with `testing` (feature `test-util`).

@@ -10,7 +10,7 @@ A4, A6, A14 and A16 (05 §4), the verdicts and plans with their proofs, the TX p
   file I/O is `load`'s and `node_id::read_machine_id`'s. Nothing re-checks the profile data: Nix checked it at build
   time (ADR-076). The node settings' schema and merge are skein-settings', the profile data
   skein-profiles', the passphrase skein-passphrase's.
-- **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`): `skein-common`,
+- **Dependencies:** only those on its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`): `skein-common`,
   `skein-passphrase`, `skein-profiles`, `skein-settings`, `chacha20`, `sha2`, `hex`, `strum`, `thiserror`.
 - **Proofs:** only the validator builds a validated configuration, a `Ground`, a plan or a `TxCeiling`; their
   constructors and fields stay private, pinned by `compile_fail` doc tests whose codes `checks.cargo-doctest-codes`

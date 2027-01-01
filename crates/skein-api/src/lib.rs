@@ -18,7 +18,7 @@
 //! domain gets no wire format (ADR-177, ADR-198).
 //!
 //! Pure and synchronous: no async runtime, sockets, files or clock, and only the dependencies on
-//! its list in `nix/rust.nix` (`checks.crate-deps`). No type here holds a secret (ADR-182 item 3).
+//! its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`). No type here holds a secret (ADR-182 item 3).
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod fixtures;

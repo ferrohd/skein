@@ -14,7 +14,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# Pure and synchronous (ADR-177): only the dependencies on its list in `nix/rust.nix` (`checks.crate-deps`).
+# Pure and synchronous (ADR-177): only the dependencies on its list in `nix/pkgs/rust/allowed-deps.nix`
+# (`checks.crate-deps`).
 [dependencies]
 serde.workspace = true
 skein-common.workspace = true

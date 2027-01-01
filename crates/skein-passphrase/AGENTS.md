@@ -5,7 +5,8 @@ when dropped, its validation into a `Passphrase`, and why a node has none (`Pass
 
 - **Not here:** no Skein crate, no serde, no async runtime, no clock. Nothing that writes the passphrase or derives a
   key from it: the validator, gossipd and the simulator use it in their own crates.
-- **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`): `thiserror`, `zeroize`.
+- **Dependencies:** only those on its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`): `thiserror`,
+  `zeroize`.
 - **Secrecy:** `Passphrase` has no `Display` or `Serialize`, a redacted `Debug`, is not `Clone` (a `compile_fail` doc
   test and a const assertion pin it) and wipes its text when dropped; every buffer that holds the text is sized before
   it is filled, so it never grows and leaves no copy behind (ADR-115). `Redacted` is what other crates' `Debug` shows

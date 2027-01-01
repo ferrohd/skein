@@ -10,7 +10,7 @@ use serde::Deserialize;
 use super::*;
 use crate::testbed::airtime::units::Octets;
 
-/// `tools/wifi-rates-reference --txtime` (nix/fixtures.nix keeps it equal).
+/// `tools/wifi-rates-reference --txtime` (nix/checks/rust-fixtures/fixtures.nix keeps it equal).
 const VECTORS: &str = include_str!("../../../../tests/fixtures/wifi-txtime-v1.json");
 
 #[derive(Debug, Deserialize)]

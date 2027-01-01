@@ -9,9 +9,10 @@ radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
   own netlink stays in skein-sim (item 2). No port trait of a consumer: radiod's, linkd's and skein-sim's ports are
   theirs, implemented for this crate's connections in their crates, with their fakes (ADR-175 item 6). No clock read:
   a caller bounds a request (`tokio::time::timeout`, ADR-192 item 2).
-- **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`, ADR-178 item 5): the rust-netlink
-  stack, pinned exactly and moved together (ADR-168), `nix` for the errnos, `skein-common`; `hex`, `proptest` and
-  `tracing-subscriber` only behind `test-util`, which only dev-dependencies turn on (`checks.test-util-dev-only`).
+- **Dependencies:** only those on its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`, ADR-178 item 5):
+  the rust-netlink stack, pinned exactly and moved together (ADR-168), `nix` for the errnos, `skein-common`; `hex`,
+  `proptest` and `tracing-subscriber` only behind `test-util`, which only dev-dependencies turn on
+  (`checks.test-util-dev-only`).
 - **Replies are parsed where they enter**, once, into skein-common's `radio` types; a dump's replies are read by that
   dump's reader alone (`Dump`, `Replies`), and a reply to another command is an error, not a guess.
 - **Refusals are errnos, read once:** a refusal a caller acts on is a named constant (`GONE`, `batman::INACTIVE`),

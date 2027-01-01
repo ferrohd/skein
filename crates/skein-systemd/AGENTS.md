@@ -9,8 +9,8 @@ with it (S3.04).
   machined calls stay in skein-sim. No port or trait of a consumer: skein-sim's `Units` and radiod's port are theirs,
   implemented in their crates for `Systemd`, with their fakes (ADR-175 item 6). No clock read of its own: tokio's
   timer bounds a command (`tokio::time::timeout`), so paused-time tests drive it.
-- **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`): `zbus`, `futures`, `strum`,
-  `thiserror`, `skein-common` (ADR-186), and `tokio` with `time` for the bound (ADR-199).
+- **Dependencies:** only those on its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`): `zbus`, `futures`,
+  `strum`, `thiserror`, `skein-common` (ADR-186), and `tokio` with `time` for the bound (ADR-199).
 - **Unit names:** a `UnitName` is a name systemd.unit(5) allows for a unit systemd loads, plain or a template's
   instance, never a template itself; it is checked once where it is made (`FromStr`, `TryFrom<String>`), and every
   method takes one.
