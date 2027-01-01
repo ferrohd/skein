@@ -641,9 +641,12 @@ with subtest("on the wire: each datagram in the packet type, one frame per next 
         return {next_hop for t, next_hop in hops[(node, originator)] if began - 1.5 <= t <= ended + 1.5}
 
     destinations = sorted(mac(node, "mesh24") for node in (4, 7))
-    # A frame checked against its window's one next hop, or either of two, or none: no dump.
-    checked: Counter[str] = Counter()
+    # A frame checked against its window's one next hop, or either of two, or none: no dump; by the node that sent it.
+    checked: Counter[tuple[int, str]] = Counter()
     seen: dict[tuple[str, int, str], set[str]] = {}
+    # Frames whose next hop is not the one the node's last dump before them gave, by window and node: how often the
+    # relay runs ahead of the dumps, which the windows' sets let pass.
+    ahead: Counter[tuple[str, int]] = Counter()
     split: Counter[tuple[str, int]] = Counter()
     for number, window in datagrams.items():
         ones, fours = carried[(1, number)], carried[(4, number)]
@@ -671,12 +674,16 @@ with subtest("on the wire: each datagram in the packet type, one frame per next 
             for destination in frame.destinations:
                 routes = seen.setdefault((window.name, node, destination), next_hops(node, destination, window))
                 assert not routes or frame.receiver in routes, (window.name, number, node, destination, routes, frame)
-                checked[("none", "one", "either")[min(len(routes), 2)]] += 1
+                checked[(node, ("none", "one", "either")[min(len(routes), 2)])] += 1
+                last = [next_hop for t, next_hop in hops[(node, destination)] if t <= frame.at - start]
+                if last and last[-1] != frame.receiver:
+                    ahead[(window.name, node)] += 1
         split[(window.name, len(ones))] += 1
-    # Each next hop checked against the default table, one where every dump of its window agrees.
-    assert checked["one"] > 0, checked
+    # The sender's and the relay's next hops each checked against the default table, where every dump of a window
+    # agrees: the relay's, node 4's, can be either band in no more than some windows.
+    assert checked[(1, "one")] > 0 and checked[(4, "one")] > 0, checked
     machine.log(f"next hops checked against originators.csv: {dict(checked)}; frames from node 1: {dict(split)}")
-    machine.log(f"each window's next hops in the dumps: {seen}")
+    machine.log(f"each window's next hops in the dumps: {seen}; frames ahead of the last dump: {dict(ahead)}")
 
 with subtest("bat0's counters: batman-adv counts the packet type at node 1, across node 4 and at node 7"):
     for window in (TREE, LARGEST, SWITCHED_ON):
