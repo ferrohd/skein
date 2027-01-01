@@ -303,6 +303,12 @@ def drop_ins(*names: str) -> None:
     machine.succeed("systemctl daemon-reload")
 
 
+def no_refs() -> None:
+    """Waits until no bus client holds a reference to mesh24's unit (its Refs property): systemd drops a client's
+    references when it leaves the bus (bus_unit_track_handler), once it has seen the client go."""
+    machine.wait_until_succeeds(f'test -z "$(systemctl show -p Refs --value {MESH24})"', timeout=timedelta(seconds=5))
+
+
 with subtest("the client reads a killed stop's result: with no job timeout and a longer bound, UNCLEAN"):
     drop_ins("slow_stop", "no_job_timeout")
     unit_job("start", "mesh24")
@@ -311,6 +317,7 @@ with subtest("the client reads a killed stop's result: with no job timeout and a
     status, output = machine.execute(f"unit-job stop {MESH24} --within 2s 2>&1")
     assert status == UNCLEAN, f"exit status {status}: {output}"
     assert machine.succeed(f"systemctl show -p Result --value {MESH24}").strip() == "timeout"
+    no_refs()
     machine.succeed(f"systemctl reset-failed {MESH24}")
 
 with subtest("the stop pins the unit: a killed unit unloaded at once still reads as killed"):
@@ -323,11 +330,12 @@ with subtest("the stop pins the unit: a killed unit unloaded at once still reads
 
 with subtest("the shipped timeouts: a stop systemd kills outlasts radiod's bound, and the next stop reads the kill"):
     # Only ExecStop is slowed: JobTimeoutSec and the command's deadline, both the bound, end the stop before
-    # TimeoutStopSec kills the service.
+    # TimeoutStopSec kills the service. The reference unit-job held when it gave up goes with its connection.
     drop_ins("slow_stop")
     unit_job("start", "mesh24")
     status, output = machine.execute(f"unit-job stop {MESH24} 2>&1")
     assert status == TIMED_OUT, f"exit status {status}: {output}"
+    no_refs()
     machine.wait_until_succeeds(f"systemctl is-failed --quiet {MESH24}", timeout=timedelta(seconds=10))
     assert machine.succeed(f"systemctl show -p Result --value {MESH24}").strip() == "timeout"
     # radiod's next command is the next stop: the unit is failed, the job ends at once, and the result is the kill's.
