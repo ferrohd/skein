@@ -9,7 +9,7 @@ use std::io;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use strum::VariantArray;
+use strum::{EnumCount, VariantArray};
 use thiserror::Error;
 
 use skein_common::name::{TextForm, UnknownName};
@@ -62,7 +62,7 @@ impl ConfigError {
 /// written as its text reads back as itself. strum derives no text form for a variant with data:
 /// [`VARIANTS`](Self::VARIANTS), built from the settings' kinds, is the one list that printing,
 /// parsing and the round-trip test take.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumCount)]
 pub enum ConfigErrorKind {
     /// The node settings' kinds: `defaults.toml` or `node.toml` not valid, a value missing, or a
     /// configuration file that could not be read ([`SettingsErrorKind::Io`], `profiles.json` and
@@ -85,6 +85,11 @@ impl VariantArray for ConfigErrorKind {
     /// built from [`SettingsErrorKind::VARIANTS`], which strum derives, so no settings kind can be
     /// left out.
     const VARIANTS: &'static [Self] = &{
+        // A new kind that nests none fails the build here until it joins `OWN`.
+        assert!(
+            ConfigErrorKind::OWN.len().saturating_add(1) == <ConfigErrorKind as EnumCount>::COUNT,
+            "every kind but `Settings` is in `OWN`"
+        );
         let settings = SettingsErrorKind::VARIANTS;
         let mut kinds = [Self::Profiles;
             SettingsErrorKind::VARIANTS
@@ -103,6 +108,9 @@ impl VariantArray for ConfigErrorKind {
         kinds
     };
 }
+
+// `cargo check` and clippy evaluate `VARIANTS`, and so its assertion, as a build does.
+const _: &[ConfigErrorKind] = ConfigErrorKind::VARIANTS;
 
 impl From<ConfigErrorKind> for &'static str {
     fn from(kind: ConfigErrorKind) -> Self {

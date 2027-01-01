@@ -24,7 +24,7 @@ use skein_common::identity::{MacAddress, WIPHYS_DIR};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
 use skein_config::{self as config, BandVerdict, ConfigError, ConfigErrorKind, Paths};
-use strum::VariantArray;
+use strum::{EnumCount, VariantArray};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
@@ -212,7 +212,7 @@ impl Error {
 /// one. strum derives no text form for a variant with data: [`VARIANTS`](Self::VARIANTS), built
 /// from the configuration's kinds, is the one list that printing, parsing and the round-trip test
 /// take, as [`ConfigErrorKind`]'s.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumCount)]
 enum ErrorKind {
     /// The node's configuration cannot be read, for this reason.
     Config(ConfigErrorKind),
@@ -236,6 +236,11 @@ impl VariantArray for ErrorKind {
     /// The kinds in the order of the variants, `Config` as every configuration kind in theirs. It
     /// is built from [`ConfigErrorKind::VARIANTS`], so no configuration kind can be left out.
     const VARIANTS: &'static [Self] = &{
+        // A new kind that nests none fails the build here until it joins `OWN`.
+        assert!(
+            ErrorKind::OWN.len().saturating_add(1) == <ErrorKind as EnumCount>::COUNT,
+            "every kind but `Config` is in `OWN`"
+        );
         let config = ConfigErrorKind::VARIANTS;
         let mut kinds = [Self::Io;
             ConfigErrorKind::VARIANTS
@@ -254,6 +259,9 @@ impl VariantArray for ErrorKind {
         kinds
     };
 }
+
+// `cargo check` and clippy evaluate `VARIANTS`, and so its assertion, as a build does.
+const _: &[ErrorKind] = ErrorKind::VARIANTS;
 
 impl From<ErrorKind> for &'static str {
     fn from(kind: ErrorKind) -> Self {

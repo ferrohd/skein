@@ -16,7 +16,7 @@ use skein_common::radio::{Band, Khz, Mounting, Regdomain};
 use skein_common::units::{Db, Dbi, Dbm};
 use skein_passphrase::{Passphrase, PassphraseProblem};
 use skein_profiles::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
-use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumCount, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use super::checks::Provisioned;
 use super::mounting::Ground;
@@ -207,7 +207,7 @@ impl<P> BandVerdict<P> {
 /// take, as [`ConfigErrorKind`]'s.
 ///
 /// [`ConfigErrorKind`]: crate::ConfigErrorKind
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumCount)]
 pub enum VerdictKind {
     /// The band runs.
     Run,
@@ -219,6 +219,11 @@ impl VariantArray for VerdictKind {
     /// `run`, then `Down` with every down reason's kind in theirs. It is built from
     /// [`DownReasonKind::VARIANTS`], which strum derives, so no reason's kind can be left out.
     const VARIANTS: &'static [Self] = &{
+        // A new kind fails the build here until the list below takes it.
+        assert!(
+            <VerdictKind as EnumCount>::COUNT == 2,
+            "the kinds are `Run` and `Down`"
+        );
         let reasons = DownReasonKind::VARIANTS;
         let mut kinds = [Self::Run; DownReasonKind::VARIANTS.len().saturating_add(1)];
         let mut i = 0;
@@ -229,6 +234,9 @@ impl VariantArray for VerdictKind {
         kinds
     };
 }
+
+// `cargo check` and clippy evaluate `VARIANTS`, and so its assertion, as a build does.
+const _: &[VerdictKind] = VerdictKind::VARIANTS;
 
 impl From<VerdictKind> for &'static str {
     fn from(kind: VerdictKind) -> Self {
