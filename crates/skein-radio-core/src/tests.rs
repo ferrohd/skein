@@ -83,6 +83,7 @@ fn every_reasons_kind_has_a_text_form() {
         "plan-changed",
         "unrecorded",
         "unit-may-run",
+        "tx-power-lowered",
     ]);
     assert_text_forms::<CreateInterfaceReasonKind>(&["not-present", "gone", "after-stop"]);
     assert_text_forms::<Ipv6OffReasonKind>(&["new-interface", "read-on", "unread"]);
@@ -96,7 +97,7 @@ fn every_reasons_kind_has_a_text_form() {
         "recorded-differs",
     ]);
     assert_text_forms::<RegdomainReasonKind>(&["read-back-differs"]);
-    assert_text_forms::<SettledKind>(&["runs", "down"]);
+    assert_text_forms::<SettledKind>(&["runs", "down", "link-unread"]);
 }
 
 #[test]

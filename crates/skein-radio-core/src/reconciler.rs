@@ -70,7 +70,8 @@ pub enum Outcome {
     /// The readings leave every band nothing to do, each for its reason.
     #[strum_discriminants(strum(to_string = "nothing-to-do"))]
     NothingToDo(PerBand<Settled>),
-    /// After a run, every band is as desired, each for its reason.
+    /// After a run, every band is as desired, or waits for a reading (ADR-225 item 1), each for
+    /// its reason.
     #[strum_discriminants(strum(to_string = "converged"))]
     Converged(PerBand<Settled>),
     /// After a run, these bands still have something to do: an action failed, or a reading
@@ -193,7 +194,7 @@ pub struct Status {
 /// use skein_common::radio::PerBand;
 /// use skein_radio_core::testing::{self, GROUND, READY_TO_START};
 /// use skein_radio_core::{
-///     BandResult, Command, EventSource, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore, Readings,
+///     BandResult, Command, EventSource, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore,
 /// };
 ///
 /// let t0 = testing::start();
@@ -201,8 +202,8 @@ pub struct Status {
 /// assert_eq!(step.outcome().kind(), OutcomeKind::Observe);
 /// assert_eq!(core.next_deadline(), t0.checked_add(PERIODIC_OBSERVE));
 ///
-/// let unread = PerBand::new(Readings::UNKNOWN, Readings::UNKNOWN);
-/// let step = core.handle(Input::Observed(unread.into()), t0);
+/// // Each band's link is read with no interface, and nothing else.
+/// let step = core.handle(Input::Observed(testing::fresh().into()), t0);
 /// let Some(Command::Run(plan)) = step.into_command() else {
 ///     panic!("a run")
 /// };
@@ -210,15 +211,16 @@ pub struct Status {
 /// // The shell runs each band's actions, `plan.mesh24().actions()` and `plan.mesh5()`'s, in
 /// // order, and reports how they went; here every one ran: each band has a new interface, and
 /// // IPv6 is written off on it.
-/// let ran = plan.ran(BandResult::Done, BandResult::Done, unread)?;
+/// let read = PerBand::new(READY_TO_START, READY_TO_START);
+/// let ran = plan.ran(BandResult::Done, BandResult::Done, read)?;
 /// let step = core.handle(Input::Ran(ran), t0);
 /// assert_eq!(step.outcome().kind(), OutcomeKind::Unconverged);
 ///
-/// // A band starts once IPv6 is read off on its interface (ADR-180 item 9): at the next trigger,
-/// // such as the link events of the shell's own actions.
+/// // A band starts once IPv6 is read off on its interface (ADR-180 item 9): the shell read it
+/// // after the run, so the verification leaves each start to the next trigger, such as the link
+/// // events of the shell's own actions.
 /// let step = core.handle(Input::Event(EventSource::Rtnetlink), t0);
 /// assert_eq!(step.outcome().kind(), OutcomeKind::Observe);
-/// let read = PerBand::new(READY_TO_START, READY_TO_START);
 /// let step = core.handle(Input::Observed(read.into()), t0);
 /// let Some(Command::Run(plan)) = step.into_command() else {
 ///     panic!("a run")
@@ -357,7 +359,7 @@ fn band_status<R: BandRules>(
     BandStatus {
         verdict: verdict
             .as_ref()
-            .map(|plan| plan::desired_tx_power(plan.tx_ceiling(), readings)),
+            .map(|plan| plan::desired_tx_power(plan.tx_ceiling(), readings.card_max)),
         applied: observed.applied().as_ref().map(|_| ()),
         readings,
         steps,
