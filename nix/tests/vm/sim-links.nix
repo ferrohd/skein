@@ -6,6 +6,7 @@
 # configuration cuts the pairs of a band that is down (ADR-130). Script: sim-links.py.
 {
   pkgs,
+  scenarioLib,
   simTest,
   nodeSystem,
 }:
@@ -17,43 +18,40 @@ let
   '';
   # Seed 1 (`skein-sim check --links --at`): 1–4 above both bands' peering thresholds; 4–7 at
   # 27 dB until node 7 leaves at t = 60 s, below wmediumd's CCA threshold from t ≈ 76 s to 140 s,
-  # and back at 27 dB from t = 156 s.
-  text = pkgs.writeText "scenario.toml" ''
-    name = "sim-links"
-    duration_s = 3600
-    seed = 1
-    geo_origin = { lat_deg = 45.0, lon_deg = 9.0 }
-
-    [settings]
-    node.profile = "etsi"
-    node.mounting = "ground"
-    mesh.name = "a"
-
-    [[nodes]]
-    id = 1
-    trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 1.5 }
-
-    [[nodes]]
-    id = 4
-    trajectory = { kind = "static", pos = [100.0, 0.0], height_m = 1.5 }
-
-    [[nodes]]
-    id = 7
-    trajectory = { kind = "route", file = "route.geojson", speed_kmh = 150, offset_s = 60, height_m = 1.5 }
-    [nodes.settings]
-    node.mounting = "uas"
-  '';
-  # The route resolves against the scenario's directory.
-  scenario = pkgs.linkFarm "sim-links" [
-    {
-      name = "scenario.toml";
-      path = text;
-    }
-    {
-      name = "route.geojson";
-      path = route;
-    }
-  ];
+  # and back at 27 dB from t = 156 s. The route resolves against the scenario's directory.
+  scenario =
+    scenarioLib.dir "sim-links"
+      {
+        name = "sim-links";
+        duration_s = 3600;
+        seed = 1;
+        geo_origin = {
+          lat_deg = 45.0;
+          lon_deg = 9.0;
+        };
+        inherit (scenarioLib) settings;
+        nodes = [
+          (scenarioLib.static 1 0.0 0.0)
+          (scenarioLib.static 4 100.0 0.0)
+          {
+            id = 7;
+            trajectory = {
+              kind = "route";
+              file = "route.geojson";
+              speed_kmh = 150;
+              offset_s = 60;
+              height_m = 1.5;
+            };
+            settings.node.mounting = "uas";
+          }
+        ];
+      }
+      [
+        {
+          name = "route.geojson";
+          path = route;
+        }
+      ];
 in
 pkgs.testers.runNixOSTest {
   name = "sim-links";

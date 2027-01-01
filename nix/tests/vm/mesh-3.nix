@@ -6,32 +6,24 @@
 # and EUD 1 pings EUD 7. Script: mesh-3.py.
 {
   pkgs,
+  scenarioLib,
   simTest,
   nodeSystem,
 }:
 let
-  node = id: x: extra: ''
-    [[nodes]]
-    id = ${toString id}
-    trajectory = { kind = "static", pos = [${x}, 0.0], height_m = 1.5 }
-    ${extra}
-  '';
   # Every node ground, in the mesh "a": its mesh5 order starts on 132+136 (the golden vector of
   # tools/chan-seq-reference), not on the lowest pair. EUDs on the two ends of the chain.
-  scenario = pkgs.writeText "mesh-3.toml" ''
-    name = "mesh-3"
-    duration_s = 3600
-    seed = 1
-
-    [settings]
-    node.profile = "etsi"
-    node.mounting = "ground"
-    mesh.name = "a"
-
-    ${node 1 "0.0" "eud = { attached = true }"}
-    ${node 4 "150.0" ""}
-    ${node 7 "300.0" "eud = { attached = true }"}
-  '';
+  scenario = scenarioLib.file "mesh-3" {
+    name = "mesh-3";
+    duration_s = 3600;
+    seed = 1;
+    inherit (scenarioLib) settings;
+    nodes = [
+      (scenarioLib.withEud 1 0.0 0.0)
+      (scenarioLib.static 4 150.0 0.0)
+      (scenarioLib.withEud 7 300.0 0.0)
+    ];
+  };
 in
 pkgs.testers.runNixOSTest {
   name = "mesh-3";

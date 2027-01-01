@@ -17,6 +17,7 @@
 {
   pkgs,
   lib,
+  scenarioLib,
   simTest,
   nodeSystem,
   cycles ? [
@@ -28,61 +29,57 @@
   check ? true,
 }:
 let
-  event = at: kind: fields: ''
-    [[events]]
-    at_s = ${toString at}
-    kind = "${kind}"
-    ${fields}
-  '';
+  inherit (scenarioLib) event;
   # mesh5 joins after its 60-s CAC, at about t = 60 s; a cycle takes at most about 140 s: a reboot
   # (7 s in sim-power, CI run 51568351648, 2026-12-24), the CAC of the new radio, the peerings.
   first = 100;
   every = 160;
   at = i: first + i * every;
+  pair = a: b: {
+    nodes = [
+      a
+      b
+    ];
+  };
   cycle =
     i: kind:
     if kind == "reboot" then
-      event (at i) "reboot" "node = 4"
+      [ (event (at i) "reboot" { node = 4; }) ]
     else if kind == "crash" || kind == "stalled-crash" then
-      event (at i) "crash" "node = 4" + event (at i + 1) "node_up" "node = 4"
+      [
+        (event (at i) "crash" { node = 4; })
+        (event (at i + 1) "node_up" { node = 4; })
+      ]
     else if kind == "lost-close" then
       # Node 7 last hears node 4 1 s before the reboot and again 10 s after it, well within
       # mesh_max_inactivity (30 s, 04 §4.1), so it keeps the old peering.
-      event (at i - 1) "link_cut" "nodes = [4, 7]"
-      + event (at i) "reboot" "node = 4"
-      + event (at i + 10) "link_restore" "nodes = [4, 7]"
+      [
+        (event (at i - 1) "link_cut" (pair 4 7))
+        (event (at i) "reboot" { node = 4; })
+        (event (at i + 10) "link_restore" (pair 4 7))
+      ]
     else if kind == "fast-retransmission" then
       # The script's: node 4 joins again, with no power event.
-      ""
+      [ ]
     else
       throw "sim-reboot: unknown cycle ${kind}";
   # Nodes 1 (with an EUD), 4 and 7, 100 m apart in line, as in sim-power: each hears its
   # neighbours on both bands (seed 1, `skein-sim check --links`).
-  scenario = pkgs.writeText "sim-reboot.toml" ''
-    name = "sim-reboot"
-    duration_s = 3600
-    seed = 1
-
-    [settings]
-    node.profile = "etsi"
-    node.mounting = "ground"
-    mesh.name = "a"
-
-    [[nodes]]
-    id = 1
-    trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 1.5 }
-    eud = { attached = true }
-
-    [[nodes]]
-    id = 4
-    trajectory = { kind = "static", pos = [100.0, 0.0], height_m = 1.5 }
-
-    [[nodes]]
-    id = 7
-    trajectory = { kind = "static", pos = [200.0, 0.0], height_m = 1.5 }
-
-    ${lib.concatStrings (lib.imap0 cycle cycles)}
-  '';
+  events = lib.concatLists (lib.imap0 cycle cycles);
+  scenario = scenarioLib.file "sim-reboot" (
+    {
+      name = "sim-reboot";
+      duration_s = 3600;
+      seed = 1;
+      inherit (scenarioLib) settings;
+      nodes = [
+        (scenarioLib.withEud 1 0.0 0.0)
+        (scenarioLib.static 4 100.0 0.0)
+        (scenarioLib.static 7 200.0 0.0)
+      ];
+    }
+    // lib.optionalAttrs (events != [ ]) { inherit events; }
+  );
 in
 pkgs.testers.runNixOSTest {
   name = "sim-reboot";

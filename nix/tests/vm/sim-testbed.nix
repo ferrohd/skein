@@ -7,29 +7,24 @@
 # radios, and every run starts from fresh radios and fresh containers. Script: sim-testbed.py.
 {
   pkgs,
+  scenarioLib,
   simTest,
   nodeSystem,
 }:
 let
-  node = id: x: extra: ''
-    [[nodes]]
-    id = ${toString id}
-    trajectory = { kind = "static", pos = [${x}, 0.0], height_m = 1.5 }
-    ${extra}
-  '';
   # Node 1 with its EUD plugged in, node 4 without an EUD, node 7 with its EUD unplugged.
-  nodes =
-    node 1 "0.0" "eud = { attached = true }"
-    + node 4 "100.0" ""
-    + node 7 "200.0" "eud = { attached = false }";
+  nodes = [
+    (scenarioLib.withEud 1 0.0 0.0)
+    (scenarioLib.static 4 100.0 0.0)
+    (scenarioLib.static 7 200.0 0.0 // { eud.attached = false; })
+  ];
   scenario =
     name: duration:
-    pkgs.writeText "${name}.toml" ''
-      name = "${name}"
-      duration_s = ${toString duration}
-      seed = 1
-      ${nodes}
-    '';
+    scenarioLib.file name {
+      inherit name nodes;
+      duration_s = duration;
+      seed = 1;
+    };
 in
 pkgs.testers.runNixOSTest {
   name = "sim-testbed";

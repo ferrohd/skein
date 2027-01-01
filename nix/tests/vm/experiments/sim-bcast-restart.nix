@@ -23,6 +23,7 @@
 {
   pkgs,
   lib,
+  scenarioLib,
   simTest,
   nodeSystem,
   # The runs to make, by name; all of them by default.
@@ -122,50 +123,40 @@ let
       duration = 200;
     }
   ];
-  node = id: x: eud: ''
-    [[nodes]]
-    id = ${toString id}
-    trajectory = { kind = "static", pos = [${x}, 0.0], height_m = 1.5 }
-    ${lib.optionalString eud "eud = { attached = true }"}
-  '';
-  reboot = at: ''
-    [[events]]
-    at_s = ${toString at}
-    kind = "reboot"
-    node = 7
-  '';
+  node =
+    id: x: eud:
+    if eud then scenarioLib.withEud id x 0.0 else scenarioLib.static id x 0.0;
+  reboot = at: scenarioLib.event at "reboot" { node = 7; };
   # The EUD run's flow: a datagram every 5 s from node 7's EUD, a quiet node's (#421), received by
   # node 1's EUD two hops away.
-  flow = ''
-    [[traffic]]
-    kind = "broadcast"
-    name = "bcast-quiet"
-    from = [7]
-    every_s = 5
-    size_b = 64
-    start_s = 40
-  '';
+  flow = {
+    kind = "broadcast";
+    name = "bcast-quiet";
+    from = [ 7 ];
+    every_s = 5;
+    size_b = 64;
+    start_s = 40;
+  };
   # 150 m apart: neighbours at -74 and -70 dBm, nodes 1 and 7 at -87 dBm (SNR 4 dB), below mesh24's
   # mesh_rssi_threshold (04 §4.1), so node 1 hears node 7 through node 4 alone (seed 1, `skein-sim
   # check --links`, 2026-12-30).
   scenario =
     run:
-    pkgs.writeText "sim-bcast-restart-${run.name}.toml" ''
-      name = "sim-bcast-restart-${run.name}"
-      duration_s = ${toString run.duration}
-      seed = 1
-
-      [settings]
-      node.profile = "etsi"
-      node.mounting = "uas"
-      mesh.name = "a"
-
-      ${node 1 "0.0" run.eud}
-      ${node 4 "150.0" false}
-      ${node 7 "300.0" run.eud}
-      ${lib.concatMapStrings reboot run.reboots}
-      ${lib.optionalString run.eud flow}
-    '';
+    scenarioLib.file "sim-bcast-restart-${run.name}" (
+      {
+        name = "sim-bcast-restart-${run.name}";
+        duration_s = run.duration;
+        seed = 1;
+        settings = lib.recursiveUpdate scenarioLib.settings { node.mounting = "uas"; };
+        nodes = [
+          (node 1 0.0 run.eud)
+          (node 4 150.0 false)
+          (node 7 300.0 run.eud)
+        ];
+        events = map reboot run.reboots;
+      }
+      // lib.optionalAttrs run.eud { traffic = [ flow ]; }
+    );
 in
 pkgs.testers.runNixOSTest {
   name = "sim-bcast-restart";

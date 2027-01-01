@@ -16,72 +16,70 @@
 # (nix/flake/experiments.nix).
 {
   pkgs,
+  lib,
+  scenarioLib,
   simTest,
   nodeSystem,
 }:
 let
-  node = id: x: y: ''
-    [[nodes]]
-    id = ${toString id}
-    trajectory = { kind = "static", pos = [${x}, ${y}], height_m = 1.5 }
-    eud = { attached = true }
-  '';
-  probe = name: from: to: ''
-    [[traffic]]
-    kind = "probe"
-    name = "${name}"
-    from = ${toString from}
-    to = ${toString to}
-    start_s = 40
-    duration_s = 60
-  '';
-  cut = a: b: ''
-    [[events]]
-    at_s = 75
-    kind = "link_cut"
-    nodes = [${toString a}, ${toString b}]
-
-    [[events]]
-    at_s = 85
-    kind = "link_restore"
-    nodes = [${toString a}, ${toString b}]
-  '';
+  inherit (scenarioLib) event;
+  node = scenarioLib.withEud;
+  probe = name: from: to: {
+    kind = "probe";
+    inherit name from to;
+    start_s = 40;
+    duration_s = 60;
+  };
+  cut = a: b: [
+    (event 75 "link_cut" {
+      nodes = [
+        a
+        b
+      ];
+    })
+    (event 85 "link_restore" {
+      nodes = [
+        a
+        b
+      ];
+    })
+  ];
   # Run d's link 1–4 lowered from 23 dB (below) to where frames are given up after all their tries
   # while the link holds. From a sweep on main before #457, 2026-12-26: 15–21 dB lose everything
   # for 3–5 s until rate control settles, then nothing; 22 dB (1 dB left; wmediumd's SNRs are whole
   # dB) gives up about 45 frames of the probe's 50 a second until the restore.
   lossyDb = 22;
-  degrade = a: b: ''
-    [[events]]
-    at_s = 75
-    kind = "link_degrade"
-    nodes = [${toString a}, ${toString b}]
-    band = "mesh24"
-    attenuation_db = ${toString lossyDb}
-
-    [[events]]
-    at_s = 85
-    kind = "link_restore"
-    nodes = [${toString a}, ${toString b}]
-    band = "mesh24"
-  '';
+  degrade = a: b: [
+    (event 75 "link_degrade" {
+      nodes = [
+        a
+        b
+      ];
+      band = "mesh24";
+      attenuation_db = lossyDb;
+    })
+    (event 85 "link_restore" {
+      nodes = [
+        a
+        b
+      ];
+      band = "mesh24";
+    })
+  ];
   # As sim-traffic: the flows start at 40 s, once bridge loop avoidance lets ARP through (#164);
   # mesh5 joins after its 60-s CAC. `uas` nodes run mesh24 alone (05 §2), at a ground node's limit
   # (05 §3.2), and a scenario cannot turn a band off otherwise.
   scenario =
-    name: mounting: body:
-    pkgs.writeText "medium-backlog-${name}.toml" ''
-      name = "medium-backlog-${name}"
-      duration_s = 110
-      seed = 1
-
-      [settings]
-      node.profile = "etsi"
-      node.mounting = "${mounting}"
-      mesh.name = "a"
-
-      ${body}
-    '';
+    name: mounting: run:
+    scenarioLib.file "medium-backlog-${name}" (
+      {
+        name = "medium-backlog-${name}";
+        duration_s = 110;
+        seed = 1;
+        settings = lib.recursiveUpdate scenarioLib.settings { node = { inherit mounting; }; };
+      }
+      // run
+    );
   # A probe's name and ends, for the script.
   ends = name: from: to: { inherit name from to; };
   # Seed 1 (`skein-sim check --links`): 1–4 at 23 dB on mesh24 (19 dB on mesh5) 100 m apart; in
@@ -89,9 +87,14 @@ let
   runs = [
     {
       name = "a";
-      scenario = "${scenario "a" "ground" (
-        node 1 "0.0" "0.0" + node 4 "100.0" "0.0" + probe "reroute" 1 4 + cut 1 4
-      )}";
+      scenario = "${scenario "a" "ground" {
+        nodes = [
+          (node 1 0.0 0.0)
+          (node 4 100.0 0.0)
+        ];
+        traffic = [ (probe "reroute" 1 4) ];
+        events = cut 1 4;
+      }}";
       nodes = [
         1
         4
@@ -100,9 +103,14 @@ let
     }
     {
       name = "b";
-      scenario = "${scenario "b" "uas" (
-        node 1 "0.0" "0.0" + node 4 "100.0" "0.0" + probe "reroute" 1 4 + cut 1 4
-      )}";
+      scenario = "${scenario "b" "uas" {
+        nodes = [
+          (node 1 0.0 0.0)
+          (node 4 100.0 0.0)
+        ];
+        traffic = [ (probe "reroute" 1 4) ];
+        events = cut 1 4;
+      }}";
       nodes = [
         1
         4
@@ -111,15 +119,19 @@ let
     }
     {
       name = "c";
-      scenario = "${scenario "c" "uas" (
-        node 1 "0.0" "0.0"
-        + node 4 "100.0" "0.0"
-        + node 7 "50.0" "86.6"
-        + probe "cut" 1 7
-        + probe "same-sender" 1 4
-        + probe "other-sender" 4 7
-        + cut 1 7
-      )}";
+      scenario = "${scenario "c" "uas" {
+        nodes = [
+          (node 1 0.0 0.0)
+          (node 4 100.0 0.0)
+          (node 7 50.0 86.6)
+        ];
+        traffic = [
+          (probe "cut" 1 7)
+          (probe "same-sender" 1 4)
+          (probe "other-sender" 4 7)
+        ];
+        events = cut 1 7;
+      }}";
       nodes = [
         1
         4
@@ -133,9 +145,14 @@ let
     }
     {
       name = "d";
-      scenario = "${scenario "d" "uas" (
-        node 1 "0.0" "0.0" + node 4 "100.0" "0.0" + probe "lossy" 1 4 + degrade 1 4
-      )}";
+      scenario = "${scenario "d" "uas" {
+        nodes = [
+          (node 1 0.0 0.0)
+          (node 4 100.0 0.0)
+        ];
+        traffic = [ (probe "lossy" 1 4) ];
+        events = degrade 1 4;
+      }}";
       nodes = [
         1
         4
