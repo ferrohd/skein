@@ -165,6 +165,30 @@ fn a_share_is_a_finite_percentage_of_0_or_more(#[case] pct: f64, #[case] valid: 
     );
 }
 
+#[test]
+fn a_share_below_0_is_refused_by_its_range() {
+    assert_eq!(
+        Percent::try_from(-0.1).map_err(|e| e.to_string()),
+        Err("-0.1 is not a share of 0 % or more".to_owned())
+    );
+}
+
+/// An interval's error keeps its two ends and shows them in their unit (a speed, a time), as the
+/// scenario's author wrote them.
+#[test]
+fn an_interval_upside_down_is_refused_with_its_two_ends() {
+    let speed = |kmh: f64| Speed::try_from(kmh).expect("a speed");
+    assert_eq!(
+        Interval::try_from([speed(60.0), speed(10.0)]).map_err(|e| e.to_string()),
+        Err("an interval [low, high] needs low ≤ high, got [60 km/h, 10 km/h]".to_owned())
+    );
+    let seconds = |s: f64| Seconds::try_from(s).expect("seconds");
+    assert_eq!(
+        Interval::try_from([seconds(5.0), seconds(1.5)]).map_err(|e| e.to_string()),
+        Err("an interval [low, high] needs low ≤ high, got [5 s, 1.5 s]".to_owned())
+    );
+}
+
 #[rstest]
 #[case::none(0, 10_000, 0.0)]
 #[case::a_ten_thousandth(1, 10_000, 0.0001)]
@@ -218,7 +242,7 @@ impl Meters {
     pub(crate) const fn constant(m: f64) -> Self {
         match Self::new(m) {
             Ok(value) => value,
-            Err(error) => panic!("{}", error.rule),
+            Err(error) => panic!("{}", error.quantity.into_str()),
         }
     }
 }
