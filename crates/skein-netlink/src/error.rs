@@ -39,11 +39,12 @@ pub enum NetlinkError {
     #[strum_discriminants(strum(to_string = "refused"))]
     Refused(#[source] Errno),
     /// A netlink socket could not be opened, or its descriptor duplicated.
-    #[error("opening a {0} socket")]
+    #[error(transparent)]
     #[strum_discriminants(strum(to_string = "socket"))]
-    Socket(NetlinkSocket, #[source] SocketError),
+    Socket(SocketError),
     /// A request or its reply failed on the way: the socket, or a reply that is not one.
     #[error(transparent)]
+    // The label the three exchange errors it replaced had, kept so no series changes.
     #[strum_discriminants(strum(to_string = "netlink"))]
     Exchange(ExchangeError),
     /// The kernel acknowledged nothing.
@@ -56,21 +57,27 @@ impl TextForm for NetlinkErrorKind {
     const WHAT: &'static str = "netlink error kind";
 }
 
-/// Why a netlink socket could not be opened: the error of the crate that opened it, only ever its
-/// source, as the log shows it.
+/// Which netlink socket could not be opened, and why: the error of the crate that opened it, only
+/// ever its source, as the log shows it and a caller may downcast it (an `io::Error`'s kind).
 #[derive(Debug, Error)]
 #[error(transparent)]
 pub struct SocketError(SocketCause);
 
-/// The crate's error behind a [`SocketError`].
+/// The socket and the crate's error behind a [`SocketError`], with what the log says of it.
 #[derive(Debug, Error)]
 enum SocketCause {
-    /// The socket's system call: rtnetlink's socket, or a descriptor's duplicate.
-    #[error(transparent)]
-    Io(io::Error),
-    /// genetlink's socket, with its family lookup.
-    #[error(transparent)]
-    Genetlink(GenetlinkError),
+    /// The socket's system call failed: rtnetlink's socket, or a descriptor's duplicate.
+    #[error("opening a {socket} socket")]
+    Io {
+        /// The socket.
+        socket: NetlinkSocket,
+        /// The system call's error.
+        #[source]
+        error: io::Error,
+    },
+    /// genetlink could not open its socket, or look its family up.
+    #[error("opening a {} socket", NetlinkSocket::Generic)]
+    Genetlink(#[source] GenetlinkError),
 }
 
 /// Why a request or its reply failed on the way: the error of the crate that carried it, only ever
@@ -103,15 +110,12 @@ impl NetlinkError {
 
     /// The socket of `socket` whose system call failed with `error`.
     pub(crate) const fn socket(socket: NetlinkSocket, error: io::Error) -> Self {
-        Self::Socket(socket, SocketError(SocketCause::Io(error)))
+        Self::Socket(SocketError(SocketCause::Io { socket, error }))
     }
 
     /// The generic netlink socket genetlink could not open, with `error`.
     pub(crate) const fn generic_socket(error: GenetlinkError) -> Self {
-        Self::Socket(
-            NetlinkSocket::Generic,
-            SocketError(SocketCause::Genetlink(error)),
-        )
+        Self::Socket(SocketError(SocketCause::Genetlink(error)))
     }
 
     /// The generic netlink request or reply genetlink failed with `error`.

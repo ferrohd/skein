@@ -137,7 +137,35 @@ fn a_socket_or_an_exchange_says_what_failed_and_its_crates_error_after_it(
     assert_eq!(chain(&error), logged);
 }
 
+#[test]
+fn a_socket_or_an_exchange_has_its_crates_error_as_its_source_which_a_caller_can_downcast() {
+    let io = NetlinkError::socket(
+        NetlinkSocket::Route,
+        io::Error::from(io::ErrorKind::PermissionDenied),
+    );
+    assert_eq!(
+        Error::source(&io)
+            .and_then(|e| e.downcast_ref::<io::Error>())
+            .map(io::Error::kind),
+        Some(io::ErrorKind::PermissionDenied)
+    );
+    let genetlink = NetlinkError::generic_socket(GenetlinkError::NoMessageReceived);
+    assert!(
+        Error::source(&genetlink)
+            .and_then(|e| e.downcast_ref::<GenetlinkError>())
+            .is_some_and(|e| matches!(e, GenetlinkError::NoMessageReceived))
+    );
+    let exchange = NetlinkError::from(rtnetlink::Error::RequestFailed);
+    assert!(
+        Error::source(&exchange)
+            .and_then(|e| e.downcast_ref::<rtnetlink::Error>())
+            .is_some_and(|e| matches!(e, rtnetlink::Error::RequestFailed))
+    );
+}
+
 /// The largest errno, 4095 (`MAX_ERRNO`, include/linux/err.h): the kernel's errnos are 1 to it.
+/// `checks.header-numbers` does not assert it, as it compiles uapi headers alone and err.h is not
+/// one; the doc starts otherwise on purpose.
 const LARGEST_ERRNO: i32 = 4095;
 
 proptest! {
