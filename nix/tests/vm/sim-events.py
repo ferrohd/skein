@@ -349,9 +349,9 @@ with subtest("the metrics: the radar moves node 4's mesh5 off 5660 MHz"):
 
 with subtest("stopping the run removes the testbed, and judges its asserts: the one built to fail makes it exit 1"):
     machine.succeed(f"systemctl stop {UNIT}")
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
-    assert "stopped; testbed removed" in journal, journal
-    assert "4 of 5 asserts held" in journal, journal
+    # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
+    # returns (#997): wait for the line, and take the asserts' count from the report, whole once skein-sim has exited.
+    logged(r"stopped; testbed removed")
     status = machine.succeed(f"systemctl show -p ExecMainStatus --value {UNIT}").strip()
     assert status == str(BROKEN), status
     report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}
@@ -365,6 +365,10 @@ with subtest("stopping the run removes the testbed, and judges its asserts: the 
         ("one-peer", "max == 1"): "pass",
         ("still-on-5660", "min == 5660"): "fail",
     }, report
+    # "4 of 5 asserts held", as skein-sim prints it: an assert holds if each of its thresholds passes.
+    asserts = {name for name, _ in report}
+    held = {name for name in asserts if all(r["verdict"] == "pass" for (n, _), r in report.items() if n == name)}
+    assert (len(held), len(asserts)) == (4, 5), report
 
 with subtest("each value of the report is the one worked out from the interfaces, stations and events"):
     stopped = float(re.findall(r"^stopped_s = ([\d.]+)$", machine.succeed(f"cat {run}/run.toml"), re.MULTILINE)[0])
