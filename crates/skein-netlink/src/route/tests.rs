@@ -30,5 +30,5 @@ async fn a_link_is_found_by_its_name_and_a_name_no_link_has_is_no_link() {
             .expect("a reply"),
         None
     );
-    connection.close().await;
+    connection.close().await.expect("closed");
 }

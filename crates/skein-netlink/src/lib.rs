@@ -41,4 +41,6 @@ pub use self::connection::{
     Connection, GenericHandle, GenericNetlink, NetlinkSocket, Opened, Protocol, Rtnetlink,
 };
 pub(crate) use self::error::errno;
-pub use self::error::{ExchangeError, GONE, NetlinkError, NetlinkErrorKind, SocketError};
+pub use self::error::{
+    ConnectionPanic, ExchangeError, GONE, NetlinkError, NetlinkErrorKind, SocketError,
+};

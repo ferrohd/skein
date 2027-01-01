@@ -24,7 +24,8 @@ radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
   links skein-sim makes itself (ADR-178 item 2), until #975 decides; rtnetlink's and wl-nl80211's errors in the
   `From` conversions, which convert and cannot be matched on; tokio's runtime `Handle` (`Opened::open`), the runtime
   a socket registers with, the workspace's base stack (ADR-081); nix's `Errno`, as refusals are errnos. A panicked
-  connection's task resumes its panic in `Connection::close` (ADR-206), so no caller handles tokio's `JoinError`.
+  connection's task is `NetlinkError::Panicked` from `Connection::close`, tokio's `JoinError` only its source, so a
+  teardown goes on and reports it (ADR-158 item 1).
   `checks.public-api-foreign` (#976) will enforce the list.
 - **Refusals are errnos, read once:** a refusal a caller acts on is a named constant (`GONE`, `batman::INACTIVE`),
   never a number at the call site.

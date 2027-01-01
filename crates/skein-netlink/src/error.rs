@@ -16,6 +16,7 @@ use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
+use tokio::task::JoinError;
 use wl_nl80211::Nl80211Error;
 
 use super::NetlinkSocket;
@@ -52,6 +53,11 @@ pub enum NetlinkError {
     #[error("the kernel did not reply")]
     #[strum_discriminants(strum(to_string = "no-reply"))]
     NoReply,
+    /// A connection's task panicked, a bug, found as the connection closed
+    /// ([`Connection::close`](crate::Connection::close)).
+    #[error(transparent)]
+    #[strum_discriminants(strum(to_string = "connection-panicked"))]
+    Panicked(ConnectionPanic),
 }
 
 impl TextForm for NetlinkErrorKind {
@@ -79,6 +85,20 @@ enum SocketCause {
     /// genetlink could not open its socket, or look its family up.
     #[error("opening a {} socket", NetlinkSocket::Generic)]
     Genetlink(#[source] GenetlinkError),
+}
+
+/// A connection's task that panicked: tokio's `JoinError` is only ever its source, as the log shows
+/// it and a caller may downcast it. A value, not a resumed panic, so a teardown that closes a
+/// connection still releases and removes all else and reports each failure (ADR-158 item 1).
+#[derive(Debug, Error)]
+#[error("a netlink connection's task panicked")]
+pub struct ConnectionPanic(#[source] JoinError);
+
+impl ConnectionPanic {
+    /// The panic tokio's `JoinError` says the task ended with.
+    pub(crate) const fn new(error: JoinError) -> Self {
+        Self(error)
+    }
 }
 
 /// Why a request or its reply failed on the way: the error of the crate that carried it, only ever
