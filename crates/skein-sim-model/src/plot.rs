@@ -362,14 +362,26 @@ fn bucket_of(t: Duration, from: Duration, to: Duration) -> u32 {
 }
 
 /// Where the `i`-th of the [`BUCKETS`] equal buckets of `[from, to)` starts: `span · i / BUCKETS`
-/// after `from`, rounded down to a nanosecond. The `BUCKETS`-th is `to`. The one definition of the
-/// buckets: [`bucket`] draws them, [`bucket_of`] fills them.
+/// after `from`, rounded down to a nanosecond. The `BUCKETS`-th is `to`, as is any past it. The one
+/// definition of the buckets: [`bucket`] draws them, [`bucket_of`] fills them.
+#[expect(
+    clippy::expect_used,
+    reason = "`BUCKETS` is not 0, and an edge is at most the span, a `Duration`'s nanoseconds: \
+              its seconds fit a `u64`, and the rest is under a second"
+)]
 fn edge(i: u32, from: Duration, to: Duration) -> Duration {
-    let span = to.saturating_sub(from);
-    let offset = span
-        .checked_mul(i)
-        .and_then(|scaled| scaled.checked_div(BUCKETS))
-        .unwrap_or(span);
+    const NANOS_PER_SECOND: u128 = 1_000_000_000;
+    // In nanoseconds, as `bucket_of` counts them: a span is at most about 1.8e28 of them, so times
+    // BUCKETS it fits a u128.
+    let span = to.saturating_sub(from).as_nanos();
+    let nanos = span
+        .saturating_mul(u128::from(i.min(BUCKETS)))
+        .checked_div(u128::from(BUCKETS))
+        .expect("some buckets");
+    let offset = Duration::new(
+        u64::try_from(nanos / NANOS_PER_SECOND).expect("the seconds of a Duration"),
+        u32::try_from(nanos % NANOS_PER_SECOND).expect("under a second"),
+    );
     from.saturating_add(offset)
 }
 

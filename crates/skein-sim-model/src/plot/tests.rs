@@ -471,20 +471,33 @@ fn a_distribution_by_hand_keeps_its_steps_by_value() {
     let _distribution = Distribution::of(vec![step(2.0, 0.5), step(1.0, 0.6)], 0);
 }
 
-/// An axis of up to about 11 days, some of no time or of a few nanoseconds, and two times on it,
-/// some at its ends.
+/// An axis of up to about 11 days, some of no time or of a few nanoseconds, and some of up to
+/// `u64::MAX / 2` s, where a `Duration` times `BUCKETS` overflows; and two times on it, some at its
+/// ends.
 fn axis_and_two_times() -> impl Strategy<Value = (Duration, Duration, Duration, Duration)> {
-    let from = 0_u64..1_000_000_000_000_000;
+    let from = 0_u128..1_000_000_000_000_000;
     let span = prop_oneof![
-        1 => Just(0_u64),
-        2 => 1_u64..2_000,
-        4 => 0_u64..1_000_000_000_000_000,
+        1 => Just(0_u128),
+        2 => 1_u128..2_000,
+        4 => 0_u128..1_000_000_000_000_000,
+        1 => 0..=Duration::from_secs(u64::MAX / 2).as_nanos(),
     ];
     (from, span).prop_flat_map(|(from, span)| {
-        let at = move |offset: u64| Duration::from_nanos(from.saturating_add(offset));
+        let at = move |offset: u128| nanos(from.saturating_add(offset));
         let time = move || prop_oneof![1 => Just(0), 1 => Just(span), 3 => 0..=span].prop_map(at);
         (Just(at(0)), Just(at(span)), time(), time())
     })
+}
+
+/// `n` nanoseconds, as a `Duration`.
+#[track_caller]
+fn nanos(n: u128) -> Duration {
+    const PER_SECOND: u128 = 1_000_000_000;
+    let seconds = u64::try_from(n / PER_SECOND).expect("within a Duration");
+    Duration::new(
+        seconds,
+        u32::try_from(n % PER_SECOND).expect("under a second"),
+    )
 }
 
 proptest! {
