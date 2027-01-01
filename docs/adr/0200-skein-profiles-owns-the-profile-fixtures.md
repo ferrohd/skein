@@ -1,4 +1,4 @@
-# ADR-200 skein-profiles owns the profile fixtures; tests of other crates build power limits through `test-util`
+# ADR-200 skein-profiles owns the profile fixtures; tests of other crates build power limits through `test-util` **[Amended by ADR-220: item 1, `DEFAULTS_TOML` in skein-settings]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31

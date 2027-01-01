@@ -1,4 +1,4 @@
-# ADR-207 A timed-out request is retried like one closed before its reply
+# ADR-207 A timed-out request is retried like one closed before its reply **[Amended by ADR-222: a POST with `If-None-Match: *` is a conditional POST too]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31

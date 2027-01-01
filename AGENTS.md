@@ -120,7 +120,9 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   crate, `skein-passphrase`, reaches only the binaries `passphraseBinaries` in `nix/rust.nix` lists
   (`checks.passphrase-binaries`, ADR-190 item 9, ADR-198 item 5).
 - **Exhaustive matches** on our own enums (`pat-exhaustive-enum`): no `_` arm, so a new variant fails to compile
-  wherever it must be handled.
+  wherever it must be handled. No `#[non_exhaustive]` on an enum our own crates match, which would force a `_` arm
+  outside its crate: exhaustive matches win. It may stay on a variant or a struct, where it only blocks construction
+  from outside the crate.
 - **Constants** come from `docs/plan` as named `const`s whose doc comment cites the section (see *Never guess values*). A
   number from a C header of a pinned source (kernel, batman-adv, wmediumd) is a one-line `const` whose doc comment
   starts with its C name, optionally followed by the header (``/// `IFNAMSIZ` (`include/uapi/linux/if.h`): …``); a
@@ -144,8 +146,8 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   fails a second version of a crate anywhere in the graph (`deny.toml`, `multiple-versions = "deny"`); a duplicate no
   update can merge yet is a `skip` there with its reason.
 - **Crate dependencies** (ADR-188, ADR-190): the pure crates and the daemon cores (`skein-common`, `skein-settings`,
-  `skein-profiles`, `skein-passphrase`, `skein-config`, `skein-proto`, `skein-sim-model`, `skein-api`, each
-  `skein-*-core`) have their dependency lists in `nix/rust.nix`
+  `skein-profiles`, `skein-passphrase`, `skein-config`, `skein-proto`, `skein-sim-model`, `skein-api`, `skein-http`,
+  each `skein-*-core`) have their dependency lists in `nix/rust.nix`
   (`checks.crate-deps`), so no async runtime, socket or I/O crate reaches them; a new one joins with its list. Each
   binary is built from the crates it compiles, so an edit rebuilds only the binaries that compile its crate
   (ADR-176). A crate is split off only for a reason its PR names: a second consumer, isolating code that can be pure,
@@ -161,8 +163,14 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   a bounded count, an error with nothing to keep; `#[allow(…, reason = "…")]` only for generated code, whose lints
   vary with its input, under `#[expect(clippy::allow_attributes, reason = "…")]`.
 - **Errors** (`err-thiserror-lib`, `err-source-chain`): `thiserror` enums; keep the source (`#[source]`/`#[from]`),
-  never turn an error into a string inside another error; `anyhow` only in `main` and development tools. Errors that
-  reach logs or metrics have `fn kind(&self) -> &'static str`, a stable low-cardinality label.
+  never turn an error into a string inside another error; `anyhow` only in `main` and development tools. An error that
+  reaches logs or metrics has a `…Kind` enum (`SettingsErrorKind`), an enum with a text form (below: strum's derives,
+  `IntoStaticStr` and `VariantArray` among them, an explicit `to_string` per variant, a round-trip test with
+  `assert_text_forms`), which its `kind()` returns. Where the kind is the error's strum `EnumDiscriminants`, `kind()`
+  is strum's generated conversion (`self.into()`), exhaustive by construction with no second list to keep in step; a
+  standalone `…Kind` enum (several variants share a kind, or the error is a struct) comes from an exhaustive `match`.
+  No `_` arm either way. Logs and metrics take the enum, never a string, so every series starts at zero and no label
+  can be misspelt; the text label comes from the enum.
 - **Time is a parameter:** decision logic takes `now: Instant` (or an elapsed `Duration`) as an argument and never
   reads the clock; only the loop or adapter calls `Instant::now()`, tokio's (`tokio::time::Instant`), which paused
   tests control. A daemon's core reads no clock at all (ADR-175). Clippy checks it: the root `clippy.toml`'s
@@ -203,7 +211,8 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   `assert_text_forms` with every text. The kind enum of an enum with data (`PurposeKind`) is its strum
   `EnumDiscriminants`: the same derives, parse error and enum doc in `#[strum_discriminants(…)]`, an explicit
   `#[strum_discriminants(strum(to_string = "…"))]` on every variant, whose doc strum copies to the kind's variant, so it
-  describes the variant, not its data. Error `kind()` labels stay an exhaustive `match`.
+  describes the variant, not its data. An error's `kind()` returns its `…Kind` enum: strum's conversion from its
+  discriminants, or an exhaustive `match` onto a standalone kind (*Errors*).
 - **External systems behind ports:** netlink, wpa_supplicant, nftables, systemd and GStreamer sit behind narrow traits,
   one per consumer, with `impl Future<Output = …> + Send` methods, used through generics, not `dyn`
   (`async-fn-in-trait`, `trait-dyn-vs-generic`). The traits live in the shell crate that consumes them; an adapter

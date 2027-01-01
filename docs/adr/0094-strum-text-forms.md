@@ -1,4 +1,4 @@
-# ADR-094 Text forms of enums derived with strum
+# ADR-094 Text forms of enums derived with strum **[Amended by ADR-216: item 4, error kinds are enums with a text form]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

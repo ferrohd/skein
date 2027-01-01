@@ -313,19 +313,19 @@ return (ADR-064, N16).
 | Routing | batman-adv (pinned release) | fast-repair patch |
 
 ### 6.2 Common stack
-tokio, tracing (+ journald through tracing-journald, ADR-206), serde/toml, prost, axum + askama + htmx, hyper (the
-daemons' clients, ADR-184), prometheus-client, clap, thiserror/anyhow,
-netlink crates (rust-netlink: `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`; ADR-093, ADR-168; Skein's
-requests, the batman-adv generic-netlink module among them, in `skein-netlink`, ADR-178), `zbus` (`skein-systemd`,
-ADR-097, ADR-186),
-nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
-zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138, and in
-the same way wmediumd's frame records, wserver's messages, the flows' datagram header and RTP's), tokio-util
-(cancellation tokens and tasks aborted on drop, ADR-157), quick-xml, sd-notify (readiness and watchdog, ADR-206).
-This is the starting point, not a closed list: further crates are added once they pass the ADR-081 vetting (fit,
-guarantees, boundary, health, cost). Every dependency is declared once in the root `[workspace.dependencies]`; crates
-inherit it (`name.workspace = true`, `checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl.
-`clippy::pedantic`), every warning an error in the checks; `unsafe` only in FFI wrappers.
+tokio, tracing (+ journald through tracing-journald, ADR-206; INFO unless `RUST_LOG` says otherwise, ADR-218),
+serde/toml, prost, axum + askama + htmx, hyper (the daemons' clients, ADR-184), headers (under skein-http's entity tags,
+ADR-214, ADR-222), prometheus-client, clap, thiserror/anyhow, netlink crates (rust-netlink: `wl-nl80211`,
+`netlink-packet-*`, `genetlink`, `rtnetlink`; ADR-093, ADR-168; Skein's requests, the batman-adv generic-netlink module
+among them, in `skein-netlink`, ADR-178), `zbus` (`skein-systemd`, ADR-097, ADR-186), nftables JSON, wpa_supplicant
+control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf, zeroize (secrets wiped on
+drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138, and in the same way wmediumd's frame
+records, wserver's messages, the flows' datagram header and RTP's), tokio-util (cancellation tokens, tasks aborted on
+drop and the supervisor's `JoinMap`, ADR-157, ADR-219), quick-xml, sd-notify (readiness and watchdog, ADR-206). This is
+the starting point, not a closed list: further crates are added once they pass the ADR-081 vetting (fit, guarantees,
+boundary, health, cost). Every dependency is declared once in the root `[workspace.dependencies]`; crates inherit it
+(`name.workspace = true`, `checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl. `clippy::pedantic`),
+every warning an error in the checks; `unsafe` only in FFI wrappers.
 
 ### 6.3 Crates
 
@@ -341,6 +341,7 @@ inherit it (`name.workspace = true`, `checks.workspace-deps`). Lints: the `[work
 | `skein-systemd` | lib | systemd over D-Bus (ADR-186, from S3.04b): a client of systemd1's manager that starts, stops and resets units and reads their states, the job wait and the job results, with a validated unit name (systemd.unit(5)); each command within its connection's bound, `Within` for radiod, `AsSystemctl` for the simulator alone (ADR-192, ADR-199); no ports, which stay with its consumers (ADR-175); radiod starts its `wpa_supplicant@` units with it, the simulator its wmediumd and the nodes' containers (ADR-097), whose machined calls stay in skein-sim |
 | `skein-proto` | lib | protobuf definitions: gossip envelope and messages (§7.5), TAK protobuf (takproto) for cotd |
 | `skein-api` | lib | the daemons' Unix-socket HTTP and SSE bodies (ADR-177, from S3.01h), pure: requests, responses and event payloads, one module per daemon, golden JSON shared by servers and clients (skeinctl, the dashboard, other daemons, the simulator); wire types parsed into domain types where they enter; the closed sets they carry are the domain's own enums, and the conversions from the validator's and the cores' types are its `From` impls (ADR-198) |
+| `skein-http` | lib | the daemons' conditional request types, pure (ADR-222): `StrongETag`, a strong entity tag with a strict opaque-tag check, converted to and from `headers::ETag`, which also reads and writes the `ETag` response field, and `Precondition`, exactly one `If-Match` tag or `If-None-Match: *`, read from and written to a header map and compared strongly; its dependency list in `nix/rust.nix`; skein-api and skein-runtime use it |
 | `skein-radio-core` | lib | radiod's decisions, pure and synchronous (ADR-175; `checks.crate-deps`): the desired and observed state and the plan of actions with their reasons (a level-triggered reconciler), the DFS state machine (`mesh5` transmits only after CAC, typestate), the renderers of the wpa_supplicant, nftables, tc and dnsmasq configurations |
 | `skein-gossip-core` | lib | gossipd's protocol, pure and synchronous (ADR-175): the wire module (prost stays in it; only the HMAC and replay check builds the verified packet), the node table, announce and sync timing, rate limits |
 | `skein-link-core` | lib | linkd's decisions, pure and synchronous (ADR-175): the gray-zone state machine, dead and stale peers, per-band health, from the samples its shell reads |
@@ -375,7 +376,9 @@ All daemons: systemd `Type=notify` with `WatchdogSec=` (§8.1), `Restart=always`
 Their request, response and event bodies are `skein-api`'s (ADR-177).
 Every service tolerates the others being down (retry with backoff: from 1 s, each delay 1.6 times the last, capped at
 15 s; a request times out after 10 s; ADR-184). A timed-out request is retried as one closed before its reply: GET,
-PUT and radiod's `/apply` with `If-Match`, never a plain POST (ADR-207). DSCP is set per socket with `IP_TOS`
+PUT and radiod's `/apply` with its precondition (`If-Match` or `If-None-Match: *`, ADR-222), never a plain POST
+(ADR-207). Request and reply bodies are capped at 2 MiB, skein-runtime's `BODY_LIMIT`, on both ends (ADR-215). DSCP
+is set per socket with `IP_TOS`
 (batman derives the 802.1d priority from it at every hop, 04 QoS), so no daemon needs `CAP_NET_ADMIN` for priority.
 
 | Service | Runs as / caps | Inputs | Outputs | Key API |
@@ -627,7 +630,11 @@ Protocol in `04-networking.md` (gossip section); summary:
   state of 05 §5.2 step 7 join with S3.02 and S3.06); `GET /state` is the reconciler's view (`node.toml`'s revision for
   `If-Match`, the desired state, the last plan: skein-radio-core's outcome and each band's actions with their reasons
   or why it has none, as the core's kinds, ADR-198; the observed state joins with S3.02); `POST /apply` replies with
-  the assessment after the write (ADR-182).
+  the assessment after the write (ADR-182). The revision is skein-config's: `load` returns it with the configuration, a
+  `Revision` newtype, the SHA-256 of the same `node.toml` bytes it parsed (64 lowercase hex digits), so a revision and
+  a missing file cannot disagree (no file, no revision, no `ETag`). The `ETag` is skein-http's `StrongETag`, and
+  `POST /apply`'s `If-Match` or `If-None-Match: *` its `Precondition`, exactly one and strongly compared; an existing
+  file without a revision never passes `If-None-Match: *` (ADR-214, ADR-222).
 
 ### 7.7 `skein-linkd`
 Behaviour in `04-networking.md` (link manager). Inputs: nl80211, batman netlink, wpa_supplicant events, kernel log.
