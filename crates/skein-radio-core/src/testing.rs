@@ -5,10 +5,10 @@
 //! `defaults.toml` and `profiles.json` (skein-config's `fixtures`): node 7 of the mesh `alpha`. A
 //! value that is not one panics at the test's line (`#[track_caller]`).
 
-use std::num::NonZeroU32;
 use std::time::Instant;
 
 use skein_common::radio::{CoverageClass, IfIndex, PerBand, Regdomain, TxLevel};
+use skein_common::testing::if_index;
 use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{self as config, Assessment, BandVerdict, Inputs, Mesh5Plan, Mesh24Plan};
 
@@ -18,10 +18,11 @@ use crate::{
 };
 
 /// The index of a band's interface in the tests.
-pub const INTERFACE: IfIndex = match NonZeroU32::new(3) {
-    Some(index) => IfIndex::new(index),
-    None => panic!("an interface index is never 0"),
-};
+pub const INTERFACE: IfIndex = if_index(3);
+
+/// The index of an interface that is not the band's ([`INTERFACE`]): the one a driver reload
+/// replaced, which a reading or a kept TX power bound from before the reload names.
+pub const REPLACED: IfIndex = if_index(4);
 
 /// IPv6 read off on [`INTERFACE`].
 pub const IPV6_OFF: Reading<Ipv6> = Reading::Known(Ipv6::Off(INTERFACE));

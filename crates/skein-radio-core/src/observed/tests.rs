@@ -5,10 +5,8 @@
 //! before the start; ADR-196: the interface before the TX power). The plans are labels, as the
 //! record keeps a plan without reading it.
 
-use std::num::NonZeroU32;
-
 use rstest::rstest;
-use skein_common::radio::{IfIndex, TxLevel};
+use skein_common::radio::TxLevel;
 use skein_config::tx_power::TxPower;
 
 use super::*;
@@ -200,12 +198,6 @@ fn a_runs_actions_change_the_record_in_their_order(
     assert_eq!(band.applied, after);
 }
 
-/// The index of an interface that is not the band's: one a driver reload replaced.
-const OTHER: IfIndex = match NonZeroU32::new(4) {
-    Some(index) => IfIndex::new(index),
-    None => panic!("an interface index is never 0"),
-};
-
 /// What the shell reads of a band it adopts: its interface, not joined, and its unit `unit`.
 const fn read_with(unit: UnitState) -> Readings {
     Readings {
@@ -237,7 +229,7 @@ const fn read_with(unit: UnitState) -> Readings {
 #[case::a_bound_of_another_interface_leaves_it_unknown(
     Applied::Stopped,
     UnitState::Running,
-    testing::level_bound(OTHER, 15),
+    testing::level_bound(testing::REPLACED, 15),
     (
         Adoption::Recorded,
         started_at("adopted", StartedLevel::Unknown(LevelUnknown::NotKept))
