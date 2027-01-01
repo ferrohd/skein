@@ -37,14 +37,6 @@
           {
             "action": "ipv6-off",
             "reason": "new-interface"
-          },
-          {
-            "action": "set-tx-power",
-            "reason": "before-start"
-          },
-          {
-            "action": "start",
-            "reason": "not-started"
           }
         ]
       },
@@ -61,14 +53,6 @@
           {
             "action": "ipv6-off",
             "reason": "new-interface"
-          },
-          {
-            "action": "set-tx-power",
-            "reason": "before-start"
-          },
-          {
-            "action": "start",
-            "reason": "not-started"
           }
         ]
       }

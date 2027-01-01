@@ -1,16 +1,17 @@
 ---
 source: crates/skein-radio-core/src/plan/tests.rs
-expression: "plan_of(&desired, &observed).to_string()"
+expression: "this_plan_and_the_next(&desired, observed, |_| Readings\n{ ipv6: IPV6_OFF, ..Readings::UNKNOWN })"
 ---
 mesh24: stop: plan-changed (passphrase)
 mesh24: set-regdomain IT: read-back-differs (DE)
 mesh24: set-coverage-class 12: read-back-differs (0)
 mesh24: create-interface: after-stop
 mesh24: ipv6-off: new-interface
-mesh24: set-tx-power 15 dBm: before-start
-mesh24: start: plan-changed (passphrase)
 mesh5: stop: plan-changed (passphrase)
 mesh5: create-interface: after-stop
 mesh5: ipv6-off: new-interface
+then, IPv6 read off:
+mesh24: set-tx-power 15 dBm: before-start
+mesh24: start: not-started
 mesh5: set-tx-power 22 dBm: before-start
-mesh5: start: plan-changed (passphrase)
+mesh5: start: not-started

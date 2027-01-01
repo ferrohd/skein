@@ -30,12 +30,15 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   card maximum (05 §6.2, L5; no shipped profile reaches it), and a level on a band radiod has not started is never
   recorded. A read-back is compared only after the join: before it mac80211 reports none, and a missing reading changes
   nothing.
-- IPv6 is turned off before every start on a new interface or on one not read with it off, and on a band that runs
-  whenever it is read on (ADR-180 item 3, ADR-210). The node's coverage class (04 §4.2: one value for the card, the
-  longer of the profile's two distances, as `iw phy set distance` computes it) is set only on a card read with another,
-  never on one read without one (`Coverage::Unsupported`, hwsim) or unread. `mesh_nolearn` is set only on a band that
-  runs and is read joined with it off, never in a plan that starts the band: the kernel refuses it before the join. None
-  of the three leaves a record: their read-backs decide.
+- IPv6 is turned off on every new interface, on one a band starts on that is not read with it off, and on a band that
+  runs whenever it is read on (ADR-180 item 3, ADR-210). A start takes an `Ipv6Off`, which only `observed` mints, from
+  IPv6 read off on the interface (ADR-180 item 9): so a start and the `ipv6-off` before it are never in one plan, and a
+  new interface starts a trigger later, its TX power right before the start in that plan. The node's coverage class (04
+  §4.2: one value for the card, the longer of the profile's two distances, as `iw phy set distance` computes it; A18
+  refuses a longer distance than class 255 covers at build time) is set only on a card read with another, never on one
+  its quirk module rules out (`Coverage::Unsupported`, hwsim; `Coverage::Unverified`, ADR-211) or unread. `mesh_nolearn`
+  is set only on a band that runs and is read joined with it off, never in a plan that starts the band: the kernel
+  refuses it before the join. None of the three leaves a record: their read-backs decide.
 - Verifying a run runs nothing: a band whose action failed is planned again at the next wake-up, at the latest the
   periodic observe, with no backoff and no state kept for it (ADR-189).
 - A run's report (`Ran`) is built only from the plan that ran (`Plan::ran`, which consumes it; a `Plan` is not

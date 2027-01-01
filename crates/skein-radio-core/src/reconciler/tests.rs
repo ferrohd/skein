@@ -16,7 +16,9 @@ use super::*;
 use crate::observed::{Adopted, Adoption, MeshLink, Observation, Reading, UnitState};
 use crate::plan::{BandAction, BandActionKind};
 use crate::ran::BandResult;
-use crate::testing::{self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, joined_at, unread};
+use crate::testing::{
+    self, GROUND, IPV6_OFF, OTHER_PASSPHRASE, PASSPHRASE, UAS, joined_at, unread,
+};
 
 /// `t0` plus `offset`.
 #[track_caller]
@@ -43,13 +45,26 @@ fn run_of(step: Step) -> Plan {
     }
 }
 
-/// A core of `node_toml` at `t0` that has observed, planned, run and verified once.
+/// A core of `node_toml` at `t0` that has observed, planned, run and verified twice: its first
+/// plan gives each band that runs a new interface with IPv6 off, and the next trigger, IPv6 read
+/// off, starts it (ADR-180 item 9).
 fn converged(node_toml: &str, t0: Instant) -> RadioCore {
     let desired = testing::desired(node_toml);
     let after = units_as_desired(&desired);
     let (mut core, step) = RadioCore::start(desired, t0);
     observes(&step, Wake::Start);
     let plan = run_of(core.handle(Input::Observed(unread().into()), t0));
+    let ran = plan
+        .ran(BandResult::Done, BandResult::Done, ipv6_read_off())
+        .expect("every action done");
+    let step = core.handle(Input::Ran(ran), t0);
+    assert!(
+        matches!(step.outcome(), Outcome::Unconverged(_)),
+        "{step:?}"
+    );
+    let source = EventSource::Rtnetlink;
+    observes(&core.handle(Input::Event(source), t0), Wake::Event(source));
+    let plan = run_of(core.handle(Input::Observed(ipv6_read_off().into()), t0));
     let ran = plan
         .ran(BandResult::Done, BandResult::Done, after)
         .expect("every action done");
@@ -58,21 +73,55 @@ fn converged(node_toml: &str, t0: Instant) -> RadioCore {
     core
 }
 
-/// What the shell reads of each band's unit once `desired` is applied, nothing else read: running
-/// where the band runs, inactive where it is down.
+/// What the shell reads of each band once `desired` is applied, nothing else read: its unit
+/// running and IPv6 off where the band runs, its unit inactive where it is down.
 fn units_as_desired(desired: &Desired) -> PerBand<Readings> {
     fn unit<P>(verdict: &BandVerdict<P>) -> Readings {
-        let unit = match verdict {
-            BandVerdict::Run(_) => UnitState::Running,
-            BandVerdict::Down(_) => UnitState::Inactive,
-        };
-        Readings {
-            unit: Reading::Known(unit),
-            ..Readings::UNKNOWN
+        match verdict {
+            BandVerdict::Run(_) => Readings {
+                unit: Reading::Known(UnitState::Running),
+                ipv6: IPV6_OFF,
+                ..Readings::UNKNOWN
+            },
+            BandVerdict::Down(_) => Readings {
+                unit: Reading::Known(UnitState::Inactive),
+                ..Readings::UNKNOWN
+            },
         }
     }
     PerBand::new(unit(desired.mesh24()), unit(desired.mesh5()))
 }
+
+/// IPv6 read off on each band's interface, nothing else read.
+const fn ipv6_read_off() -> PerBand<Readings> {
+    let off = Readings {
+        ipv6: IPV6_OFF,
+        ..Readings::UNKNOWN
+    };
+    PerBand::new(off, off)
+}
+
+/// A core of `GROUND` at `t0` whose first plan gave each band a new interface with IPv6 off, and
+/// the step of its next observe, IPv6 read off, which starts each band (ADR-180 item 9).
+fn ready_to_start(t0: Instant) -> (RadioCore, Step) {
+    let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
+    let plan = run_of(core.handle(Input::Observed(unread().into()), t0));
+    let ran = plan
+        .ran(BandResult::Done, BandResult::Done, ipv6_read_off())
+        .expect("every action done");
+    let step = core.handle(Input::Ran(ran), t0);
+    assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Both));
+    let source = EventSource::Rtnetlink;
+    observes(&core.handle(Input::Event(source), t0), Wake::Event(source));
+    let step = core.handle(Input::Observed(ipv6_read_off().into()), t0);
+    assert_eq!(step.outcome(), &Outcome::Planned(Bands::Both));
+    (core, step)
+}
+
+/// What a band starting on its interface does once IPv6 is read off on it, as a plan's line.
+const MESH24_STARTS: &str = "mesh24: set-tx-power 15 dBm: before-start\n\
+                             mesh24: start: not-started\n\
+                             mesh5: nothing to do: runs\n";
 
 /// The failure of a band's `action`, as the shell reports it.
 const fn failed(action: BandActionKind) -> BandResult {
@@ -169,11 +218,34 @@ fn readings_that_leave_nothing_to_do_give_each_bands_reason_and_no_command() {
 }
 
 #[test]
-fn a_run_is_recorded_and_verified_without_running_again() {
+fn a_first_run_leaves_each_start_to_the_next_trigger() {
     let t0 = testing::start();
     let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
     let step = core.handle(Input::Observed(unread().into()), t0);
     assert_eq!(step.outcome(), &Outcome::Planned(Bands::Both));
+    let ran = run_of(step)
+        .ran(BandResult::Done, BandResult::Done, ipv6_read_off())
+        .expect("every action done");
+    let step = core.handle(Input::Ran(ran), t0);
+    assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Both));
+    assert!(step.command().is_none(), "verifying runs nothing: {step:?}");
+    for (band, status) in core.status().bands.iter() {
+        assert_eq!(status.applied, Applied::InterfaceCreated, "{band}");
+        assert_eq!(
+            status
+                .steps
+                .as_ref()
+                .map(|steps| testing::lines(steps).last().cloned()),
+            Some(Some("start: not-started".to_owned())),
+            "{band}"
+        );
+    }
+}
+
+#[test]
+fn a_run_is_recorded_and_verified_without_running_again() {
+    let t0 = testing::start();
+    let (mut core, step) = ready_to_start(t0);
     let step = core.handle(Input::Ran(testing::ran_all(run_of(step))), t0);
     assert_eq!(
         step.outcome(),
@@ -202,9 +274,9 @@ fn a_run_is_recorded_and_verified_without_running_again() {
 #[test]
 fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     let t0 = testing::start();
-    let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
-    let plan = run_of(core.handle(Input::Observed(unread().into()), t0));
-    // mesh24's start fails after its interface was created and its TX power set; mesh5 runs all.
+    let (mut core, step) = ready_to_start(t0);
+    let plan = run_of(step);
+    // mesh24's start fails after its TX power was set; mesh5 runs all.
     assert_eq!(
         plan.mesh24().actions().last().map(BandAction::kind),
         Some(BandActionKind::Start)
@@ -232,12 +304,9 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     let later = at(t0, secs(5.0));
     let step = core.handle(Input::Event(EventSource::WpaSupplicant), later);
     observes(&step, Wake::Event(EventSource::WpaSupplicant));
-    let step = core.handle(Input::Observed(unread().into()), later);
+    let step = core.handle(Input::Observed(ipv6_read_off().into()), later);
     assert_eq!(step.outcome(), &Outcome::Planned(Bands::Mesh24));
-    assert_eq!(
-        run_of(step).to_string(),
-        "mesh24: ipv6-off: unread\nmesh24: set-tx-power 15 dBm: before-start\nmesh24: start: not-started\nmesh5: nothing to do: runs\n"
-    );
+    assert_eq!(run_of(step).to_string(), MESH24_STARTS);
 }
 
 /// What wakes the core after a failed run, in the retry test.
@@ -271,8 +340,8 @@ fn ran_with_mesh24_failing(plan: Plan) -> Ran {
 #[case::the_periodic_observe(NextWakeUp::PeriodicDeadline)]
 fn a_failed_band_is_planned_again_at_the_next_wake_up_with_no_backoff(#[case] next: NextWakeUp) {
     let t0 = testing::start();
-    let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
-    let mut plan = run_of(core.handle(Input::Observed(unread().into()), t0));
+    let (mut core, step) = ready_to_start(t0);
+    let mut plan = run_of(step);
     let mut now = t0;
     for attempt in 1..=3 {
         let step = core.handle(Input::Ran(ran_with_mesh24_failing(plan)), now);
@@ -299,18 +368,14 @@ fn a_failed_band_is_planned_again_at_the_next_wake_up_with_no_backoff(#[case] ne
             }
         };
         observes(&core.handle(input, now), wake);
-        let step = core.handle(Input::Observed(unread().into()), now);
+        let step = core.handle(Input::Observed(ipv6_read_off().into()), now);
         assert_eq!(
             step.outcome(),
             &Outcome::Planned(Bands::Mesh24),
             "attempt {attempt}"
         );
         plan = run_of(step);
-        assert_eq!(
-            plan.to_string(),
-            "mesh24: ipv6-off: unread\nmesh24: set-tx-power 15 dBm: before-start\nmesh24: start: not-started\nmesh5: nothing to do: runs\n",
-            "attempt {attempt}"
-        );
+        assert_eq!(plan.to_string(), MESH24_STARTS, "attempt {attempt}");
     }
 }
 
@@ -366,9 +431,12 @@ fn before_its_first_plan_the_status_has_no_steps() {
 #[test]
 fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
     let t0 = testing::start();
-    let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
-    let plan = run_of(core.handle(Input::Observed(unread().into()), t0));
-    let ran = testing::ran(plan, failed(BandActionKind::SetTxPower), BandResult::Done);
+    let (mut core, step) = ready_to_start(t0);
+    let ran = testing::ran(
+        run_of(step),
+        failed(BandActionKind::SetTxPower),
+        BandResult::Done,
+    );
     let step = core.handle(Input::Ran(ran), t0);
     assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Mesh24));
     let mesh24 = &core.status().bands[Band::Mesh24];
@@ -382,14 +450,8 @@ fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
         &core.handle(Input::Event(EventSource::Nl80211), t0),
         Wake::Event(EventSource::Nl80211),
     );
-    let step = core.handle(Input::Observed(unread().into()), t0);
-    assert_eq!(
-        run_of(step).to_string(),
-        "mesh24: ipv6-off: unread\n\
-         mesh24: set-tx-power 15 dBm: before-start\n\
-         mesh24: start: not-started\n\
-         mesh5: nothing to do: runs\n"
-    );
+    let step = core.handle(Input::Observed(ipv6_read_off().into()), t0);
+    assert_eq!(run_of(step).to_string(), MESH24_STARTS);
 }
 
 /// A `SetTxPower` that failed on a running band is not recorded as set: the record keeps the
@@ -534,8 +596,6 @@ fn mesh24_lines(step: Step) -> Vec<String> {
         "stop: unit-may-run (unread)",
         "create-interface: not-present",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: not-started",
     ]
 )]
 #[case::its_interface_unread(
@@ -546,8 +606,6 @@ fn mesh24_lines(step: Step) -> Vec<String> {
         "stop: unit-may-run (running)",
         "create-interface: not-present",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: not-started",
     ]
 )]
 #[case::its_unit_inactive(
@@ -558,8 +616,6 @@ fn mesh24_lines(step: Step) -> Vec<String> {
         "stop: unrecorded",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: unrecorded",
     ]
 )]
 #[case::its_unit_failed(
@@ -570,8 +626,6 @@ fn mesh24_lines(step: Step) -> Vec<String> {
         "stop: unrecorded",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: unrecorded",
     ]
 )]
 #[case::its_unit_unread(
@@ -582,8 +636,6 @@ fn mesh24_lines(step: Step) -> Vec<String> {
         "stop: unrecorded",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: unrecorded",
     ]
 )]
 #[case::checked_for_another_plan(
@@ -594,8 +646,6 @@ fn mesh24_lines(step: Step) -> Vec<String> {
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: plan-changed (passphrase)",
     ]
 )]
 #[case::not_adopted(
@@ -606,8 +656,6 @@ fn mesh24_lines(step: Step) -> Vec<String> {
         "stop: unrecorded",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: unrecorded",
     ]
 )]
 fn a_band_radiod_has_no_record_of_is_started_in_its_record_only_if_the_shell_adopted_it(
@@ -692,9 +740,12 @@ fn an_adopted_band_its_verdict_keeps_down_is_stopped() {
 #[test]
 fn a_band_whose_interface_radiod_created_is_adopted() {
     let t0 = testing::start();
-    let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
-    let plan = run_of(core.handle(Input::Observed(unread().into()), t0));
-    let ran = testing::ran(plan, failed(BandActionKind::Start), BandResult::Done);
+    let (mut core, step) = ready_to_start(t0);
+    let ran = testing::ran(
+        run_of(step),
+        failed(BandActionKind::Start),
+        BandResult::Done,
+    );
     let _step = core.handle(Input::Ran(ran), t0);
     assert_eq!(
         core.status().bands[Band::Mesh24].applied,

@@ -36,8 +36,8 @@ mod wake;
 
 pub use desired::Desired;
 pub use observed::{
-    Adopted, Adoption, Applied, Coverage, Ipv6, MayRun, MeshLink, MeshNolearn, Observation,
-    Observed, ObservedBand, Reading, Readings, UnitState,
+    Adopted, Adoption, Applied, Coverage, Ipv6, Ipv6Off, MayRun, MeshLink, MeshNolearn,
+    Observation, Observed, ObservedBand, Reading, Readings, UnitState,
 };
 pub use plan::{
     BandAction, BandActionKind, BandSteps, Bands, Changes, CoverageClassReason,

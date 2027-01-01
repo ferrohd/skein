@@ -78,6 +78,9 @@ let
     ];
     # 05 §3.1, §3.3, §4 A8: 6 GHz starts at 5925 MHz and is never used by any profile.
     sixGhzStart = 5925;
+    # 05 §4 A18, ADR-210: the longest distance whose coverage class, (d + 449) / 450 as
+    # `iw phy set distance` computes it (iw 6.17 phy.c:685-687), fits the largest class, 255.
+    maxDistanceM = 114750;
   };
 
   # Frequency ranges with the DFS flag per regdomain, copied from the pinned stock wireless-regdb
@@ -246,8 +249,17 @@ let
           name != "fcc" || p.regdb == "upstream"
         ) "profile ${name}: fcc must use the stock regdb (regdb = \"upstream\")")
       ];
+      # A18: a distance no coverage class can express (ADR-210; owner decision of 2026-12-31).
+      a18 = map (
+        band:
+        let
+          distance = p.mesh.distanceM.${band};
+        in
+        result "A18" (distance <= limits.maxDistanceM)
+          "${at "mesh.distanceM.${band}"}: ${toString distance} m is beyond coverage class 255 (at most ${toString limits.maxDistanceM} m)"
+      ) (attrNames p.mesh.distanceM);
     in
-    a5 ++ a7 ++ a8 ++ a13 ++ a15 ++ a16 ++ lib.optionals isEtsi (a2 ++ a3 ++ a4 ++ etsiOnly);
+    a5 ++ a7 ++ a8 ++ a13 ++ a15 ++ a16 ++ a18 ++ lib.optionals isEtsi (a2 ++ a3 ++ a4 ++ etsiOnly);
 
   # A6 and A16 on the per-band node settings set in Nix (skein.settings.radio, the [radio.<band>]
   # sections of /etc/skein/defaults.toml, node.toml's key names, ADR-085). Feed

@@ -355,8 +355,8 @@ fn every_action_with_each_of_its_reasons_is_its_kinds_and_parses_back() {
         }
     }
     // Each action's reasons: 4 stop, 1 regdomain, 1 coverage class, 3 create-interface, 3 IPv6
-    // off, 4 TX power, 5 start, 1 `mesh_nolearn`.
-    assert_eq!(count, 22);
+    // off, 4 TX power, 2 start, 1 `mesh_nolearn`.
+    assert_eq!(count, 19);
 }
 
 #[rstest]
@@ -436,7 +436,7 @@ fn a_bands_steps_are_written_as_one_key_and_parse_back(
 #[case::a_kind_twice_apart(
     json!({"actions": [
         {"action": "stop", "reason": "unrecorded"},
-        {"action": "start", "reason": "unrecorded"},
+        {"action": "start", "reason": "not-started"},
         {"action": "stop", "reason": "verdict-down"},
     ]}),
     "a band's actions list stop after start"
@@ -572,13 +572,12 @@ fn a_core_plan_is_its_steps_outcome_with_each_bands_steps() {
     assert_eq!(step.outcome(), &Outcome::Planned(Bands::Both));
     let plan = LastPlan::try_from((step.outcome(), &status)).expect("a plan");
     assert_eq!(plan.outcome(), OutcomeKind::Planned);
-    // Each band's unit unread: it may run, so it is stopped before its interface (ADR-196 item 4).
+    // Each band's unit unread: it may run, so it is stopped before its interface (ADR-196 item 4);
+    // the start waits for IPv6 read off on the new one (ADR-180 item 9).
     let expected = BandSteps::Act(actions(&[
         Action::Stop(StopReasonKind::UnitMayRun),
         Action::CreateInterface(CreateInterfaceReasonKind::NotPresent),
         Action::Ipv6Off(Ipv6OffReasonKind::NewInterface),
-        Action::SetTxPower(TxPowerReasonKind::BeforeStart),
-        Action::Start(StartReasonKind::NotStarted),
     ]));
     assert_eq!(plan.bands(), &PerBand::new(expected.clone(), expected));
 }

@@ -51,17 +51,21 @@ pub mod radiod {
     /// nothing to do: both bands down, their units read inactive and no interface (ADR-196 item 5).
     pub const STATE_FRESH_NODE: &str = include_str!("../tests/golden/radiod/state-fresh-node.json");
 
-    /// `GET /state` of a provisioned `ground` node whose first plan has every action that comes
-    /// before the join: `mesh24`'s unit read running with no interface, so it is stopped first
-    /// (ADR-196 item 4), and its radio reports another regdomain; `mesh5`'s unit read inactive;
-    /// both cards at the default coverage class, so each band sets the node's (04 §4.2), and IPv6
-    /// turned off on each new interface (ADR-180 item 3, ADR-210). The revision shows the format
-    /// until skein-radiod makes its own (S3.01m).
+    /// `GET /state` of a provisioned `ground` node's first plan: `mesh24`'s unit read running with
+    /// no interface, so it is stopped first (ADR-196 item 4), and its radio reports another
+    /// regdomain; `mesh5`'s unit read inactive; both cards at the default coverage class, so each
+    /// band sets the node's (04 §4.2); each band's new interface, IPv6 turned off on it (ADR-180
+    /// item 3, ADR-210). The revision shows the format until skein-radiod makes its own (S3.01m).
     pub const STATE_PLAN: &str = include_str!("../tests/golden/radiod/state-plan.json");
 
-    /// `GET /state` of the node of [`STATE_PLAN`] after that plan ran: `mesh24` has joined with its
-    /// `mesh_nolearn` read off, which it sets now (04 §4.2, ADR-210), and `mesh5`'s unit is read
-    /// failed, so the run's verification starts it again, its TX power first (ADR-196 item 5).
+    /// `GET /state` of the node of [`STATE_PLAN`] after that plan ran: IPv6 read off on each new
+    /// interface, so the run's verification starts each band, its TX power first, at the next
+    /// trigger (ADR-180 item 9, ADR-193).
     pub const STATE_UNCONVERGED: &str =
         include_str!("../tests/golden/radiod/state-unconverged.json");
+
+    /// `GET /state` of the node of [`STATE_UNCONVERGED`] after the plan that started its bands ran:
+    /// `mesh24` has joined with its `mesh_nolearn` read off, which it sets now (04 §4.2, ADR-210),
+    /// and `mesh5`'s unit is read failed, so it starts again, its TX power first (ADR-196 item 5).
+    pub const STATE_JOINED: &str = include_str!("../tests/golden/radiod/state-joined.json");
 }

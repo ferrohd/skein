@@ -13,7 +13,8 @@ use skein_config::{DownReason, MissingItem};
 use super::*;
 use crate::observed::{Coverage, Ipv6, MeshNolearn, UnitState};
 use crate::testing::{
-    self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET, joined_at, lines, link_and_unit,
+    self, GROUND, IPV6_OFF, IPV6_ON, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET, joined_at, lines,
+    link_and_unit,
 };
 
 /// The plan of `desired` over what the core knows.
@@ -57,8 +58,6 @@ const FRESH_MESH5: &[&str] = &[
     "stop: unit-may-run (unread)",
     "create-interface: not-present",
     "ipv6-off: new-interface",
-    "set-tx-power 22 dBm: before-start",
-    "start: not-started",
 ];
 
 /// `node.toml` with these lines after [`GROUND`]'s.
@@ -127,15 +126,11 @@ fn an_antenna_change_on_one_band_touches_only_that_bands_tx_power(
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: plan-changed (passphrase)",
     ],
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 22 dBm: before-start",
-        "start: plan-changed (passphrase)",
     ]
 )]
 #[case::uas_runs_mesh24_alone(
@@ -145,8 +140,6 @@ fn an_antenna_change_on_one_band_touches_only_that_bands_tx_power(
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: plan-changed (passphrase)",
     ],
     &["nothing to do: down (mounting-forbids-band)"]
 )]
@@ -207,11 +200,8 @@ fn every_changed_part_of_a_plan_is_named_in_its_order(
     let plan = plan_of(&desired, &applied(GROUND));
     for steps in [lines(plan.mesh24()), lines(plan.mesh5())] {
         assert_eq!(
-            (steps.first(), steps.last()),
-            (
-                Some(&format!("stop: plan-changed ({changes})")),
-                Some(&format!("start: plan-changed ({changes})"))
-            )
+            steps.first(),
+            Some(&format!("stop: plan-changed ({changes})"))
         );
     }
 }
@@ -302,7 +292,7 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
 #[rstest]
 #[case::the_interface_is_gone(
     link_and_unit(NO_INTERFACE, INACTIVE),
-    &["create-interface: gone", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
+    &["create-interface: gone", "ipv6-off: new-interface"]
 )]
 #[case::the_mesh_is_not_joined_yet(
     Readings { link: Reading::Known(MeshLink::NotJoined), ..Readings::UNKNOWN },
@@ -366,13 +356,18 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
     Readings { coverage: Reading::Known(Coverage::Unsupported), ..joined_at(15) },
     RUNS
 )]
+// ADR-211 item 2: mt7996e's place for it is decided at WPR.
+#[case::a_card_whose_coverage_class_is_unverified_is_not_set_one(
+    Readings { coverage: Reading::Known(Coverage::Unverified), ..joined_at(15) },
+    RUNS
+)]
 #[case::an_unread_coverage_class_is_not_set(
     Readings { coverage: Reading::Unknown, ..joined_at(15) },
     RUNS
 )]
 // A move into another network namespace turns IPv6 on again (ADR-180 item 3).
 #[case::ipv6_is_read_on(
-    Readings { ipv6: Reading::Known(Ipv6::On), ..joined_at(15) },
+    Readings { ipv6: IPV6_ON, ..joined_at(15) },
     &["ipv6-off: read-on"]
 )]
 #[case::ipv6_unread_on_a_running_band_changes_nothing(
@@ -400,7 +395,7 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
     Readings {
         regdomain: Reading::Known(testing::regdomain("DE")),
         coverage: Reading::Known(Coverage::Class(CoverageClass::new(0))),
-        ipv6: Reading::Known(Ipv6::On),
+        ipv6: IPV6_ON,
         nolearn: Reading::Known(MeshNolearn::Off),
         ..joined_at(18)
     },
@@ -460,8 +455,6 @@ fn a_band_radiod_has_no_record_of_starts_again_from_a_clean_slate(#[case] link: 
                 "stop: unrecorded",
                 "create-interface: after-stop",
                 "ipv6-off: new-interface",
-                "set-tx-power 15 dBm: before-start",
-                "start: unrecorded"
             ]),
             // Down, so it is torn down (05 §5.4).
             to_strings(&["stop: verdict-down (mounting-unset)"])
@@ -474,7 +467,7 @@ fn a_band_radiod_has_no_record_of_starts_again_from_a_clean_slate(#[case] link: 
 enum Before {
     /// Nothing.
     Nothing,
-    /// It created each band's interface, and their TX power failed.
+    /// It created each band's interface and turned IPv6 off on it, and has not started it.
     InterfaceCreated,
     /// It started each band with `GROUND`'s plan.
     Started,
@@ -514,7 +507,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
 #[case::a_fresh_node(
     Before::Nothing,
     link_and_unit(NO_INTERFACE, INACTIVE),
-    &["create-interface: not-present", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["create-interface: not-present", "ipv6-off: new-interface"]
 )]
 #[case::a_fresh_node_its_unit_unread(
     Before::Nothing,
@@ -523,8 +516,6 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
         "stop: unit-may-run (unread)",
         "create-interface: not-present",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: not-started",
     ]
 )]
 #[case::radiod_restarted_across_a_driver_reload(
@@ -534,8 +525,6 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
         "stop: unit-may-run (running)",
         "create-interface: not-present",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: not-started",
     ]
 )]
 #[case::an_unrecorded_interface(
@@ -545,8 +534,6 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
         "stop: unrecorded",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: unrecorded",
     ]
 )]
 #[case::a_changed_plan(
@@ -556,8 +543,6 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: plan-changed (passphrase)",
     ]
 )]
 #[case::a_driver_reload_its_unit_running(
@@ -567,20 +552,18 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
         "stop: unit-may-run (running)",
         "create-interface: gone",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: interface-gone",
     ]
 )]
 // A failed unit runs nothing (ADR-196 item 4).
 #[case::a_driver_reload_its_unit_failed(
     Before::Started,
     link_and_unit(NO_INTERFACE, Reading::Known(UnitState::Failed)),
-    &["create-interface: gone", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
+    &["create-interface: gone", "ipv6-off: new-interface"]
 )]
 #[case::a_driver_reload_its_unit_inactive(
     Before::Started,
     link_and_unit(NO_INTERFACE, INACTIVE),
-    &["create-interface: gone", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
+    &["create-interface: gone", "ipv6-off: new-interface"]
 )]
 #[case::a_timed_out_start_that_came_up_after_a_driver_reload(
     Before::InterfaceCreated,
@@ -589,14 +572,12 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
         "stop: unit-may-run (running)",
         "create-interface: gone",
         "ipv6-off: new-interface",
-        "set-tx-power 15 dBm: before-start",
-        "start: not-started",
     ]
 )]
 #[case::the_interface_radiod_created(
     Before::InterfaceCreated,
     link_and_unit(Reading::Known(MeshLink::NotJoined), RUNNING),
-    &["ipv6-off: unread", "set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["ipv6-off: unread"]
 )]
 fn every_start_comes_right_after_its_interface_and_tx_power_and_no_unit_may_run_on_a_new_interface(
     #[case] before: Before,
@@ -609,18 +590,20 @@ fn every_start_comes_right_after_its_interface_and_tx_power_and_no_unit_may_run_
     assert_eq!(lines(plan.mesh24()), to_strings(expected));
 }
 
-/// What must hold of a band's actions in every state the core can be in (ADR-193, ADR-196,
-/// ADR-210): every start right after the TX power for it, where the formula gives one; no TX power
-/// for a start that does not follow; every interface's creation right before IPv6 off on it; IPv6
-/// off before every start, unless it starts on an interface read with IPv6 off; no creation
-/// unless the unit is read stopped (`inactive` or `failed`) or a stop comes before it; no
-/// `mesh_nolearn` but on a band read joined, in a plan that neither stops nor starts it; no
-/// coverage class on a card read without one or not read, and the node's on a card read with
-/// another; a band whose verdict is down never ends a plan with its unit possibly running (read
-/// running, or unread), and settles once it is read stopped with no interface read and nothing
-/// recorded, with no action but the stop; and a band that should run never settles with its unit
-/// read `inactive` or `failed`. Generated over every record, link, unit state, card maximum, IPv6
-/// state, `mesh_nolearn` reading, coverage-class reading and verdict of `mesh5`.
+/// What must hold of a band's actions in every state the core can be in (ADR-180 item 9, ADR-193,
+/// ADR-196, ADR-210): every start right after the TX power for it, where the formula gives one; no
+/// TX power for a start that does not follow; no start unless IPv6 is read off on the band's
+/// interface, with the proof of that reading; no `ipv6-off` in a plan with a start; every
+/// interface's creation right before IPv6 off on it; no creation unless the unit is read stopped
+/// (`inactive` or `failed`) or a stop comes before it; no `mesh_nolearn` but on a band read joined,
+/// in a plan that neither stops nor starts it; no coverage class on a card read without one, read
+/// `Unverified` or not read, and the node's on a card read with another; a band whose verdict is
+/// down never ends a plan with its unit possibly running (read running, or unread), and settles
+/// once it is read stopped with no interface read and nothing recorded, with no action but the
+/// stop; and a band that should run never settles with its unit read `inactive` or `failed`: it
+/// starts, or turns IPv6 off on the interface it starts on next. Generated over every record, link,
+/// unit state, card maximum, IPv6 state, `mesh_nolearn` reading, coverage-class reading and verdict
+/// of `mesh5`.
 #[test]
 fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under_a_unit_that_may_run()
  {
@@ -640,8 +623,8 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
         }
     }
     // Every combination: 4 records × 4 links × 4 unit states × 2 card maxima × 3 IPv6 states
-    // × 3 `mesh_nolearn` readings × 4 coverage-class readings × 2 verdicts.
-    assert_eq!(cases, 9216);
+    // × 3 `mesh_nolearn` readings × 5 coverage-class readings × 2 verdicts.
+    assert_eq!(cases, 11_520);
 }
 
 /// The reference node's coverage class with `GROUND`: its 5000 m `mesh24` distance (04 §4.2).
@@ -660,11 +643,7 @@ fn every_reading() -> Vec<Readings> {
         .chain(UnitState::VARIANTS.iter().copied().map(Reading::Known))
         .collect();
     let card_maxima = [Reading::Unknown, Reading::Known(TxLevel::from_dbm(23))];
-    let ipv6 = [
-        Reading::Unknown,
-        Reading::Known(Ipv6::On),
-        Reading::Known(Ipv6::Off),
-    ];
+    let ipv6 = [Reading::Unknown, IPV6_ON, IPV6_OFF];
     let nolearn = [
         Reading::Unknown,
         Reading::Known(MeshNolearn::On),
@@ -675,6 +654,7 @@ fn every_reading() -> Vec<Readings> {
         Reading::Known(Coverage::Class(GROUND_COVERAGE)),
         Reading::Known(Coverage::Class(CoverageClass::new(0))),
         Reading::Known(Coverage::Unsupported),
+        Reading::Known(Coverage::Unverified),
     ];
     let mut every = Vec::new();
     for link in links {
@@ -739,8 +719,8 @@ fn assert_invariants(
         }
         BandVerdict::Run(_) => {
             assert!(
-                !unit_stopped || has(BandActionKind::Start),
-                "a band that should run, its unit stopped, not started: {case}"
+                !unit_stopped || has(BandActionKind::Start) || has(BandActionKind::Ipv6Off),
+                "a band that should run, its unit stopped, neither started nor on its way: {case}"
             );
             assert_eq!(
                 has(BandActionKind::SetCoverageClass),
@@ -749,6 +729,10 @@ fn assert_invariants(
             );
         }
     }
+    assert!(
+        !(has(BandActionKind::Ipv6Off) && has(BandActionKind::Start)),
+        "ipv6-off and a start in one plan: {case}"
+    );
     if has(BandActionKind::SetMeshNolearn) {
         assert!(
             readings.has_joined()
@@ -758,12 +742,24 @@ fn assert_invariants(
             "mesh_nolearn only on a band read joined, which the plan neither stops nor starts: {case}"
         );
     }
+    assert_each_action(actions, readings, gives_level, &case);
+}
+
+/// The invariants of the generated test on each of a band's `actions`, in their order.
+#[track_caller]
+fn assert_each_action<P>(
+    actions: &[BandAction<P>],
+    readings: Readings,
+    gives_level: bool,
+    case: &str,
+) {
+    let unit_stopped = readings.unit_is_stopped();
     for (i, action) in actions.iter().enumerate() {
         let previous = i.checked_sub(1).and_then(|i| actions.get(i));
         let next = actions.get(i.saturating_add(1));
         let before_it = |kind| actions[..i].iter().any(|a| a.kind() == kind);
         match action {
-            BandAction::Start { .. } => {
+            BandAction::Start { ipv6_off, .. } => {
                 if gives_level {
                     assert!(
                         matches!(
@@ -776,11 +772,10 @@ fn assert_invariants(
                         "a start right after its TX power: {case}"
                     );
                 }
-                assert!(
-                    before_it(BandActionKind::Ipv6Off)
-                        || (!before_it(BandActionKind::CreateInterface)
-                            && readings.ipv6 == Reading::Known(Ipv6::Off)),
-                    "IPv6 off before every start: {case}"
+                assert_eq!(
+                    readings.ipv6,
+                    Reading::Known(Ipv6::Off(ipv6_off.interface())),
+                    "a start only with the proof of IPv6 read off on its interface: {case}"
                 );
             }
             BandAction::SetTxPower {
@@ -810,16 +805,12 @@ fn assert_invariants(
     }
 }
 
-/// What radiod applied once each band's interface was created and its TX power failed, at its
-/// start.
+/// What radiod applied once its first plan ran: each band's interface created, with IPv6 written
+/// off on it, and the band not started yet (ADR-180 item 9).
 fn interfaces_created(node_toml: &str) -> Observed {
-    let failed = BandResult::Failed {
-        at: BandActionKind::SetTxPower,
-        error: "netlink-refused",
-    };
     let mut observed = Observed::at_start();
     let plan = plan_of(&testing::desired(node_toml), &observed);
-    testing::ran(plan, failed, failed).record(&mut observed);
+    testing::ran_all(plan).record(&mut observed);
     observed
 }
 
@@ -830,20 +821,20 @@ fn interfaces_created(node_toml: &str) -> Observed {
     GROUND,
     Band::Mesh24,
     Readings::UNKNOWN,
-    &["ipv6-off: unread", "set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["ipv6-off: unread"]
 )]
 #[case::the_interface_read(
     GROUND,
     Band::Mesh24,
     Readings { link: Reading::Known(MeshLink::NotJoined), ..Readings::UNKNOWN },
-    &["ipv6-off: unread", "set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["ipv6-off: unread"]
 )]
 #[case::the_interface_read_with_ipv6_off(
     GROUND,
     Band::Mesh24,
     Readings {
         link: Reading::Known(MeshLink::NotJoined),
-        ipv6: Reading::Known(Ipv6::Off),
+        ipv6: IPV6_OFF,
         ..Readings::UNKNOWN
     },
     &["set-tx-power 15 dBm: before-start", "start: not-started"]
@@ -853,16 +844,16 @@ fn interfaces_created(node_toml: &str) -> Observed {
     Band::Mesh24,
     Readings {
         link: Reading::Known(MeshLink::NotJoined),
-        ipv6: Reading::Known(Ipv6::On),
+        ipv6: IPV6_ON,
         ..Readings::UNKNOWN
     },
-    &["ipv6-off: read-on", "set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["ipv6-off: read-on"]
 )]
 #[case::the_interface_gone(
     GROUND,
     Band::Mesh24,
     link_and_unit(NO_INTERFACE, INACTIVE),
-    &["create-interface: gone", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["create-interface: gone", "ipv6-off: new-interface"]
 )]
 #[case::the_band_down(
     UNSET,
@@ -899,13 +890,13 @@ fn a_band_starts_on_the_interface_radiod_created_for_it(
     GROUND,
     Before::Started,
     link_and_unit(Reading::Known(MeshLink::Joined), INACTIVE),
-    &["ipv6-off: unread", "set-tx-power 22 dBm: before-start", "start: unit-stopped"]
+    &["ipv6-off: unread"]
 )]
 #[case::its_unit_failed_its_interface_unread(
     GROUND,
     Before::Started,
     link_and_unit(Reading::Unknown, Reading::Known(UnitState::Failed)),
-    &["ipv6-off: unread", "set-tx-power 22 dBm: before-start", "start: unit-stopped"]
+    &["ipv6-off: unread"]
 )]
 #[case::its_unit_running(
     GROUND,
@@ -967,7 +958,27 @@ fn a_bands_actions_come_in_the_order_of_05_section_5_2() {
         },
         joined_at(22),
     );
-    assert_snapshot!(plan_of(&desired, &observed).to_string());
+    assert_snapshot!(this_plan_and_the_next(&desired, observed, |_| Readings {
+        ipv6: IPV6_OFF,
+        ..Readings::UNKNOWN
+    }));
+}
+
+/// The plan of `desired` over `observed`, and the one after it once the shell ran it and read
+/// `then` of each band's readings before: where a band starts a trigger after IPv6 is written off
+/// on its new interface (ADR-180 item 9), the two hold its actions in their order.
+fn this_plan_and_the_next(
+    desired: &Desired,
+    mut observed: Observed,
+    then: impl Fn(Readings) -> Readings,
+) -> String {
+    let first = plan_of(desired, &observed);
+    let shown = first.to_string();
+    let before = PerBand::new(*observed.mesh24().readings(), *observed.mesh5().readings());
+    testing::ran_all(first).record(&mut observed);
+    observed.read(before.map(then));
+    let next = plan_of(desired, &observed);
+    format!("{shown}then, IPv6 read off:\n{next}")
 }
 
 #[test]
@@ -982,19 +993,52 @@ fn a_fresh_node_in_the_wrong_regdomain_sets_it_before_it_starts_its_bands() {
     };
     observed.read(PerBand::new(readings, readings));
     // mesh5's 22 dBm is above the card's 20 dBm.
-    assert_snapshot!(plan_of(&testing::desired(GROUND), &observed).to_string());
+    assert_snapshot!(this_plan_and_the_next(
+        &testing::desired(GROUND),
+        observed,
+        |before| Readings {
+            link: Reading::Known(MeshLink::NotJoined),
+            regdomain: Reading::Known(testing::regdomain("IT")),
+            ipv6: IPV6_OFF,
+            ..before
+        }
+    ));
 }
 
+/// A start carries the validator's plan with its proofs (ADR-115 item 3) and the proof that IPv6
+/// is read off on the band's interface, minted from that reading (ADR-180 item 9).
 #[test]
 fn a_start_carries_the_validators_own_plan_and_its_proofs() {
     let assessment = testing::assessment(GROUND, PASSPHRASE);
-    let plan = plan_of(&Desired::from(&assessment), &Observed::at_start());
-    let (Some(BandAction::Start { plan: mesh24, .. }), Some(BandAction::Start { plan: mesh5, .. })) = (
+    let mut observed = interfaces_created(GROUND);
+    let ipv6_off = Readings {
+        ipv6: IPV6_OFF,
+        ..Readings::UNKNOWN
+    };
+    observed.read(PerBand::new(ipv6_off, ipv6_off));
+    let plan = plan_of(&Desired::from(&assessment), &observed);
+    let (
+        Some(BandAction::Start {
+            plan: mesh24,
+            ipv6_off: mesh24_ipv6_off,
+            ..
+        }),
+        Some(BandAction::Start {
+            plan: mesh5,
+            ipv6_off: mesh5_ipv6_off,
+            ..
+        }),
+    ) = (
         plan.mesh24().actions().last(),
         plan.mesh5().actions().last(),
-    ) else {
+    )
+    else {
         panic!("both bands start: {plan}")
     };
+    assert_eq!(
+        (mesh24_ipv6_off.interface(), mesh5_ipv6_off.interface()),
+        (testing::INTERFACE, testing::INTERFACE)
+    );
     let BandVerdict::Run(validated) = assessment.mesh24() else {
         panic!("mesh24 runs")
     };
@@ -1033,7 +1077,16 @@ fn the_kinds_of_actions_are_listed_in_the_order_a_band_runs_them() {
         Some(CreateInterfaceReason::AfterStop),
         Some(Ipv6OffReason::NewInterface),
         Some((power, TxPowerReason::BeforeStart)),
-        Some(((), StartReason::Unrecorded)),
+        Some((
+            (),
+            Readings {
+                ipv6: IPV6_OFF,
+                ..Readings::UNKNOWN
+            }
+            .ipv6_off()
+            .expect("IPv6 read off"),
+            StartReason::NotStarted,
+        )),
         Some(MeshNolearnReason::ReadOff),
     );
     let kinds: Vec<_> = every_action.iter().map(BandAction::kind).collect();

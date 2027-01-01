@@ -5,7 +5,7 @@
 //! including a band the shell adopted (ADR-191).
 
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::radio::{Band, CoverageClass, PerBand, Regdomain, TxLevel};
+use skein_common::radio::{Band, CoverageClass, IfIndex, PerBand, Regdomain, TxLevel};
 use skein_config::{Mesh5Plan, Mesh24Plan};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
@@ -56,14 +56,47 @@ impl TextForm for UnitState {
     const WHAT: &'static str = "unit state";
 }
 
-/// IPv6 on a band's mesh interface, as the shell reads its `disable_ipv6` sysctl (ADR-180 item 3):
-/// a new interface has it on, and a move into another network namespace turns it on again.
+/// IPv6 on a band's mesh interface, as the shell reads its `disable_ipv6` sysctl, with the
+/// interface's index (ADR-180 items 3 and 9): a new interface has it on, and a move into another
+/// network namespace turns it on again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ipv6 {
-    /// `disable_ipv6` is 0.
-    On,
-    /// `disable_ipv6` is 1.
-    Off,
+    /// `disable_ipv6` is 0 on this interface.
+    On(IfIndex),
+    /// `disable_ipv6` is 1 on this interface.
+    Off(IfIndex),
+}
+
+/// Proof that the shell read IPv6 off on a band's interface (ADR-180 item 9), which a start takes:
+/// radiod starts a band, whose supplicant brings the interface up, only once it has read IPv6 off
+/// on it. Only this module mints one, from that reading ([`Readings`]' `ipv6`). It names the
+/// interface by its index, so a proof of an interface since deleted or moved away names a device
+/// the shell no longer finds, and the start fails with its reason rather than bring up another.
+///
+/// ```compile_fail,E0624
+/// use std::num::NonZeroU32;
+///
+/// use skein_common::radio::IfIndex;
+/// use skein_radio_core::Ipv6Off;
+///
+/// let proof = Ipv6Off::read(IfIndex::new(NonZeroU32::MIN));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ipv6Off {
+    interface: IfIndex,
+}
+
+impl Ipv6Off {
+    /// The proof for `interface`, read with IPv6 off.
+    const fn read(interface: IfIndex) -> Self {
+        Self { interface }
+    }
+
+    /// The interface IPv6 was read off on.
+    #[must_use]
+    pub const fn interface(self) -> IfIndex {
+        self.interface
+    }
 }
 
 /// A band's `mesh_nolearn` mesh parameter, as the shell reads it (04 §4.2, ADR-063). Before the
@@ -78,14 +111,20 @@ pub enum MeshNolearn {
 }
 
 /// The coverage class of a band's card, as the shell reads it from its wiphy (04 §4.2, ADR-210),
-/// or that the card has none to set: mac80211 refuses it (`EOPNOTSUPP`) where the driver has no
-/// `set_coverage_class`, as `mac80211_hwsim` (Linux 7.4 `net/mac80211/driver-ops.h:431-434`).
+/// or why the card is set none: its quirk module's answer, which the shell hands the core as
+/// observed hardware (ADR-185 item 3, ADR-211).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coverage {
     /// The card's class.
     Class(CoverageClass),
-    /// The card has no coverage class to set.
+    /// The card has no coverage class to set: mac80211 refuses one (`EOPNOTSUPP`) where the
+    /// driver has no `set_coverage_class`, as `mac80211_hwsim` (Linux 7.4
+    /// `net/mac80211/driver-ops.h:431-434`).
     Unsupported,
+    /// The quirk module reads the card's coverage class `Unverified` (ADR-211 item 2): where it
+    /// can be set is decided at WPR, as mt7996e drops a class set while its phy is not running
+    /// (Linux 7.4 `mt7996/mac.c:2139-2140`, ADR-210 item 4).
+    Unverified,
 }
 
 /// Why a band's unit may run a supplicant: it runs, or its state is unread (ADR-196 item 4).
@@ -167,6 +206,15 @@ impl Readings {
     /// nothing (ADR-196 items 4 and 5). Unread, it may run.
     pub(crate) const fn unit_is_stopped(self) -> bool {
         self.unit_may_run().is_none()
+    }
+
+    /// The proof that IPv6 is off on the band's interface, if the shell read it off (ADR-180
+    /// item 9).
+    pub(crate) const fn ipv6_off(self) -> Option<Ipv6Off> {
+        match self.ipv6 {
+            Reading::Known(Ipv6::Off(interface)) => Some(Ipv6Off::read(interface)),
+            Reading::Known(Ipv6::On(_)) | Reading::Unknown => None,
+        }
     }
 
     /// Whether the band has joined its mesh, as far as the shell read it.
@@ -285,7 +333,11 @@ impl<P> Recording<P> {
                     Self::Applied(self.into_record().with_tx_power(power.level()))
                 }
             },
-            BandAction::Start { plan, reason: _ } => {
+            BandAction::Start {
+                plan,
+                ipv6_off: _,
+                reason: _,
+            } => {
                 let tx_power = match self {
                     Self::Applied(_) => None,
                     Self::BeforeStart { record: _, level } => Some(level),

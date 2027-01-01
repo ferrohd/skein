@@ -4,8 +4,8 @@
 //! The radio vocabulary that pure cores, adapter crates and the simulator share (ADR-178 item 4,
 //! ADR-190 item 1): the bands ([`Band`], [`PerBand`]) and the mounting ([`Mounting`]); the
 //! profile names and regulatory domains ([`ProfileName`], [`Regdomain`]); the TX power levels
-//! mac80211 sets ([`TxLevel`]); the coverage class of a card ([`CoverageClass`]); frequencies and
-//! channels ([`Khz`], [`FreqRange`], [`Channel24`],
+//! mac80211 sets ([`TxLevel`]); the coverage class of a card ([`CoverageClass`]); a network
+//! interface's index ([`IfIndex`]); frequencies and channels ([`Khz`], [`FreqRange`], [`Channel24`],
 //! [`Channel5`], [`Pair40`]); what the kernel reports of a mesh interface and its peers
 //! ([`Width`], [`Signal`], [`PeerLink`], [`Throughput`], [`Bitrate`]); and the multicast groups
 //! and ports of 04 §9 ([`groups`]).
@@ -14,6 +14,7 @@
 //! power formula and the node configuration take its types, not it theirs.
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::ops::Index;
 
 use serde::Deserialize;
@@ -297,6 +298,32 @@ impl CoverageClass {
 }
 
 impl fmt::Display for CoverageClass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A network interface's index (`ifindex`), which the kernel never makes 0: it names the device a
+/// reading was of, as a device deleted and made again gets another index, and one moved out of the
+/// network namespace is found by it no more (ADR-180 item 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IfIndex(NonZeroU32);
+
+impl IfIndex {
+    /// The interface with index `index`.
+    #[must_use]
+    pub const fn new(index: NonZeroU32) -> Self {
+        Self(index)
+    }
+
+    /// The index.
+    #[must_use]
+    pub const fn get(self) -> NonZeroU32 {
+        self.0
+    }
+}
+
+impl fmt::Display for IfIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }

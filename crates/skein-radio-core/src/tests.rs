@@ -88,13 +88,7 @@ fn every_reasons_kind_has_a_text_form() {
     assert_text_forms::<Ipv6OffReasonKind>(&["new-interface", "read-on", "unread"]);
     assert_text_forms::<CoverageClassReasonKind>(&["read-back-differs"]);
     assert_text_forms::<MeshNolearnReasonKind>(&["read-off"]);
-    assert_text_forms::<StartReasonKind>(&[
-        "not-started",
-        "interface-gone",
-        "unit-stopped",
-        "plan-changed",
-        "unrecorded",
-    ]);
+    assert_text_forms::<StartReasonKind>(&["not-started", "unit-stopped"]);
     assert_text_forms::<TxPowerReasonKind>(&[
         "before-start",
         "not-set",

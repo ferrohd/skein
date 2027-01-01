@@ -19,8 +19,12 @@
       "mesh24": {
         "actions": [
           {
-            "action": "set-mesh-nolearn",
-            "reason": "read-off"
+            "action": "set-tx-power",
+            "reason": "before-start"
+          },
+          {
+            "action": "start",
+            "reason": "not-started"
           }
         ]
       },
@@ -32,7 +36,7 @@
           },
           {
             "action": "start",
-            "reason": "unit-stopped"
+            "reason": "not-started"
           }
         ]
       }

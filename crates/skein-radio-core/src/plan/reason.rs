@@ -179,8 +179,9 @@ impl fmt::Display for CreateInterfaceReason {
     }
 }
 
-/// Why IPv6 is turned off on a band's interface (ADR-180 item 3, ADR-210): before the band starts
-/// on it, so the interface never comes up with IPv6, and whenever it is read on.
+/// Why IPv6 is turned off on a band's interface (ADR-180 items 3 and 9, ADR-210): before the band
+/// starts on it, in an earlier plan, so the interface never comes up with IPv6, and whenever it is
+/// read on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(Ipv6OffReasonKind),
@@ -289,8 +290,9 @@ impl fmt::Display for MeshNolearnReason {
     }
 }
 
-/// Why a band is started.
-#[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
+/// Why a band is started. A start never shares a plan with a stop or a new interface: it waits
+/// for IPv6 to be read off on the interface (ADR-180 item 9), a trigger after it was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(StartReasonKind),
     derive(Display, EnumString, IntoStaticStr, VariantArray),
@@ -298,31 +300,22 @@ impl fmt::Display for MeshNolearnReason {
     doc = "The kind of a [`StartReason`]. The text form is its label."
 )]
 pub enum StartReason {
-    /// radiod has not started it: since radiod started, or since it was stopped (a mounting
-    /// change to `ground` on `mesh5`, 05 §5.3).
+    /// radiod created its interface and has not started it on it: a new band, or one stopped or
+    /// given a new interface for a changed plan, an interface radiod had no record of, or one
+    /// gone (05 §5.2's drift, §5.3).
     #[strum_discriminants(strum(to_string = "not-started"))]
     NotStarted,
-    /// radiod started it, and its interface is gone (a driver reload, 05 §5.2's drift).
-    #[strum_discriminants(strum(to_string = "interface-gone"))]
-    InterfaceGone,
     /// radiod started it, its interface is there (or unread), and its unit is read `inactive` or
     /// `failed`: its `wpa_supplicant` ended, crashed or was stopped from outside, so the band does
     /// not run (ADR-196 item 5).
     #[strum_discriminants(strum(to_string = "unit-stopped"))]
     UnitStopped,
-    /// It was stopped before, in the same plan, as the desired plan differs in these parts.
-    #[strum_discriminants(strum(to_string = "plan-changed"))]
-    Changed(Changes),
-    /// It was stopped before, in the same plan, as radiod had no record of starting it and the
-    /// shell did not adopt it (ADR-191).
-    #[strum_discriminants(strum(to_string = "unrecorded"))]
-    Unrecorded,
 }
 
 impl StartReason {
     /// Its kind, whose text form is its label.
     #[must_use]
-    pub fn kind(&self) -> StartReasonKind {
+    pub fn kind(self) -> StartReasonKind {
         self.into()
     }
 }
@@ -332,15 +325,9 @@ impl TextForm for StartReasonKind {
 }
 
 impl fmt::Display for StartReason {
-    /// Its label, with the changed parts.
+    /// Its label.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = self.kind();
-        match self {
-            Self::Changed(changes) => write!(f, "{kind} ({changes})"),
-            Self::NotStarted | Self::InterfaceGone | Self::UnitStopped | Self::Unrecorded => {
-                write!(f, "{kind}")
-            }
-        }
+        write!(f, "{}", self.kind())
     }
 }
 
