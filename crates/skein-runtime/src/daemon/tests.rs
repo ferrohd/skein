@@ -533,16 +533,14 @@ fn a_panic_is_logged_with_its_payload_location_thread_and_backtrace_as_fields() 
         .collect();
     let file = file!();
     let (boom, not_text) = (line, line.saturating_add(1));
-    // The panics unwind this test's thread; its name is libtest's, and none on an unnamed thread.
-    let thread = std::thread::current()
-        .name()
-        .map_or_else(String::new, |name| format!(" thread={name:?}"));
+    // The panics unwind this test's thread, named by libtest.
+    let thread = format!(
+        " thread={:?} thread_id={:?}",
+        std::thread::current().name().unwrap_or("<unnamed>"),
+        std::thread::current().id()
+    );
     // Backtraces follow `RUST_BACKTRACE`, which this test does not set but its runner may.
-    let backtrace = if Backtrace::capture().status() == BacktraceStatus::Disabled {
-        " backtrace=disabled backtrace"
-    } else {
-        " backtrace="
-    };
+    let captured = Backtrace::capture().status() == BacktraceStatus::Captured;
     assert_eq!(events.len(), 2, "{log}");
     for (event, (payload, at)) in events.iter().zip([
         ("\"boom\"", boom),
@@ -555,11 +553,37 @@ fn a_panic_is_logged_with_its_payload_location_thread_and_backtrace_as_fields() 
         let fields = event
             .split_once(&format!(":{at}:"))
             .map_or("", |(_, rest)| rest);
-        assert!(
-            fields.contains(&format!("{thread}{backtrace}")),
-            "{event}\nwanted{thread}{backtrace}"
-        );
+        assert!(fields.contains(&thread), "{event}\nwanted{thread}");
+        assert_eq!(fields.contains(" backtrace="), captured, "{event}");
     }
+}
+
+#[test]
+fn a_panic_in_a_supervised_task_names_its_task_by_its_span() {
+    let log = logged_panics(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a runtime");
+        let end = runtime.block_on(async {
+            let mut supervisor = Supervisor::new();
+            supervisor.spawn(READER, async |_stop: Stop| -> Result<(), BusGone> {
+                panic!("boom")
+            });
+            supervisor.ended().await
+        });
+        assert_eq!(end.kind(), TaskEndKind::Panicked);
+    });
+    let panics: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains(" a panic kind=panic"))
+        .collect();
+    assert_eq!(panics.len(), 1, "{log}");
+    assert!(
+        panics[0].contains(" ERROR task{name=\"reader\"}: skein_runtime::daemon: a panic "),
+        "{log}"
+    );
 }
 
 /// The main loop's error: an I/O error, "bus gone".

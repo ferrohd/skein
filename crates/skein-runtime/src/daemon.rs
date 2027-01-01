@@ -4,7 +4,7 @@
 //! [`run`]: a daemon's process, from its logging to its exit status, around its main loop; and
 //! [`Daemon`], what the main loop holds of it (ADR-175 item 5, ADR-192 item 1, ADR-206).
 
-use std::backtrace::Backtrace;
+use std::backtrace::{Backtrace, BacktraceStatus};
 use std::error::Error;
 use std::future::Future;
 use std::io;
@@ -105,8 +105,8 @@ pub enum Readied {
 
 /// Runs a daemon's process around its main loop `main` (ADR-206):
 /// - its logs go to the journal (stderr without it), INFO and above unless `RUST_LOG` says
-///   otherwise (ADR-218), and a panic is logged at error level with its payload, location, thread
-///   and backtrace;
+///   otherwise (ADR-218), and a panic is logged at error level with its payload, location and
+///   thread, its task's span and, with `RUST_BACKTRACE` set, its backtrace;
 /// - one `current_thread` runtime runs it;
 /// - SIGTERM or SIGINT sends `STOPPING=1` and requests the stop, at which `main` returns;
 /// - then every supervised task is drained, and the runtime dropped.
@@ -203,21 +203,30 @@ impl TextForm for RunFailure {
 
 const _: () = is_kind::<RunFailure>();
 
-/// Logs a panic at error level, in any thread, before it unwinds: its payload, its location, the
-/// thread it unwinds (a task's panic is a worker's, the main loop's the main thread's) and the stack
-/// to it, as fields of their own (`F_PAYLOAD`, `F_LOCATION`, `F_THREAD`, `F_BACKTRACE` in the
-/// journal), which a query can select, and a fixed message. The event's own code location is this
-/// hook's, so the panic's is a field. The backtrace follows std's rule: captured only with
-/// `RUST_BACKTRACE` (or `RUST_LIB_BACKTRACE`) set, a unit's drop-in as for `RUST_LOG`; else it
-/// reads `disabled backtrace` and costs nothing.
+/// Logs a panic at error level, in any thread, before it unwinds: its payload, its location, its
+/// thread and the stack to it, as fields of their own (`F_PAYLOAD`, `F_LOCATION`, `F_THREAD`,
+/// `F_THREAD_ID`, `F_BACKTRACE` in the journal), which a query can select, and a fixed message. The
+/// event's own code location is this hook's, so the panic's is a field.
+///
+/// The thread tells `run`'s from a thread a daemon starts itself (ADR-157 item 3), not one task
+/// from another: every supervised task runs on the one `current_thread` runtime, the main thread
+/// (ADR-206). A task's panic names its task through its span, `task{name=…}`, which the event is
+/// in (`SPAN_NAME=task`, `F_NAME` in the journal).
+///
+/// The backtrace follows std's rule: captured only with `RUST_BACKTRACE` (or `RUST_LIB_BACKTRACE`)
+/// set, a unit's drop-in as for `RUST_LOG`; the field is left out otherwise. A release build has
+/// no line tables, so a backtrace names the functions only.
 fn log_panic(panic: &PanicHookInfo<'_>) {
     let thread = thread::current();
+    let backtrace = Backtrace::capture();
+    let captured = (backtrace.status() == BacktraceStatus::Captured).then_some(&backtrace);
     error!(
         kind = %RunFailure::Panic,
         payload = panic.payload_as_str().unwrap_or(PanicMessage::NOT_TEXT),
         location = panic.location().map(tracing::field::display),
-        thread = thread.name(),
-        backtrace = %Backtrace::capture(),
+        thread = thread.name().unwrap_or("<unnamed>"),
+        thread_id = ?thread.id(),
+        backtrace = captured.map(tracing::field::display),
         "a panic"
     );
 }
