@@ -20,7 +20,7 @@ use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{BandVerdict, DownReason};
 use skein_sim_model::examples;
 use skein_sim_model::link::{LinkTable, Outcome};
-use skein_sim_model::scenario::{ImageConfig, LoadError, NodeCount, Scenario};
+use skein_sim_model::scenario::{ImageConfig, LoadError, LoadErrorKind, NodeCount, Scenario};
 use skein_sim_model::testing::node_count;
 
 fn example(name: &str) -> PathBuf {
@@ -149,7 +149,7 @@ fn a_missing_route_file_is_reported_at_its_trajectory() {
          trajectory = { kind = \"route\", file = \"routes/nowhere.geojson\", speed_kmh = 5, height_m = 1 }\n",
     );
     let error = Scenario::load(&path).expect_err("no route file");
-    assert_eq!(error.kind(), "scenario-invalid");
+    assert_eq!(error.kind(), LoadErrorKind::Inconsistent);
     let shown = error.to_string();
     assert!(
         shown.starts_with(&format!("{}:7:14: route file ", path.display())),

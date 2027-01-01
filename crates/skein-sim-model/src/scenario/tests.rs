@@ -16,7 +16,7 @@ use std::path::Path;
 use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::radio::Band;
-use skein_common::testing::node_id;
+use skein_common::testing::{assert_text_forms, node_id};
 use toml::Table;
 
 use super::*;
@@ -1112,4 +1112,25 @@ impl Scenario {
     pub(crate) fn asserts(&self) -> Vec<Assert> {
         self.default_run().asserts().to_vec()
     }
+}
+
+#[test]
+fn every_image_config_error_kind_is_read_by_its_label_and_written_with_it() {
+    assert_text_forms::<ImageConfigErrorKind>(&["image-config-missing", "image-config-unreadable"]);
+}
+
+#[rstest]
+#[case::missing(|_: &Path| Ok(()), ImageConfigErrorKind::Missing)]
+#[case::a_directory_where_the_file_goes(
+    |dir: &Path| std::fs::create_dir(dir.join("defaults.toml")),
+    ImageConfigErrorKind::Unreadable
+)]
+fn an_image_configuration_that_cannot_be_read_is_refused_with_its_kind(
+    #[case] prepare: fn(&Path) -> io::Result<()>,
+    #[case] expected: ImageConfigErrorKind,
+) {
+    let dir = tempfile::tempdir().expect("a directory");
+    prepare(dir.path()).expect("prepared");
+    let kind = ImageConfig::load(dir.path()).err().map(|e| e.kind());
+    assert_eq!(kind, Some(expected));
 }
