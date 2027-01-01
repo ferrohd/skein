@@ -16,15 +16,30 @@ use tracing::Instrument as _;
 
 use crate::Stop;
 
-/// A task's name, for its tracing span (`task{name=…}`) and for the report of its end. A literal,
-/// so no name is made at run time.
+/// A task's name, for its tracing span (`task{name=…}`) and for the report of its end: lowercase
+/// words of letters and digits, each starting with a letter, joined by single `-`s. A literal,
+/// checked at compile time in a constant, so no name is made at run time:
+///
+/// ```compile_fail,E0080
+/// use skein_runtime::TaskName;
+/// const BAD: TaskName = TaskName::new("two words");
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TaskName(&'static str);
 
 impl TaskName {
     /// The name `name`.
+    ///
+    /// # Panics
+    /// If `name` is no task name (see the type): in a constant, at compile time; else at the
+    /// caller's line.
     #[must_use]
+    #[track_caller]
     pub const fn new(name: &'static str) -> Self {
+        assert!(
+            is_task_name(name.as_bytes()),
+            "a task name is lowercase words joined by '-'"
+        );
         Self(name)
     }
 
@@ -37,6 +52,32 @@ impl TaskName {
     /// The tracing span a task of this name runs in.
     pub(crate) fn span(self) -> tracing::Span {
         tracing::info_span!("task", name = self.0)
+    }
+}
+
+/// Whether `bytes` is a task name: one word, then any more each after a `-`.
+const fn is_task_name(bytes: &[u8]) -> bool {
+    match word(bytes) {
+        Some([]) => true,
+        Some([b'-', rest @ ..]) => is_task_name(rest),
+        Some(_) | None => false,
+    }
+}
+
+/// What follows the word at the start of `bytes` (a lowercase letter, then lowercase letters and
+/// digits), or none without one.
+const fn word(bytes: &[u8]) -> Option<&[u8]> {
+    match bytes {
+        [b'a'..=b'z', rest @ ..] => Some(letters_and_digits(rest)),
+        _ => None,
+    }
+}
+
+/// What follows the lowercase letters and digits at the start of `bytes`.
+const fn letters_and_digits(bytes: &[u8]) -> &[u8] {
+    match bytes {
+        [b'a'..=b'z' | b'0'..=b'9', rest @ ..] => letters_and_digits(rest),
+        _ => bytes,
     }
 }
 
@@ -109,6 +150,7 @@ impl<T> Ended<T> {
 /// No work runs detached: dropping a `Task` requests its stop (a `DropGuard`), as
 /// [`stop`](Self::stop) does without waiting, so the work ends once it sees it.
 #[derive(Debug)]
+#[must_use = "dropping a Task requests its work's stop at once"]
 pub struct Task<T> {
     name: TaskName,
     stop: DropGuard,

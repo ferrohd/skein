@@ -86,6 +86,23 @@ async fn a_ping_before_a_command_moves_the_next_one() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_ping_before_a_command_is_sent_once_the_next_is_beyond_the_clock() {
+    let start = Instant::now();
+    let notifier = RecordingNotifier::default();
+    let mut supervisor = Supervisor::new();
+    let mut watchdog = Watchdog::new(notifier.clone(), Some(Duration::MAX).into(), start);
+    for _ in 0..2 {
+        let healthy = supervisor.healthy().expect("no task ended");
+        assert_eq!(watchdog.ping(healthy, start), Pinged::Sent { next: None });
+        assert_eq!(watchdog.next_due(), None);
+    }
+    assert_eq!(
+        instants(&notifier, start),
+        [(Duration::ZERO, Notice::Watchdog); 2]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_ping_that_cannot_be_sent_is_scheduled_as_a_sent_one() {
     let start = Instant::now();
     let mut supervisor = Supervisor::new();

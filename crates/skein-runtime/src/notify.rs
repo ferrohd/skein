@@ -120,3 +120,5 @@ impl HasKind for NotifyError {
 
 #[cfg(any(test, feature = "test-util"))]
 mod testing;
+#[cfg(test)]
+mod tests;

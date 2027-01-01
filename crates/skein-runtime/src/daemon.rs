@@ -4,8 +4,10 @@
 //! [`run`]: a daemon's process, from its logging to its exit status, around its main loop; and
 //! [`Daemon`], what the main loop holds of it (ADR-175 item 5, ADR-192 item 1, ADR-206).
 
+use std::error::Error;
 use std::future::Future;
 use std::io;
+use std::iter;
 use std::pin::pin;
 use std::process::ExitCode;
 
@@ -72,16 +74,29 @@ impl<N: Notifier> Daemon<N> {
     }
 
     /// Tells the service manager the daemon has started (`READY=1`): once its configuration is
-    /// loaded and its socket bound. Nothing once the stop is requested, as the daemon is stopping.
+    /// loaded and its socket bound. Nothing once the stop is requested, as the daemon is stopping:
+    /// [`Readied`] says which.
     ///
     /// # Errors
     /// [`NotifyError`] if the notice could not be sent.
-    pub fn ready(&self) -> Result<(), NotifyError> {
+    pub fn ready(&self) -> Result<Readied, NotifyError> {
         if self.supervisor.stop().is_requested() {
-            return Ok(());
+            return Ok(Readied::Stopping);
         }
-        self.watchdog.notifier().notify(Notice::Ready)
+        self.watchdog.notifier().notify(Notice::Ready)?;
+        Ok(Readied::Sent)
     }
+}
+
+/// What [`Daemon::ready`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Readied {
+    /// `READY=1` was sent.
+    Sent,
+    /// Nothing was sent: the stop is requested, and the daemon is stopping, which `STOPPING=1`
+    /// says.
+    Stopping,
 }
 
 /// Runs a daemon's process around its main loop `main` (ADR-206):
@@ -302,17 +317,21 @@ impl<E> Outcome<E> {
     pub const fn exit(&self) -> Exit {
         match (&self.main, &self.drained) {
             (MainEnd::Stopped, Drained::Clean) => Exit::Success,
-            (MainEnd::Stopped, Drained::Failed(_))
+            (MainEnd::Stopped, Drained::Failed(_) | Drained::SeenBefore { .. })
             | (
                 MainEnd::Failed(_) | MainEnd::ReturnedBeforeTheStop,
-                Drained::Clean | Drained::Failed(_),
+                Drained::Clean | Drained::Failed(_) | Drained::SeenBefore { .. },
             ) => Exit::Failure,
         }
     }
 }
 
 impl<E: HasKind + 'static> Outcome<E> {
-    /// Logs how the daemon ended, each failure with its kind, and gives its exit status.
+    /// Logs how the daemon ended, each failure with its kind, and gives its exit status. The end
+    /// seen before the stop ([`Drained::SeenBefore`]'s `first`), which main's error may hold as
+    /// itself or one of its sources, was logged with it then and is left out; every end of the
+    /// drain is logged. An `#[error(transparent)]` wrapper hides its end from the sources, so
+    /// that end is logged twice.
     fn logged(self) -> Exit {
         let exit = self.exit();
         match &self.main {
@@ -327,12 +346,31 @@ impl<E: HasKind + 'static> Outcome<E> {
                 );
             }
         }
-        if let Drained::Failed(ends) = &self.drained {
-            for end in ends {
-                error!(kind = %end.kind(), error = %ErrorChain(end), "a task failed in the drain");
+        let task_failed =
+            |end: &TaskEnd| error!(kind = %end.kind(), error = %ErrorChain(end), "a task failed");
+        match &self.drained {
+            Drained::Clean => {}
+            Drained::Failed(ends) => ends.iter().for_each(task_failed),
+            Drained::SeenBefore { first, drained } => {
+                if !self.main_holds(first) {
+                    task_failed(first);
+                }
+                drained.iter().for_each(task_failed);
             }
         }
         exit
+    }
+
+    /// Whether main's error is `first`, the one end the supervisor handed out, or holds it as one
+    /// of its sources: an end of `first`'s task and kind there can be no other.
+    fn main_holds(&self, first: &TaskEnd) -> bool {
+        let MainEnd::Failed(error) = &self.main else {
+            return false;
+        };
+        let error: &(dyn Error + 'static) = error;
+        iter::successors(Some(error), |&error| error.source())
+            .filter_map(|error| error.downcast_ref::<TaskEnd>())
+            .any(|held| (held.task(), held.kind()) == (first.task(), first.kind()))
     }
 }
 

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::testing::secs;
 use tokio::runtime::{Builder, Handle};
@@ -83,12 +84,13 @@ async fn a_panic_says_its_message(#[case] panics: fn(), #[case] expected: &str) 
     assert_eq!(message.as_str(), expected);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_work_on_a_runtime_of_its_own_is_awaited_from_this_one() {
     // ADR-157 item 3's shape: a current_thread runtime on a thread of its own, which runs until
-    // the work's task has ended.
+    // the work's task has ended; on paused time too, so the work's sleep takes none.
     let runtime = Builder::new_current_thread()
         .enable_all()
+        .start_paused(true)
         .build()
         .expect("a runtime");
     let handle = runtime.handle().clone();
@@ -98,7 +100,7 @@ async fn a_work_on_a_runtime_of_its_own_is_awaited_from_this_one() {
         move || runtime.block_on(done.cancelled())
     });
     let mut task = Task::spawn_on(&handle, WORK, async |_stop| {
-        sleep(secs(0.001)).await;
+        sleep(secs(1.0)).await;
         42
     });
     assert_eq!(task.ended().await, &Ended::Returned(42));
@@ -115,4 +117,51 @@ async fn a_work_whose_runtime_shuts_down_first_ends_aborted() {
     // A runtime is never dropped in async code (ADR-157 item 4).
     runtime.shutdown_background();
     assert_eq!(task.stop().await, Ended::Aborted);
+}
+
+#[rstest]
+#[case::a_word("reader", true)]
+#[case::words_and_digits("mesh24-reader", true)]
+#[case::a_letter("a", true)]
+#[case::empty("", false)]
+#[case::two_words_with_a_space("two words", false)]
+#[case::an_uppercase_letter("Reader", false)]
+#[case::a_leading_digit("24-reader", false)]
+#[case::a_word_after_a_dash_led_by_a_digit("reader-2", false)]
+#[case::a_leading_dash("-reader", false)]
+#[case::a_trailing_dash("reader-", false)]
+#[case::two_dashes("api--server", false)]
+#[case::an_underscore("api_server", false)]
+fn a_task_name_is_lowercase_words_joined_by_dashes(#[case] name: &str, #[case] is_one: bool) {
+    assert_eq!(is_task_name(name.as_bytes()), is_one);
+}
+
+#[test]
+#[should_panic(expected = "a task name is lowercase words joined by '-'")]
+fn a_task_name_made_at_run_time_is_checked_too() {
+    let name = String::from("two words").leak();
+    let _name = TaskName::new(name);
+}
+
+/// Whether `name` is a task name, by `str`'s methods: the reference `is_task_name` is held to.
+fn is_task_name_by_words(name: &str) -> bool {
+    name.split('-').all(|word| {
+        word.starts_with(|c: char| c.is_ascii_lowercase())
+            && word
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    })
+}
+
+proptest! {
+    #[test]
+    fn a_task_name_is_exactly_what_its_words_say(
+        name in prop_oneof![
+            "[a-z][a-z0-9]{0,6}(-[a-z][a-z0-9]{0,6}){0,3}",
+            "[a-z0-9-]{0,12}",
+            "[ -~]{0,16}",
+        ]
+    ) {
+        prop_assert_eq!(is_task_name(name.as_bytes()), is_task_name_by_words(&name));
+    }
 }

@@ -56,10 +56,14 @@ pub(crate) struct Watchdog<N> {
 /// When the watchdog wants its next ping.
 #[derive(Debug, Clone, Copy)]
 enum Schedule {
-    /// Never: no watchdog, or a next ping beyond tokio's clock.
+    /// No watchdog: no ping is ever sent.
     Off,
-    /// Every `interval`, the next at `next`.
-    Every { interval: Duration, next: Instant },
+    /// Every `interval`, the next at `next`, or at no time tokio's clock can tell once it is
+    /// beyond it. A ping before a command is still sent then (ADR-192 item 1).
+    Every {
+        interval: Duration,
+        next: Option<Instant>,
+    },
 }
 
 impl<N: Notifier> Watchdog<N> {
@@ -68,18 +72,18 @@ impl<N: Notifier> Watchdog<N> {
         let schedule = match timeout.interval() {
             Some(interval) => Schedule::Every {
                 interval,
-                next: now,
+                next: Some(now),
             },
             None => Schedule::Off,
         };
         Self { notifier, schedule }
     }
 
-    /// When the next ping is due; none without a watchdog.
+    /// When the next ping is due; none without a watchdog, or once beyond tokio's clock.
     pub(crate) const fn next_due(&self) -> Option<Instant> {
         match self.schedule {
             Schedule::Off => None,
-            Schedule::Every { next, .. } => Some(next),
+            Schedule::Every { next, .. } => next,
         }
     }
 
@@ -94,11 +98,8 @@ impl<N: Notifier> Watchdog<N> {
             return Pinged::Off;
         };
         let sent = self.notifier.notify(Notice::Watchdog);
-        self.schedule = match now.checked_add(interval) {
-            Some(next) => Schedule::Every { interval, next },
-            None => Schedule::Off,
-        };
-        let next = self.next_due();
+        let next = now.checked_add(interval);
+        self.schedule = Schedule::Every { interval, next };
         match sent {
             Ok(()) => Pinged::Sent { next },
             Err(error) => {
