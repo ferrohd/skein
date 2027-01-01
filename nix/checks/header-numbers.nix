@@ -9,13 +9,13 @@
 # only the C compiler's front end reads them.
 {
   pkgs,
+  lib,
   linux-skein,
   mac80211-hwsim,
   batman-adv,
   wmediumd,
 }:
 let
-  inherit (pkgs) lib;
   # header-numbers.py reads the crates' Rust files only.
   crates = lib.fileset.toSource {
     root = ../..;

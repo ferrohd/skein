@@ -16,6 +16,7 @@
 # $out whatever the result (nix/flake/experiments.nix).
 {
   pkgs,
+  lib,
   skeinSim,
   simhostModule,
   nodeSystem,
@@ -81,7 +82,7 @@ let
     id = 7
     trajectory = { kind = "static", pos = [200.0, 0.0], height_m = 1.5 }
 
-    ${pkgs.lib.concatStrings (pkgs.lib.imap0 cycle cycles)}
+    ${lib.concatStrings (lib.imap0 cycle cycles)}
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -102,7 +103,7 @@ pkgs.testers.runNixOSTest {
   testScript = import ../lib/script.nix ./sim-reboot.py {
     scenario = "${scenario}";
     inherit cycles check;
-    cycle_starts = map at (pkgs.lib.range 0 (builtins.length cycles - 1));
+    cycle_starts = map at (lib.range 0 (builtins.length cycles - 1));
     node_state = "${../lib/node_state.py}";
     guest_files = "${../lib/guest_files.py}";
   };

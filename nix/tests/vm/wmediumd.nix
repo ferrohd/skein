@@ -15,13 +15,13 @@
 # client: wserver.py.
 {
   pkgs,
+  lib,
   # linux-skein and the simulator's mac80211_hwsim.
   modules,
   wmediumd,
   wpaSupplicant,
 }:
 let
-  inherit (pkgs) lib;
   # wmediumd knows a station by its interface MAC: the 04 §9 MACs of nodes 1-5.
   stations = {
     a = "02:73:00:01:00:24";
