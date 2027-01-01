@@ -35,6 +35,5 @@ test-util = ["dep:tracing", "dep:tracing-subscriber"]
 proptest.workspace = true
 rstest.workspace = true
 serde_json.workspace = true
-# What `test-util` turns on, for this crate's own tests, which compile `testing` without the feature.
-tracing.workspace = true
-tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
+# Its own tests take its `testing` with what `test-util` turns on.
+skein-common = { workspace = true, features = ["test-util"] }

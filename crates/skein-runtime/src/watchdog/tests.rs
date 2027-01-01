@@ -108,11 +108,11 @@ async fn a_ping_that_cannot_be_sent_is_logged_at_warn_level() {
         let healthy = supervisor.healthy().expect("no task ended");
         let _pinged = watchdog.ping(healthy, Instant::now());
     });
-    let warned: Vec<&str> = log.lines().filter(|line| line.contains(" WARN ")).collect();
-    assert_eq!(warned.len(), 1, "{log}");
+    assert_eq!(log.lines().count(), 1, "{log}");
     assert!(
-        warned[0].contains("no WATCHDOG=1")
-            && warned[0].contains("sending WATCHDOG=1 to the service manager"),
+        log.contains(" WARN ")
+            && log.contains("no WATCHDOG=1")
+            && log.contains("sending WATCHDOG=1 to the service manager"),
         "{log}"
     );
 }

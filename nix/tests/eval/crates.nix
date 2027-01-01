@@ -12,6 +12,10 @@
 #   and five binaries: as seeded, skein-passphrase reaches only listed binaries; each case changes it
 #   once and must fail with exactly the binaries it names, each with its shortest chain to the
 #   passphrase (passphrase-binary), or the list's entries that no binary needs (passphrase-list).
+# - checks.crate-deps' dependencies of test-util alone (#842) on the seeded workspace, whose
+#   skein-common takes tracing for test-util: as seeded none fails; each case changes it once and
+#   must fail exactly the rules it names (test-util-only-not-optional, -not-turned-on,
+#   -other-feature).
 { lib }:
 let
   crates = import ../../pkgs/rust/crates.nix { inherit lib; };
@@ -42,6 +46,7 @@ let
         })
       // {
         serde = "1";
+        tracing = "0.1";
         prost-build = "0.14";
         tokio = {
           version = "1";
@@ -50,8 +55,13 @@ let
       };
     manifests = {
       skein-common = {
-        dependencies.serde = inherited;
-        features.test-util = [ ];
+        dependencies = {
+          serde = inherited;
+          tracing = inherited // {
+            optional = true;
+          };
+        };
+        features.test-util = [ "dep:tracing" ];
       };
       skein-proto.build-dependencies.prost-build = inherited;
       skein-sim-model = {
@@ -92,6 +102,63 @@ let
     };
   };
   seededWith = lib.recursiveUpdate seeded;
+
+  # skein-common's dependency of test-util alone, as nix/pkgs/rust/test-util-only-deps.nix lists them.
+  testUtilOnlyDeps.skein-common = [ "tracing" ];
+  testUtilOnlyCases = [
+    {
+      name = "as seeded: tracing optional, turned on by test-util alone";
+      workspace = seeded;
+      want = [ ];
+    }
+    {
+      name = "a dependency of test-util alone that is not optional";
+      workspace = seededWith { manifests.skein-common.dependencies.tracing.optional = false; };
+      want = [ "skein-common: test-util-only-not-optional" ];
+    }
+    {
+      name = "a dependency of test-util alone, not optional in a target table";
+      workspace = seededWith { manifests.skein-common.target.${linux}.dependencies.tracing = inherited; };
+      want = [ "skein-common: test-util-only-not-optional" ];
+    }
+    {
+      name = "a dependency of test-util alone that is a build dependency too";
+      workspace = seededWith { manifests.skein-common.build-dependencies.tracing = inherited; };
+      want = [ "skein-common: test-util-only-not-optional" ];
+    }
+    {
+      name = "a dependency of test-util alone in no table";
+      workspace = seeded // {
+        manifests = seeded.manifests // {
+          skein-common = {
+            dependencies.serde = inherited;
+            features.test-util = [ "dep:tracing" ];
+          };
+        };
+      };
+      want = [ "skein-common: test-util-only-not-optional" ];
+    }
+    {
+      name = "a dependency of test-util alone that test-util does not list";
+      workspace = seededWith { manifests.skein-common.features.test-util = [ ]; };
+      want = [ "skein-common: test-util-only-not-turned-on" ];
+    }
+    {
+      name = "a dependency of test-util alone that another feature turns on (dep:)";
+      workspace = seededWith { manifests.skein-common.features.extra = [ "dep:tracing" ]; };
+      want = [ "skein-common: test-util-only-other-feature" ];
+    }
+    {
+      name = "a dependency of test-util alone whose feature another feature turns on";
+      workspace = seededWith { manifests.skein-common.features.extra = [ "tracing/std" ]; };
+      want = [ "skein-common: test-util-only-other-feature" ];
+    }
+    {
+      name = "a dependency of test-util alone whose feature another feature turns on if on";
+      workspace = seededWith { manifests.skein-common.features.extra = [ "tracing?/std" ]; };
+      want = [ "skein-common: test-util-only-other-feature" ];
+    }
+  ];
 
   cases = [
     {
@@ -351,6 +418,18 @@ import ./lib/suite.nix { inherit lib; } (
     expr = sorted (map (failure: "${failure.crate}: ${failure.rule}") (failuresOf c.workspace));
     expected = sorted c.want;
   }) cases
+  ++ map (c: {
+    inherit (c) name;
+    expr = sorted (
+      map (failure: "${failure.crate}: ${failure.rule}") (
+        crates.testUtilOnlyFailures {
+          inherit (c.workspace) manifests;
+          inherit testUtilOnlyDeps;
+        }
+      )
+    );
+    expected = sorted c.want;
+  }) testUtilOnlyCases
   ++ map (c: {
     name = "the closure of ${c.crate}";
     expr = crates.closure { inherit (seeded) manifests workspaceDependencies; } c.crate;

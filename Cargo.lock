@@ -1732,6 +1732,7 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
+ "skein-common",
  "strum",
  "thiserror",
  "tracing",

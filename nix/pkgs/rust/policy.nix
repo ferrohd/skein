@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Repository rules over the crates' manifests (crates.nix): each pure crate's and daemon core's dependency list
-# (ADR-188, allowed-deps.nix), test-util from dev-dependencies only (ADR-176 item 6), and the binaries that may hold
-# skein-passphrase (ADR-190 item 9, ADR-198 item 5, passphrase-binaries.nix).
+# (ADR-188, allowed-deps.nix) and its dependencies of test-util alone (test-util-only-deps.nix), test-util from
+# dev-dependencies only (ADR-176 item 6), and the binaries that may hold skein-passphrase (ADR-190 item 9, ADR-198
+# item 5, passphrase-binaries.nix).
 {
   pkgs,
   lib,
@@ -15,6 +16,7 @@
 let
   inherit (crates) depTables;
   allowedDeps = import ./allowed-deps.nix;
+  testUtilOnlyDeps = import ./test-util-only-deps.nix;
   passphraseBinaries = import ./passphrase-binaries.nix;
   passphraseLinks = {
     inherit manifests workspaceDependencies;
@@ -27,8 +29,12 @@ let
     crate:
     lib.concatMap lib.attrNames (depTables [ "dependencies" "build-dependencies" ] manifests.${crate});
   extraDeps = lib.filterAttrs (_: extra: extra != [ ]) (
-    lib.mapAttrs (crate: allowed: lib.subtractLists allowed (directDeps crate)) allowedDeps
+    lib.mapAttrs (
+      crate: allowed: lib.subtractLists (allowed ++ testUtilOnlyDeps.${crate} or [ ]) (directDeps crate)
+    ) allowedDeps
   );
+  # What breaks test-util-only-deps.nix (crates.nix).
+  testUtilOnlyFailures = crates.testUtilOnlyFailures { inherit manifests testUtilOnlyDeps; };
 
   # A check of rules over the manifests (crates.nix): its summary when none fails, else each
   # failure and what the rules ask.
@@ -59,9 +65,9 @@ let
 in
 {
   crate-deps = pkgs.runCommand "crate-deps" { } (
-    if extraDeps == { } then
+    if extraDeps == { } && testUtilOnlyFailures == [ ] then
       lib.concatMapStrings (crate: ''
-        echo ${lib.escapeShellArg "${crate}: ${toString (lib.length (directDeps crate))} dependencies, all on its list"}
+        echo ${lib.escapeShellArg "${crate}: ${toString (lib.length (directDeps crate))} dependencies, all on its list${lib.optionalString (testUtilOnlyDeps ? ${crate}) " or test-util's alone (${toString testUtilOnlyDeps.${crate}})"}"}
       '') (lib.attrNames allowedDeps)
       + ''
         touch $out
@@ -70,10 +76,14 @@ in
       lib.concatMapStrings (crate: ''
         echo ${lib.escapeShellArg "crates/${crate}: not on its list in nix/pkgs/rust/allowed-deps.nix: ${toString extraDeps.${crate}}"} >&2
       '') (lib.attrNames extraDeps)
+      + lib.concatMapStrings (failure: ''
+        echo ${lib.escapeShellArg failure.message} >&2
+      '') testUtilOnlyFailures
       + ''
         echo 'Each crate with a list depends only on what it allows (ADR-075, ADR-114): runtime code belongs in' >&2
-        echo 'skein-runtime, the daemon crates or skein-sim. A crate that is needed joins the list in the same PR,' >&2
-        echo 'with the ADR-081 vetting.' >&2
+        echo 'skein-runtime (its own list, ADR-206), the daemon crates or skein-sim. A crate that is needed joins' >&2
+        echo 'the list in the same PR, with the ADR-081 vetting. A dependency of test-util alone' >&2
+        echo '(test-util-only-deps.nix) is optional, turned on by test-util and by no other feature.' >&2
         exit 1
       ''
   );
