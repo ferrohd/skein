@@ -21,8 +21,10 @@ impl ApiPath {
     /// The route `path`.
     ///
     /// # Panics
-    /// If `path` is no route (see the type): in a constant, at compile time.
+    /// If `path` is no route (see the type): in a constant, at compile time; else at the caller's
+    /// line.
     #[must_use]
+    #[track_caller]
     pub const fn new(path: &'static str) -> Self {
         assert!(
             is_route(path.as_bytes()),

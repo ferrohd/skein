@@ -27,14 +27,10 @@ pub(crate) const NAME_MAX_BYTES: usize = 255;
 
 /// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
 /// is safe in a path and reads the same everywhere. The rule of the scenario's names, its flows'
-/// and its asserts'.
+/// and its asserts': skein-common's word list, the grammar a task's name follows too (#1007).
 #[must_use]
-pub(crate) fn is_word_list(name: &str) -> bool {
-    name.split('-').all(|w| {
-        !w.is_empty()
-            && w.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    })
+pub(crate) const fn is_word_list(name: &str) -> bool {
+    skein_common::name::is_word_list(name.as_bytes())
 }
 
 /// The scenario's name: lowercase letters and digits in words joined by single hyphens, at most

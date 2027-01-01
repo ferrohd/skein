@@ -7,7 +7,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::testing::secs;
 use tokio::runtime::{Builder, Handle};
@@ -120,20 +119,12 @@ async fn a_work_whose_runtime_shuts_down_first_ends_aborted() {
 }
 
 #[rstest]
-#[case::a_word("reader", true)]
-#[case::words_and_digits("mesh24-reader", true)]
-#[case::a_letter("a", true)]
-#[case::empty("", false)]
-#[case::two_words_with_a_space("two words", false)]
-#[case::an_uppercase_letter("Reader", false)]
-#[case::a_leading_digit("24-reader", false)]
-#[case::a_word_after_a_dash_led_by_a_digit("reader-2", false)]
-#[case::a_leading_dash("-reader", false)]
-#[case::a_trailing_dash("reader-", false)]
-#[case::two_dashes("api--server", false)]
-#[case::an_underscore("api_server", false)]
-fn a_task_name_is_lowercase_words_joined_by_dashes(#[case] name: &str, #[case] is_one: bool) {
-    assert_eq!(is_task_name(name.as_bytes()), is_one);
+#[case::a_word("reader")]
+#[case::words_and_digits("mesh24-reader")]
+#[case::a_word_led_by_a_digit("24-reader")]
+fn a_task_name_is_a_word_list(#[case] name: &'static str) {
+    // The grammar itself is skein-common's `name::is_word_list`, tested there.
+    assert_eq!(TaskName::new(name).as_str(), name);
 }
 
 #[test]
@@ -141,27 +132,4 @@ fn a_task_name_is_lowercase_words_joined_by_dashes(#[case] name: &str, #[case] i
 fn a_task_name_made_at_run_time_is_checked_too() {
     let name = String::from("two words").leak();
     let _name = TaskName::new(name);
-}
-
-/// Whether `name` is a task name, by `str`'s methods: the reference `is_task_name` is held to.
-fn is_task_name_by_words(name: &str) -> bool {
-    name.split('-').all(|word| {
-        word.starts_with(|c: char| c.is_ascii_lowercase())
-            && word
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-    })
-}
-
-proptest! {
-    #[test]
-    fn a_task_name_is_exactly_what_its_words_say(
-        name in prop_oneof![
-            "[a-z][a-z0-9]{0,6}(-[a-z][a-z0-9]{0,6}){0,3}",
-            "[a-z0-9-]{0,12}",
-            "[ -~]{0,16}",
-        ]
-    ) {
-        prop_assert_eq!(is_task_name(name.as_bytes()), is_task_name_by_words(&name));
-    }
 }

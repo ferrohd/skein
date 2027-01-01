@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
 
+use skein_common::name::is_word_list;
 use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -16,9 +17,10 @@ use tracing::Instrument as _;
 
 use crate::Stop;
 
-/// A task's name, for its tracing span (`task{name=…}`) and for the report of its end: lowercase
-/// words of letters and digits, each starting with a letter, joined by single `-`s. A literal,
-/// checked at compile time in a constant, so no name is made at run time:
+/// A task's name, for its tracing span (`task{name=…}`) and for the report of its end: a word
+/// list, lowercase words of letters and digits joined by single `-`s (skein-common's
+/// `name::is_word_list`, the scenario names' grammar too). A literal, checked at compile time in a
+/// constant, so no name is made at run time:
 ///
 /// ```compile_fail,E0080
 /// use skein_runtime::TaskName;
@@ -37,7 +39,7 @@ impl TaskName {
     #[track_caller]
     pub const fn new(name: &'static str) -> Self {
         assert!(
-            is_task_name(name.as_bytes()),
+            is_word_list(name.as_bytes()),
             "a task name is lowercase words joined by '-'"
         );
         Self(name)
@@ -52,32 +54,6 @@ impl TaskName {
     /// The tracing span a task of this name runs in.
     pub(crate) fn span(self) -> tracing::Span {
         tracing::info_span!("task", name = self.0)
-    }
-}
-
-/// Whether `bytes` is a task name: one word, then any more each after a `-`.
-const fn is_task_name(bytes: &[u8]) -> bool {
-    match word(bytes) {
-        Some([]) => true,
-        Some([b'-', rest @ ..]) => is_task_name(rest),
-        Some(_) | None => false,
-    }
-}
-
-/// What follows the word at the start of `bytes` (a lowercase letter, then lowercase letters and
-/// digits), or none without one.
-const fn word(bytes: &[u8]) -> Option<&[u8]> {
-    match bytes {
-        [b'a'..=b'z', rest @ ..] => Some(letters_and_digits(rest)),
-        _ => None,
-    }
-}
-
-/// What follows the lowercase letters and digits at the start of `bytes`.
-const fn letters_and_digits(bytes: &[u8]) -> &[u8] {
-    match bytes {
-        [b'a'..=b'z' | b'0'..=b'9', rest @ ..] => letters_and_digits(rest),
-        _ => bytes,
     }
 }
 

@@ -38,8 +38,9 @@ impl MetricName {
     ///
     /// # Panics
     /// If `name` is no metric name (see the type), starts with `skein_` or ends with `_total`: in
-    /// a constant, at compile time.
+    /// a constant, at compile time; else at the caller's line.
     #[must_use]
+    #[track_caller]
     pub const fn new(name: &'static str) -> Self {
         assert!(
             is_metric_name(name.as_bytes()),
@@ -64,8 +65,9 @@ impl Help {
     ///
     /// # Panics
     /// If `text` is empty, ends with `.`, or holds a line break, `\` or `"`: in a constant, at
-    /// compile time.
+    /// compile time; else at the caller's line.
     #[must_use]
+    #[track_caller]
     pub const fn new(text: &'static str) -> Self {
         assert!(
             is_help(text.as_bytes()),
