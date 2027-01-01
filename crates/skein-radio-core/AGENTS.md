@@ -30,9 +30,14 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   power, a start or `mesh_nolearn` planned (ADR-217): unread is not absent, and a creation over an interface that
   exists fails at every trigger. A stop that is due and the card's settings still come; a band left nothing else is
   `link-unread`, a running one too. A band with an interface whose unit may run and whose formula level is below the
-  level radiod knows to be in force (the one it set last on the interface, or, on a band adopted on an interface
-  radiod set none on, the formula's level of its plan) is stopped while its link is unread, as the lower level cannot
-  be set (ADR-225, risk:high).
+  level radiod knows to be in force (the one it set last on the interface, or the bound its shell kept, ADR-226, or,
+  on a band adopted while the shell hands no bounds, the formula's level of its plan) is stopped while its link is
+  unread, as the lower level cannot be set (ADR-225, risk:high); so is an adopted band whose level radiod cannot know,
+  as its shell keeps bounds and none bounds the band's interface, or none is readable (`tx-power-unknown`, ADR-226).
+  A record whose level is not exact (a bound, `KnownLevel::AtMost`; an estimate; an unknown level) is no level set: a
+  running band whose link is read is set the formula's level once, even where its read-back shows that level, so its
+  record becomes exact (ADR-226 item 4). A TX power set names the interface the band's link reading names, the one the
+  start after it takes its proof on or the one the band runs on: the set's target and the key of the shell's bound.
   The TX power is set before every start, except where the formula's only term is the unread card maximum (05 §6.2,
   L5; no shipped profile reaches it). A level set before a start that did not report done is kept as the interface's
   level in force, for the TX-power stop alone: it never lets a start skip its set, as every start sets it again
@@ -62,12 +67,14 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   its unit possibly running (read running, or unread): it is stopped, an unread one at every trigger. A failed unit of
   a down band runs nothing and is not stopped.
 - A band radiod has no record of starting is recorded as started only when the shell adopted it (`Adopted`, ADR-191):
-  with the plan the shell's check passed for and no TX power, so the TX power reconciles, or, on radiod's own
-  interface, the level radiod set on it (ADR-225). Otherwise an interface it did not create is `unrecorded` and starts
-  again. An adoption replaces no record of a start, and one whose own readings do not show its interface and its unit
-  running is refused (ADR-191 item 1); the status says what each adoption came to. The core never makes an `Adopted`
-  from its own state; from S3.04 its only constructor is the core's adoption decision over the shell's reads
-  (ADR-197).
+  with the plan the shell's check passed for and no exact TX power, so the TX power reconciles. Its level for the
+  TX-power stop is the higher of the level radiod set on its own interface (ADR-225) and the bound its shell kept for
+  the band's interface (`LevelBound`, ADR-226); unknown where the shell keeps bounds and none counts for that
+  interface, or none is readable; with no bounds handed, radiod's own level or the plan's estimate. Otherwise an
+  interface it did not create is `unrecorded` and starts again. An adoption replaces no record of a start, and one
+  whose own readings do not show its interface and its unit running is refused (ADR-191 item 1); the status says what
+  each adoption came to. The core never makes an `Adopted` from its own state; from S3.04 its only constructor is the
+  core's adoption decision over the shell's reads (ADR-197).
 - A mounting change touches `mesh5` only, an antenna change only that band's TX power, and a changed passphrase
   starts every running band again (05 §5.3, ADR-115's follow-up).
 - Readings are compared exactly, in their units' own rounding (ADR-183 item 5).

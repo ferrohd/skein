@@ -13,7 +13,10 @@ use skein_config::{DownReason, DownReasonKind, VerdictKind};
 use strum::VariantArray;
 
 use super::*;
-use crate::observed::{Adopted, Adoption, MeshLink, MeshNolearn, Observation, Reading, UnitState};
+use crate::observed::{
+    Adopted, Adoption, KnownLevel, MeshLink, MeshNolearn, Observation, Reading, StartedLevel,
+    UnitState,
+};
 use crate::plan::{BandAction, BandActionKind};
 use crate::ran::BandResult;
 use crate::testing::{
@@ -324,7 +327,7 @@ fn a_run_is_recorded_and_verified_without_running_again() {
             band.applied,
             Applied::Started {
                 plan: (),
-                tx_power: Some(TxLevel::from_dbm(level))
+                tx_power: StartedLevel::Known(KnownLevel::Set(TxLevel::from_dbm(level)))
             }
         );
         assert_eq!(
@@ -362,7 +365,7 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     assert_eq!(
         status.bands[Band::Mesh24].applied,
         Applied::InterfaceCreated {
-            tx_power: Some(TxLevel::from_dbm(15))
+            tx_power: Some(KnownLevel::Set(TxLevel::from_dbm(15)))
         }
     );
     assert_eq!(status.bands[Band::Mesh5].failure, None);
@@ -557,7 +560,7 @@ fn a_failed_set_tx_power_on_a_running_band_is_not_recorded_and_the_next_wake_up_
         core.status().bands[Band::Mesh24].applied,
         Applied::Started {
             plan: (),
-            tx_power: Some(TxLevel::from_dbm(15))
+            tx_power: StartedLevel::Known(KnownLevel::Set(TxLevel::from_dbm(15)))
         },
         "the level radiod set, not the one that failed"
     );
@@ -622,9 +625,9 @@ fn mesh24_lines(step: Step) -> Vec<String> {
 }
 
 /// ADR-191: a band radiod has no record of is recorded as started when the shell adopted it,
-/// and only then; the planner then treats it as a band it started, so its TX power reconciles
-/// from its read-back after the join, or is set before it, and a plan that differs starts it
-/// again. A band the shell did not adopt is stopped and started (`unrecorded`), and so is one
+/// and only then; the planner then treats it as a band it started, with its level not exact, so
+/// its TX power is set once, read back at the formula's level or not (owner decision of
+/// 2027-01-01, ADR-226 item 4), and a plan that differs starts it again. A band the shell did not adopt is stopped and started (`unrecorded`), and so is one
 /// whose adoption its own readings contradict, as they show no interface; one whose link they
 /// leave unread is stopped, and its interface waits for the reading (ADR-217). `mesh5` is read
 /// [`FRESH`], so each plan runs.
@@ -633,7 +636,7 @@ fn mesh24_lines(step: Step) -> Vec<String> {
     Found::Adopted,
     joined_at(15),
     Some(Adoption::Recorded),
-    &["nothing to do: runs"]
+    &["set-tx-power 15 dBm: not-set"]
 )]
 #[case::at_another_level(
     Found::Adopted,
@@ -774,7 +777,7 @@ fn an_adopted_band_is_recorded_as_started_with_no_tx_power() {
         status.bands[Band::Mesh5].applied,
         Applied::Started {
             plan: (),
-            tx_power: None
+            tx_power: StartedLevel::Estimated
         }
     );
     assert_eq!(status.bands[Band::Mesh5].adoption, Some(Adoption::Recorded));
@@ -822,7 +825,7 @@ fn a_band_whose_interface_radiod_created_is_adopted() {
     assert_eq!(
         core.status().bands[Band::Mesh24].applied,
         Applied::InterfaceCreated {
-            tx_power: Some(TxLevel::from_dbm(15))
+            tx_power: Some(KnownLevel::Set(TxLevel::from_dbm(15)))
         }
     );
     let desired = testing::desired(GROUND);
@@ -842,7 +845,7 @@ fn a_band_whose_interface_radiod_created_is_adopted() {
         core.status().bands[Band::Mesh24].applied,
         Applied::Started {
             plan: (),
-            tx_power: Some(TxLevel::from_dbm(15))
+            tx_power: StartedLevel::Known(KnownLevel::Set(TxLevel::from_dbm(15)))
         }
     );
 }

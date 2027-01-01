@@ -5,8 +5,10 @@
 //! before the start; ADR-196: the interface before the TX power). The plans are labels, as the
 //! record keeps a plan without reading it.
 
+use std::num::NonZeroU32;
+
 use rstest::rstest;
-use skein_common::radio::TxLevel;
+use skein_common::radio::{IfIndex, TxLevel};
 use skein_config::tx_power::TxPower;
 
 use super::*;
@@ -53,10 +55,12 @@ fn action(act: Act) -> BandAction<&'static str> {
         },
         Act::PowerBeforeStart(dbm) => BandAction::SetTxPower {
             power: power(dbm),
+            interface: testing::INTERFACE,
             reason: TxPowerReason::BeforeStart,
         },
         Act::PowerNotSet(dbm) => BandAction::SetTxPower {
             power: power(dbm),
+            interface: testing::INTERFACE,
             reason: TxPowerReason::NotSet,
         },
         Act::Start(plan) => BandAction::Start {
@@ -71,21 +75,35 @@ fn action(act: Act) -> BandAction<&'static str> {
 const fn interface_created(dbm: Option<u8>) -> Applied<&'static str> {
     Applied::InterfaceCreated {
         tx_power: match dbm {
-            Some(dbm) => Some(TxLevel::from_dbm(dbm)),
+            Some(dbm) => Some(KnownLevel::Set(TxLevel::from_dbm(dbm))),
             None => None,
         },
     }
 }
 
-/// radiod started the band with `plan`, and set this TX power since.
+/// radiod started the band with `plan`, and set this TX power since; with none, the plan's
+/// formula estimates it.
 const fn started(plan: &'static str, dbm: Option<u8>) -> Applied<&'static str> {
-    Applied::Started {
+    started_at(
         plan,
-        tx_power: match dbm {
-            Some(dbm) => Some(TxLevel::from_dbm(dbm)),
-            None => None,
+        match dbm {
+            Some(dbm) => StartedLevel::Known(KnownLevel::Set(TxLevel::from_dbm(dbm))),
+            None => StartedLevel::Estimated,
         },
-    }
+    )
+}
+
+/// radiod started or adopted the band with `plan`, knowing this of its TX power.
+const fn started_at(plan: &'static str, tx_power: StartedLevel) -> Applied<&'static str> {
+    Applied::Started { plan, tx_power }
+}
+
+/// A band adopted with `plan`, at most at `dbm` as its shell's bound says.
+const fn adopted_at_most(dbm: u8) -> Applied<&'static str> {
+    started_at(
+        "adopted",
+        StartedLevel::Known(KnownLevel::AtMost(TxLevel::from_dbm(dbm))),
+    )
 }
 
 #[rstest]
@@ -180,4 +198,142 @@ fn a_runs_actions_change_the_record_in_their_order(
     };
     band.record(done.iter().copied().map(action));
     assert_eq!(band.applied, after);
+}
+
+/// The index of an interface that is not the band's: one a driver reload replaced.
+const OTHER: IfIndex = match NonZeroU32::new(4) {
+    Some(index) => IfIndex::new(index),
+    None => panic!("an interface index is never 0"),
+};
+
+/// What the shell reads of a band it adopts: its interface, not joined, and its unit `unit`.
+const fn read_with(unit: UnitState) -> Readings {
+    Readings {
+        link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
+        unit: Reading::Known(unit),
+        ..Readings::UNKNOWN
+    }
+}
+
+/// ADR-226 items 3 and 5 to 7: an adoption records the higher of radiod's own level and the bound its
+/// shell kept for the band's interface, both at or above the level in force (of two at one level,
+/// the exact one), after radiod's restart and within a run alike; with the shell handing no bounds,
+/// radiod's own level or the plan's estimate; with the shell keeping bounds and none for that
+/// interface, or none readable, an unknown level, radiod's own or not (owner decision of
+/// 2027-01-01). A refused adoption and a start radiod recorded take none of it.
+#[rstest]
+#[case::after_a_restart_the_bound_fills_the_record(
+    Applied::Stopped,
+    UnitState::Running,
+    testing::level_bound(testing::INTERFACE, 15),
+    (Adoption::Recorded, adopted_at_most(15))
+)]
+#[case::with_no_bounds_handed_the_plan_estimates_it(
+    Applied::Stopped,
+    UnitState::Running,
+    LevelBoundReading::Unread,
+    (Adoption::Recorded, started("adopted", None))
+)]
+#[case::a_bound_of_another_interface_leaves_it_unknown(
+    Applied::Stopped,
+    UnitState::Running,
+    testing::level_bound(OTHER, 15),
+    (
+        Adoption::Recorded,
+        started_at("adopted", StartedLevel::Unknown(LevelUnknown::NotKept))
+    )
+)]
+#[case::no_bound_for_the_band_leaves_it_unknown(
+    Applied::Stopped,
+    UnitState::Running,
+    LevelBoundReading::Read(None),
+    (
+        Adoption::Recorded,
+        started_at("adopted", StartedLevel::Unknown(LevelUnknown::NotKept))
+    )
+)]
+#[case::bounds_not_readable_leave_it_unknown(
+    Applied::Stopped,
+    UnitState::Running,
+    LevelBoundReading::Failed,
+    (
+        Adoption::Recorded,
+        started_at("adopted", StartedLevel::Unknown(LevelUnknown::Unreadable))
+    )
+)]
+// A later set of 15 dBm did not report done: it may have applied.
+#[case::a_bound_above_radiods_own_level_wins(
+    interface_created(Some(14)),
+    UnitState::Running,
+    testing::level_bound(testing::INTERFACE, 15),
+    (Adoption::Recorded, adopted_at_most(15))
+)]
+#[case::radiods_own_level_above_the_bound_wins(
+    interface_created(Some(16)),
+    UnitState::Running,
+    testing::level_bound(testing::INTERFACE, 15),
+    (Adoption::Recorded, started("adopted", Some(16)))
+)]
+#[case::at_one_level_the_exact_one(
+    interface_created(Some(15)),
+    UnitState::Running,
+    testing::level_bound(testing::INTERFACE, 15),
+    (Adoption::Recorded, started("adopted", Some(15)))
+)]
+// A higher set that did not report done may have applied.
+#[case::radiods_own_level_with_no_bound_for_its_interface(
+    interface_created(Some(14)),
+    UnitState::Running,
+    LevelBoundReading::Read(None),
+    (
+        Adoption::Recorded,
+        started_at("adopted", StartedLevel::Unknown(LevelUnknown::NotKept))
+    )
+)]
+#[case::radiods_own_level_with_no_bound_readable(
+    interface_created(Some(14)),
+    UnitState::Running,
+    LevelBoundReading::Failed,
+    (
+        Adoption::Recorded,
+        started_at("adopted", StartedLevel::Unknown(LevelUnknown::Unreadable))
+    )
+)]
+#[case::radiods_own_level_with_no_bounds_handed(
+    interface_created(Some(14)),
+    UnitState::Running,
+    LevelBoundReading::Unread,
+    (Adoption::Recorded, started("adopted", Some(14)))
+)]
+// Within a run too: the shell wrote its bound before a set that failed.
+#[case::radiods_own_record_without_a_level_is_filled(
+    interface_created(None),
+    UnitState::Running,
+    testing::level_bound(testing::INTERFACE, 15),
+    (Adoption::Recorded, adopted_at_most(15))
+)]
+#[case::a_refused_adoption_takes_none(
+    Applied::Stopped,
+    UnitState::Inactive,
+    testing::level_bound(testing::INTERFACE, 15),
+    (Adoption::UnitNotRunning, Applied::Stopped)
+)]
+#[case::a_start_radiod_recorded_stands(
+    started("old", Some(12)),
+    UnitState::Running,
+    testing::level_bound(testing::INTERFACE, 15),
+    (Adoption::RecordKept, started("old", Some(12)))
+)]
+fn an_adoption_records_the_higher_of_radiods_level_and_its_shells_bound(
+    #[case] before: Applied<&'static str>,
+    #[case] unit: UnitState,
+    #[case] kept: LevelBoundReading,
+    #[case] expected: (Adoption, Applied<&'static str>),
+) {
+    let mut band = ObservedBand {
+        readings: read_with(unit),
+        applied: before,
+    };
+    let adoption = band.adopt(Adopted::checked("adopted"), kept);
+    assert_eq!((adoption, band.applied), expected);
 }

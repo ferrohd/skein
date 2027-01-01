@@ -151,3 +151,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-222](0222-skein-http-strong-etag-and-precondition.md) | `skein-http`: one `StrongETag` and one `Precondition` for the daemons' conditional requests | Accepted | 2027-01-01 |
 | [ADR-224](0224-passphrase-file-read-into-a-fixed-buffer.md) | The passphrase file is read into a fixed buffer, no further than one byte past the longest file | Accepted | 2027-01-01 |
 | [ADR-225](0225-unread-link-waits-only-for-the-interface.md) | An unread link holds back only the interface's actions; a lower TX power stops a running band | Accepted | 2027-01-01 |
+| [ADR-226](0226-tx-level-kept-across-radiod-restarts.md) | radiod's shell keeps an upper bound of each band's TX level across radiod's restarts; an adopted band takes the higher of it and radiod's own level, or is stopped where it cannot know | Accepted | 2027-01-01 |

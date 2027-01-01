@@ -13,8 +13,8 @@ use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{self as config, Assessment, BandVerdict, Inputs, Mesh5Plan, Mesh24Plan};
 
 use crate::{
-    Applied, BandResult, BandSteps, Coverage, Desired, Ipv6, Joined, MeshLink, MeshNolearn,
-    Observed, Plan, Ran, Reading, Readings, UnitState, plan,
+    Applied, BandResult, BandSteps, Coverage, Desired, Ipv6, Joined, LevelBound, LevelBoundReading,
+    MeshLink, MeshNolearn, Observed, Plan, Ran, Reading, Readings, UnitState, plan,
 };
 
 /// The index of a band's interface in the tests.
@@ -158,6 +158,13 @@ pub const fn joined(tx_power: Reading<TxLevel>, nolearn: Reading<MeshNolearn>) -
         tx_power,
         nolearn,
     })
+}
+
+/// What the shell read of the TX power bound it kept for a band (ADR-226): at most `dbm` on the
+/// interface with index `interface`.
+#[must_use]
+pub const fn level_bound(interface: IfIndex, dbm: u8) -> LevelBoundReading {
+    LevelBoundReading::Read(Some(LevelBound::new(interface, TxLevel::from_dbm(dbm))))
 }
 
 /// Readings of a band's link and unit, nothing else read.
