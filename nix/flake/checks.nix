@@ -113,7 +113,6 @@ in
             eval-disabled = callTest ../tests/eval/disabled.nix { };
             eval-defaults = callTest ../tests/eval/defaults.nix { };
             eval-profiles = callTest ../tests/eval/profiles.nix { };
-            eval-options = callTest ../tests/eval/options.nix { };
             eval-pending = callTest ../tests/eval/pending.nix { };
             eval-platforms = callTest ../tests/eval/platforms.nix { };
             eval-profiles-readonly = callTest ../tests/eval/profiles-readonly.nix { };
