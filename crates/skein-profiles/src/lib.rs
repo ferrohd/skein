@@ -18,9 +18,10 @@ pub mod fixtures;
 mod profile;
 
 pub use profile::{
-    AllowedPairs, BandLimits, BatmanTimers, CallsignId, ChannelSelection, Dfs, EncryptedTraffic,
-    Gateway, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings, PROFILES_PATH,
-    PowerLimits, Profile, ProfileError, ProfileFileError, Regdb, RssiThreshold, ShippedProfiles,
+    AllowedPairs, BandLimits, BandUse, BatmanTimers, CallsignId, ChannelSelection, Dfs,
+    EncryptedTraffic, Gateway, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings,
+    PROFILES_PATH, PowerLimits, Profile, ProfileError, ProfileFileError, Regdb, RssiThreshold,
+    ShippedProfiles,
 };
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;

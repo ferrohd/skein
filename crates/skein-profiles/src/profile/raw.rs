@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `profiles.json` as serde reads it: one type for each object Nix writes, and the field helpers.
-//! Only these types deserialize, so the domain types, which hold data Nix checked (ADR-076), come
+//! `profiles.json` as serde reads it: one type for each object Nix writes, and the field helpers;
+//! and [`RawDfs`], the two fields of a band's object that [`super::Dfs`] is made of, which the
+//! bands' conversions gather (serde's `flatten` does not go with `deny_unknown_fields`). Only the
+//! objects' types deserialize, so the domain types, which hold data Nix checked (ADR-076), come
 //! only from [`super::ShippedProfiles::from_json`]. Each domain type converts its raw type next to
 //! its own definition.
 
@@ -71,6 +73,14 @@ pub(super) struct RawMesh5 {
     pub(super) max_eirp_dbm: Option<Dbm>,
     #[serde(default)]
     pub(super) max_conducted_dbm: Option<Dbm>,
+    pub(super) dfs: bool,
+    pub(super) cac_s: u64,
+}
+
+/// A band's `dfs` and `cacS` (05 §2.1), which its object holds side by side: `cacS` means nothing
+/// without `dfs`. Not deserialized: each band's conversion gathers the two, and [`super::Dfs`] is
+/// made of them.
+pub(super) struct RawDfs {
     pub(super) dfs: bool,
     pub(super) cac_s: u64,
 }

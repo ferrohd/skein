@@ -5,7 +5,7 @@
 //! proof's constructor is private to this module, so [`mesh5`] is the only way to one.
 
 use skein_common::radio::{Band, Mounting};
-use skein_profiles::Profile;
+use skein_profiles::{BandUse, Profile};
 
 use super::verdict::DownReason;
 
@@ -42,10 +42,12 @@ pub(super) const fn mesh24(
     mounting: Option<Mounting>,
     profile: &Profile,
 ) -> Result<(), DownReason> {
-    match mounting {
-        None => Ok(()),
-        Some(mounting) if profile.mountings().allows(mounting, Band::Mesh24) => Ok(()),
-        Some(mounting) => Err(DownReason::MountingForbids(mounting)),
+    let Some(mounting) = mounting else {
+        return Ok(());
+    };
+    match profile.mountings().band_use(mounting, Band::Mesh24) {
+        BandUse::Allowed => Ok(()),
+        BandUse::Forbidden => Err(DownReason::MountingForbids(mounting)),
     }
 }
 
@@ -59,9 +61,10 @@ pub(super) const fn mesh5(
         None => Err(DownReason::MountingUnset),
         // 5470–5725 MHz: "use for UAS ... not permitted" (05 §3.2), whatever a profile's table says.
         Some(Mounting::Uas) => Err(DownReason::MountingForbids(Mounting::Uas)),
-        Some(Mounting::Ground) if profile.mountings().allows(Mounting::Ground, Band::Mesh5) => {
-            Ok(Ground::new())
-        }
-        Some(Mounting::Ground) => Err(DownReason::MountingForbids(Mounting::Ground)),
+        Some(Mounting::Ground) => match profile.mountings().band_use(Mounting::Ground, Band::Mesh5)
+        {
+            BandUse::Allowed => Ok(Ground::new()),
+            BandUse::Forbidden => Err(DownReason::MountingForbids(Mounting::Ground)),
+        },
     }
 }

@@ -15,7 +15,7 @@ use skein_common::units::Dbm;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use super::raw::{RawMesh5, RawMesh24};
+use super::raw::{RawDfs, RawMesh5, RawMesh24};
 
 /// How the operating `mesh5` pair is chosen (05 §3.4). The text form is the name in the profile
 /// data.
@@ -51,6 +51,22 @@ pub enum Dfs {
         /// Channel availability check duration.
         cac: Duration,
     },
+}
+
+/// The profile data's `dfs` and `cacS`: `cacS` is the check's length with DFS on, and ignored
+/// without it. Every value Nix's type allows is taken, a zero `cacS` with DFS on too: A2 is Nix's
+/// check, not the parse's (ADR-076).
+impl From<RawDfs> for Dfs {
+    fn from(raw: RawDfs) -> Self {
+        let RawDfs { dfs, cac_s } = raw;
+        if dfs {
+            Self::On {
+                cac: Duration::from_secs(cac_s),
+            }
+        } else {
+            Self::Off
+        }
+    }
 }
 
 /// A band's EIRP limit (`maxEirpDbm`, 05 §2.1): the name of the first argument of
@@ -127,24 +143,16 @@ pub struct BandLimits {
 }
 
 impl BandLimits {
-    /// From the profile fields `maxEirpDbm`, `maxConductedDbm`, `dfs` and `cacS`; `cacS` has no
-    /// meaning without DFS. Each limit is named by its type, as in [`PowerLimits::new`], so the
-    /// two cannot be swapped.
+    /// From the profile fields `maxEirpDbm`, `maxConductedDbm`, and `dfs` with `cacS`. Each limit
+    /// is named by its type, as in [`PowerLimits::new`], so the two cannot be swapped.
     const fn from_fields(
         max_eirp: Option<MaxEirp>,
         max_conducted: Option<MaxConducted>,
-        dfs: bool,
-        cac_s: u64,
+        dfs: Dfs,
     ) -> Self {
         Self {
             power: PowerLimits::new(max_eirp, max_conducted),
-            dfs: if dfs {
-                Dfs::On {
-                    cac: Duration::from_secs(cac_s),
-                }
-            } else {
-                Dfs::Off
-            },
+            dfs,
         }
     }
 
@@ -209,8 +217,7 @@ impl From<RawMesh24> for Mesh24Band {
             limits: BandLimits::from_fields(
                 max_eirp_dbm.map(MaxEirp),
                 max_conducted_dbm.map(MaxConducted),
-                dfs,
-                cac_s,
+                RawDfs { dfs, cac_s }.into(),
             ),
         }
     }
@@ -312,8 +319,7 @@ impl From<RawMesh5> for Mesh5Band {
             limits: BandLimits::from_fields(
                 max_eirp_dbm.map(MaxEirp),
                 max_conducted_dbm.map(MaxConducted),
-                dfs,
-                cac_s,
+                RawDfs { dfs, cac_s }.into(),
             ),
         }
     }
