@@ -69,6 +69,32 @@ pub fn percent(pct: f64) -> Percent {
     }
 }
 
+/// The finite number `value`.
+///
+/// # Panics
+/// If `value` is not finite, at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn finite(value: f64) -> crate::units::Finite {
+    match crate::units::Finite::try_from(value) {
+        Ok(finite) => finite,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// A fraction of `value`, 0 to 1.
+///
+/// # Panics
+/// If `value` is no fraction (below 0, above 1, not finite), at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn fraction(value: f64) -> crate::units::Fraction {
+    match crate::units::Fraction::try_from(value) {
+        Ok(fraction) => fraction,
+        Err(e) => panic!("{e}"),
+    }
+}
+
 /// Event `kind` played at `at` on `on`, a node or a link, and on `band` alone if its row names one:
 /// as `events.csv`'s reader reads it ([`Played::read`]).
 ///

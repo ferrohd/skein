@@ -165,6 +165,65 @@ fn a_share_is_a_finite_percentage_of_0_or_more(#[case] pct: f64, #[case] valid: 
     );
 }
 
+#[rstest]
+#[case::zero(0.0, true)]
+#[case::the_largest(f64::MAX, true)]
+#[case::the_smallest(f64::MIN, true)]
+#[case::not_a_number(f64::NAN, false)]
+#[case::infinite(f64::INFINITY, false)]
+#[case::negative_infinity(f64::NEG_INFINITY, false)]
+fn a_finite_number_is_any_but_infinity_and_nan(#[case] value: f64, #[case] valid: bool) {
+    assert_eq!(
+        Finite::try_from(value).ok().map(Finite::get),
+        valid.then_some(value)
+    );
+}
+
+#[test]
+fn a_number_that_is_not_finite_is_refused_by_its_range() {
+    assert_eq!(
+        Finite::try_from(f64::INFINITY).map_err(|e| e.to_string()),
+        Err("inf is not a finite number".to_owned())
+    );
+}
+
+#[rstest]
+#[case::none(0.0, true)]
+#[case::half(0.5, true)]
+#[case::all(1.0, true)]
+#[case::below_none(-0.001, false)]
+#[case::above_all(1.001, false)]
+#[case::not_a_number(f64::NAN, false)]
+#[case::infinite(f64::INFINITY, false)]
+fn a_fraction_is_0_to_1(#[case] value: f64, #[case] valid: bool) {
+    assert_eq!(
+        Fraction::try_from(value).ok().map(Fraction::get),
+        valid.then_some(value)
+    );
+}
+
+#[test]
+fn a_fraction_out_of_range_is_refused_by_its_range() {
+    assert_eq!(
+        Fraction::try_from(1.5).map_err(|e| e.to_string()),
+        Err("1.5 is not a fraction of 0 to 1".to_owned())
+    );
+}
+
+#[rstest]
+#[case::none_of_three(0, 3, Some(0.0))]
+#[case::two_of_three(2, 3, Some(2.0 / 3.0))]
+#[case::all_of_one(1, 1, Some(1.0))]
+#[case::more_than_the_whole(4, 3, None)]
+fn a_fraction_of_counts_is_their_quotient_if_the_part_is_no_more_than_the_whole(
+    #[case] part: usize,
+    #[case] whole: usize,
+    #[case] expected: Option<f64>,
+) {
+    let whole = NonZeroUsize::new(whole).expect("a whole");
+    assert_eq!(Fraction::of(part, whole).map(Fraction::get), expected);
+}
+
 #[test]
 fn a_share_below_0_is_refused_by_its_range() {
     assert_eq!(

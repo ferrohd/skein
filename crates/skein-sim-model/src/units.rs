@@ -7,7 +7,7 @@
 //! parser reports a bad value of a scenario file at its position.
 
 use std::fmt;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -62,6 +62,12 @@ pub(crate) enum Quantity {
     /// [`Percent`]: a share.
     #[strum(to_string = "a share of 0 % or more")]
     Percent,
+    /// [`Fraction`].
+    #[strum(to_string = "a fraction of 0 to 1")]
+    Fraction,
+    /// [`Finite`]: a sample's value.
+    #[strum(to_string = "a finite number")]
+    Finite,
 }
 
 impl Quantity {
@@ -69,11 +75,12 @@ impl Quantity {
     const fn admits(self, value: f64) -> bool {
         value.is_finite()
             && match self {
-                Self::Meters => true,
+                Self::Meters | Self::Finite => true,
                 Self::Height | Self::Distance | Self::Shadowing | Self::Percent => value >= 0.0,
                 Self::Spacing | Self::Speed | Self::PathLossExponent | Self::Rate => value > 0.0,
                 Self::Latitude => value.abs() <= 90.0,
                 Self::Longitude => value.abs() <= 180.0,
+                Self::Fraction => value >= 0.0 && value <= 1.0,
             }
     }
 
@@ -522,6 +529,70 @@ impl TryFrom<f64> for Percent {
 impl fmt::Display for Percent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} %", self.0)
+    }
+}
+
+/// A finite number in a metric's unit: a sample's value as a plot draws it, the infinite ones
+/// apart (a reroute without recovery).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Finite(f64);
+
+impl Finite {
+    /// `value`, if it is finite: the check of every constructor.
+    const fn new(value: f64) -> Result<Self, RealError> {
+        match Quantity::Finite.check(value) {
+            Ok(value) => Ok(Self(value)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The value.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Finite {
+    type Error = RealError;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+/// A part of a whole, 0 to 1: the share of a plot's samples that are yes, or at most a value.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Fraction(f64);
+
+impl Fraction {
+    /// `fraction`, if it is one: the check of every constructor.
+    const fn new(fraction: f64) -> Result<Self, RealError> {
+        match Quantity::Fraction.check(fraction) {
+            Ok(fraction) => Ok(Self(fraction)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `part` of `whole`, if it is no more than it: each counted exactly up to 2^53.
+    #[must_use]
+    pub(crate) fn of(part: usize, whole: NonZeroUsize) -> Option<Self> {
+        let count = |n: usize| count_f64(u64::try_from(n).unwrap_or(u64::MAX));
+        (part <= whole.get()).then(|| Self(count(part) / count(whole.get())))
+    }
+
+    /// The value.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Fraction {
+    type Error = RealError;
+
+    fn try_from(fraction: f64) -> Result<Self, Self::Error> {
+        Self::new(fraction)
     }
 }
 

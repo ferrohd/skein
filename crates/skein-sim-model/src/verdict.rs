@@ -14,7 +14,8 @@ use thiserror::Error;
 
 use crate::records::{Measurements, PlayedEvent};
 use crate::scenario::{
-    Aggregation, Assert, Bounded, EventKind, FlowName, RateMetric, Run, Threshold, TrendMetric,
+    Aggregation, Assert, Bounded, EventKind, FlowName, RateMetric, Run, Threshold, TrafficKind,
+    TrendMetric,
 };
 
 mod radio;
@@ -25,6 +26,7 @@ mod statistics;
 pub(crate) mod test_support;
 
 pub(crate) use samples::{marks, numbers};
+pub(crate) use statistics::share_of_yes;
 pub use statistics::{Numbers, YesNo};
 
 /// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
@@ -52,17 +54,27 @@ impl Window {
     }
 }
 
-/// An assert, judged.
+/// An assert, judged: only [`judge`] makes one, so its verdicts are those of its samples. Its fields
+/// are the crate's:
+///
+/// ```compile_fail,E0451
+/// use skein_sim_model::scenario::Assert;
+/// use skein_sim_model::verdict::{Judgement, Window};
+///
+/// fn forged<'r>(assert: &'r Assert, window: Window, judged: &Judgement<'r>) -> Judgement<'r> {
+///     Judgement { assert, window, ..judged.clone() }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Judgement<'r> {
     /// The assert.
-    pub assert: &'r Assert,
+    pub(crate) assert: &'r Assert,
     /// Its window in the run, which ends when the measurements do.
-    pub window: Window,
+    pub(crate) window: Window,
     /// Its metric with its samples in its window, of the metric's nature.
     pub(crate) judged: Judged<'r>,
     /// Each threshold, in the assert's order, with its verdict.
-    pub verdicts: NonEmpty<(Threshold, Verdict)>,
+    pub(crate) verdicts: NonEmpty<(Threshold, Verdict)>,
 }
 
 /// An assert's metric with its samples, of one nature: numbers of a metric of numbers, yes or no of
@@ -85,7 +97,25 @@ pub(crate) enum Judged<'r> {
     },
 }
 
-impl Judgement<'_> {
+impl<'r> Judgement<'r> {
+    /// The assert.
+    #[must_use]
+    pub const fn assert(&self) -> &'r Assert {
+        self.assert
+    }
+
+    /// Its window in the run, which ends when the measurements do.
+    #[must_use]
+    pub const fn window(&self) -> Window {
+        self.window
+    }
+
+    /// Each threshold, in the assert's order, with its verdict.
+    #[must_use]
+    pub const fn verdicts(&self) -> &NonEmpty<(Threshold, Verdict)> {
+        &self.verdicts
+    }
+
     /// How many samples its metric had in its window.
     #[must_use]
     pub fn count(&self) -> u64 {
@@ -301,17 +331,18 @@ pub(crate) fn alike(run: &Run, other: &Run) -> Result<(), Misfit> {
     if !run.nodes().keys().eq(other.nodes().keys()) {
         return Err(Misfit::Nodes);
     }
-    let flows = |run: &Run| {
-        run.traffic()
-            .iter()
-            .map(|flow| (flow.name().clone(), flow.traffic().kind()))
-            .collect::<Vec<_>>()
-    };
-    if flows(run) == flows(other) {
+    if flows(run).eq(flows(other)) {
         Ok(())
     } else {
         Err(Misfit::Flows)
     }
+}
+
+/// Each of `run`'s flows by its name and kind, in order: what [`alike`] compares.
+fn flows(run: &Run) -> impl Iterator<Item = (&FlowName, TrafficKind)> {
+    run.traffic()
+        .iter()
+        .map(|flow| (flow.name(), flow.traffic().kind()))
 }
 
 /// Why another scenario's asserts cannot judge a run.

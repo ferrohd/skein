@@ -4,10 +4,11 @@
 //! An aggregation of a metric's samples (ADR-127): the mean, the extremes and the nearest-rank
 //! percentiles of numbers, the share of yes among yes-or-no samples, and the count of either.
 
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use crate::scenario::{Percentile, RateAggregation, TrendAggregation};
-use crate::units::count_f64;
+use crate::units::{Fraction, count_f64};
 
 /// A trend's samples: numbers in the metric's unit; an infinite one never ended (a reroute without
 /// recovery).
@@ -65,15 +66,21 @@ impl YesNo {
         if self.0.is_empty() {
             return None;
         }
-        let n = count_f64(self.count());
-        Some(match aggregation {
-            RateAggregation::Count => n,
+        match aggregation {
+            RateAggregation::Count => Some(count_f64(self.count())),
             RateAggregation::Rate => {
                 let yes = self.0.iter().filter(|&&(_, yes)| yes).count();
-                count_f64(u64::try_from(yes).unwrap_or(u64::MAX)) / n
+                share_of_yes(yes, self.0.len()).map(Fraction::get)
             }
-        })
+        }
     }
+}
+
+/// The share of yes among `all` marks, `yes` of them: the `rate` of a metric's marks, and what a
+/// plot draws of each bucket's (`plot::shares`), so the two never differ. `None` without marks, or
+/// with more yes than marks.
+pub(crate) fn share_of_yes(yes: usize, all: usize) -> Option<Fraction> {
+    Fraction::of(yes, NonZeroUsize::new(all)?)
 }
 
 /// The nearest-rank percentile `p` of `values`: the ⌈N·n/100⌉-th smallest; `None` if there are
