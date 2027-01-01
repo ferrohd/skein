@@ -17,8 +17,7 @@
 {
   pkgs,
   lib,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
   cycles ? [
     "reboot"
@@ -87,18 +86,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-reboot";
-  imports = [ ../lib/defaults.nix ];
-  nodes.machine = {
-    imports = [
-      simhostModule
-      ../lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
-  };
+  imports = [ (simTest nodeSystem) ];
 
   testScript = import ../lib/script.nix ./sim-reboot.py {
     scenario = "${scenario}";

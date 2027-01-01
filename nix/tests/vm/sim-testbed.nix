@@ -7,8 +7,7 @@
 # radios, and every run starts from fresh radios and fresh containers. Script: sim-testbed.py.
 {
   pkgs,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
 }:
 let
@@ -34,17 +33,8 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-testbed";
-  imports = [ ./lib/defaults.nix ];
+  imports = [ (simTest nodeSystem) ];
   nodes.machine = {
-    imports = [
-      simhostModule
-      ./lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
     # lsattr, to see the flag NixOS sets on each container root's /var/empty.
     environment.systemPackages = [ pkgs.e2fsprogs ];
   };

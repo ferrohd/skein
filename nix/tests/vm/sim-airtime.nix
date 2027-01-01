@@ -7,8 +7,7 @@
 # as the nodes send no IPv6 (ADR-180, S2.24). Script: sim-airtime.py.
 {
   pkgs,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
 }:
 let
@@ -54,18 +53,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-airtime";
-  imports = [ ./lib/defaults.nix ];
-  nodes.machine = {
-    imports = [
-      simhostModule
-      ./lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
-  };
+  imports = [ (simTest nodeSystem) ];
 
   testScript = import ./lib/script.nix ./sim-airtime.py {
     scenario = "${scenario}";

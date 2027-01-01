@@ -10,8 +10,7 @@
 # sim-traffic.py.
 {
   pkgs,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
 }:
 let
@@ -151,17 +150,8 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-traffic";
-  imports = [ ./lib/defaults.nix ];
+  imports = [ (simTest nodeSystem) ];
   nodes.machine = {
-    imports = [
-      simhostModule
-      ./lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
     # hwsim's counters of each radio (d_tx_failed).
     environment.systemPackages = [ pkgs.ethtool ];
   };

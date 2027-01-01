@@ -12,8 +12,7 @@
 {
   pkgs,
   lib,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
   # The chain's nodes, 3 to 9 (k = 2 to 8, ADR-195).
   size ? 5,
@@ -27,17 +26,8 @@
 assert lib.assertMsg (size >= 3 && size <= 9) "sim-chain-k: a chain of 3 to 9 nodes (ADR-195)";
 pkgs.testers.runNixOSTest {
   name = "sim-chain-k";
-  imports = [ ../lib/defaults.nix ];
+  imports = [ (simTest nodeSystem) ];
   nodes.machine = {
-    imports = [
-      simhostModule
-      ../lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
     # Up to nine node containers and the flow: sim-library holds five in 4 cores and 4 GiB.
     virtualisation = {
       cores = lib.mkForce 4;
