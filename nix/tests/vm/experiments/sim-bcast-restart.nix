@@ -23,8 +23,7 @@
 {
   pkgs,
   lib,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
   # The runs to make, by name; all of them by default.
   only ? null,
@@ -170,17 +169,8 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-bcast-restart";
-  imports = [ ../lib/defaults.nix ];
+  imports = [ (simTest nodeSystem) ];
   nodes.machine = {
-    imports = [
-      simhostModule
-      ../lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
     environment.systemPackages = [ pkgs.tcpdump ];
   };
 

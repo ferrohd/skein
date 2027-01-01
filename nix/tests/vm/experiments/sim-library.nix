@@ -8,8 +8,7 @@
 {
   pkgs,
   lib,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
   size ? 5,
   # The library; another directory runs a subset or a changed copy, e.g. a planted bug.
@@ -17,17 +16,8 @@
 }:
 pkgs.testers.runNixOSTest {
   name = "sim-library";
-  imports = [ ../lib/defaults.nix ];
+  imports = [ (simTest nodeSystem) ];
   nodes.machine = {
-    imports = [
-      simhostModule
-      ../lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
     # Five node containers: sim-band-gain (#385) held four in 4 cores and 3 GiB.
     virtualisation = {
       cores = lib.mkForce 4;

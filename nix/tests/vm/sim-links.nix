@@ -6,8 +6,7 @@
 # configuration cuts the pairs of a band that is down (ADR-130). Script: sim-links.py.
 {
   pkgs,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
 }:
 let
@@ -58,18 +57,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-links";
-  imports = [ ./lib/defaults.nix ];
-  nodes.machine = {
-    imports = [
-      simhostModule
-      ./lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
-  };
+  imports = [ (simTest nodeSystem) ];
 
   testScript = import ./lib/script.nix ./sim-links.py {
     scenario = "${scenario}/scenario.toml";

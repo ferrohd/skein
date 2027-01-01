@@ -8,8 +8,7 @@
 {
   pkgs,
   lib,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
 }:
 let
@@ -84,18 +83,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-power";
-  imports = [ ./lib/defaults.nix ];
-  nodes.machine = {
-    imports = [
-      simhostModule
-      ./lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
-  };
+  imports = [ (simTest nodeSystem) ];
 
   testScript = import ./lib/script.nix ./sim-power.py {
     scenario = "${scenario}";

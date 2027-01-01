@@ -6,8 +6,7 @@
 # and EUD 1 pings EUD 7. Script: mesh-3.py.
 {
   pkgs,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
 }:
 let
@@ -36,18 +35,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "mesh-3";
-  imports = [ ./lib/defaults.nix ];
-  nodes.machine = {
-    imports = [
-      simhostModule
-      ./lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
-  };
+  imports = [ (simTest nodeSystem) ];
 
   testScript = import ./lib/script.nix ./mesh-3.py {
     scenario = "${scenario}";

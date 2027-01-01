@@ -38,6 +38,8 @@
         skeinModule = self.nixosModules.skein;
         kernelModule = self.nixosModules.linux-skein;
         simhostModule = self.nixosModules.simhost;
+        # The simulator's VM tests' shared module, a function of the node system.
+        simTest = import ../tests/vm/lib/sim.nix { simhostModule = self.nixosModules.simhost; };
         hosts = self.nixosConfigurations;
         simNode = self.nixosConfigurations.sim-node;
         nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;

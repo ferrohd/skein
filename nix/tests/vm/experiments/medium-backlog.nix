@@ -16,8 +16,7 @@
 # (nix/flake/experiments.nix).
 {
   pkgs,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
 }:
 let
@@ -147,17 +146,8 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "medium-backlog";
-  imports = [ ../lib/defaults.nix ];
+  imports = [ (simTest nodeSystem) ];
   nodes.machine = {
-    imports = [
-      simhostModule
-      ../lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
     # hwsim's counters of each radio (d_tx_dropped).
     environment.systemPackages = [ pkgs.ethtool ];
   };

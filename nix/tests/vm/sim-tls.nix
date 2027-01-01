@@ -5,8 +5,7 @@
 # and captures at the EUDs show what crossed the mesh. Script: sim-tls.py.
 {
   pkgs,
-  skeinSim,
-  simhostModule,
+  simTest,
   nodeSystem,
 }:
 let
@@ -69,17 +68,8 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-tls";
-  imports = [ ./lib/defaults.nix ];
+  imports = [ (simTest nodeSystem) ];
   nodes.machine = {
-    imports = [
-      simhostModule
-      ./lib/simhost-size.nix
-    ];
-    skein.simhost = {
-      enable = true;
-      package = skeinSim;
-      inherit nodeSystem;
-    };
     environment.systemPackages = [
       pkgs.ethtool
       pkgs.tcpdump
