@@ -1185,23 +1185,30 @@ fn a_uas_node_never_runs_mesh5_whatever_the_profile_table_says() {
     );
 }
 
-/// A4 for `mesh24` (05 §5.4): with a mounting, the profile's table decides; without one, the band
-/// runs.
+/// A4 for `mesh24` (05 §5.4): with a mounting, its own class's entry of the profile's table
+/// decides, whatever the other class's says; without one, the band runs.
 #[rstest]
-#[case::ground(
+#[case::ground_forbidden(
     Some(Mounting::Ground),
+    (false, true),
     Err(DownReason::MountingForbids(Mounting::Ground))
 )]
-#[case::uas(Some(Mounting::Uas), Err(DownReason::MountingForbids(Mounting::Uas)))]
-#[case::unset(None, Ok(()))]
+#[case::ground_allowed_where_uas_is_not(Some(Mounting::Ground), (true, false), Ok(()))]
+#[case::uas_forbidden(
+    Some(Mounting::Uas),
+    (true, false),
+    Err(DownReason::MountingForbids(Mounting::Uas))
+)]
+#[case::uas_allowed_where_ground_is_not(Some(Mounting::Uas), (false, true), Ok(()))]
+#[case::unset(None, (false, false), Ok(()))]
 fn the_profile_table_decides_mesh24_for_a_mounted_node(
     #[case] mounting: Option<Mounting>,
+    #[case] (ground, uas): (bool, bool),
     #[case] mesh24: Outcome,
 ) {
     let mut profiles: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
-    for class in ["ground", "uas"] {
-        profiles["etsi"]["mountings"][class]["mesh24"] = Json::Bool(false);
-    }
+    profiles["etsi"]["mountings"]["ground"]["mesh24"] = Json::Bool(ground);
+    profiles["etsi"]["mountings"]["uas"]["mesh24"] = Json::Bool(uas);
     let node = match mounting {
         Some(mounting) => format!("{MESH}[node]\nid = 7\nmounting = \"{mounting}\"\n"),
         None => format!("{MESH}{NODE}"),

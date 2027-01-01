@@ -134,7 +134,7 @@ impl From<RawMountings> for Mountings {
 }
 
 impl Mountings {
-    /// Whether `mounting` may use `band`.
+    /// What the profile's table says of `mounting` on `band` (ADR-055).
     #[must_use]
     pub const fn band_use(&self, mounting: Mounting, band: Band) -> BandUse {
         let bands = match mounting {

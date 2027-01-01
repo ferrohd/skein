@@ -61,12 +61,10 @@ pub(super) const fn mesh5(
         None => Err(DownReason::MountingUnset),
         // 5470–5725 MHz: "use for UAS ... not permitted" (05 §3.2), whatever a profile's table says.
         Some(Mounting::Uas) => Err(DownReason::MountingForbids(Mounting::Uas)),
-        Some(Mounting::Ground) => {
-            let band_use = profile.mountings().band_use(Mounting::Ground, Band::Mesh5);
-            match band_use {
-                BandUse::Allowed => Ok(Ground::new()),
-                BandUse::Forbidden => Err(DownReason::MountingForbids(Mounting::Ground)),
-            }
-        }
+        Some(Mounting::Ground) => match profile.mountings().band_use(Mounting::Ground, Band::Mesh5)
+        {
+            BandUse::Allowed => Ok(Ground::new()),
+            BandUse::Forbidden => Err(DownReason::MountingForbids(Mounting::Ground)),
+        },
     }
 }

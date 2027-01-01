@@ -177,20 +177,31 @@ fn with_dfs(band: Band, dfs: bool, cac_s: u64) -> Value {
 }
 
 /// 05 §2.1: `cacS` is the check's length with DFS on and counts for nothing without it. ADR-076:
-/// what Nix's type allows is read, a zero CAC with DFS on too (A2 is Nix's check).
+/// what Nix's type allows is read, a zero CAC with DFS on too (A2 is Nix's check), up to Nix's
+/// largest integer and past it to the parse's.
 #[rstest]
 #[case::off(false, 0, Dfs::Off)]
 #[case::off_with_a_cac(false, 60, Dfs::Off)]
 #[case::on_with_a_zero_cac(true, 0, Dfs::On { cac: Duration::ZERO })]
 #[case::on(true, 60, Dfs::On { cac: Duration::from_secs(60) })]
-#[case::on_with_the_longest_cac(true, u64::MAX, Dfs::On { cac: Duration::from_secs(u64::MAX) })]
+// Nix's largest integer: `types.ints.unsigned` is its signed 64-bit int, at least 0.
+#[case::on_with_the_longest_cac_nix_writes(
+    true,
+    i64::MAX.unsigned_abs(),
+    Dfs::On { cac: Duration::from_secs(i64::MAX.unsigned_abs()) }
+)]
+#[case::on_with_the_longest_cac_the_parse_takes(
+    true,
+    u64::MAX,
+    Dfs::On { cac: Duration::from_secs(u64::MAX) }
+)]
 fn a_bands_dfs_is_off_or_on_with_its_cac(
     #[case] dfs: bool,
     #[case] cac_s: u64,
     #[case] expected: Dfs,
     #[values(Band::Mesh24, Band::Mesh5)] band: Band,
 ) {
-    let shipped = parse(&with_dfs(band, dfs, cac_s)).expect("DFS data Nix allows parses");
+    let shipped = parse(&with_dfs(band, dfs, cac_s)).expect("the DFS data parses");
     assert_eq!(limits_of(etsi(&shipped), band).dfs(), expected);
 }
 
@@ -198,7 +209,10 @@ proptest! {
     /// ADR-076: no `dfs` and `cacS` Nix's type allows is refused at run time, and the CAC is kept
     /// to the second with DFS on.
     #[test]
-    fn every_dfs_and_cac_nix_allows_is_read(dfs in any::<bool>(), cac_s in any::<u64>()) {
+    fn every_dfs_and_cac_nix_allows_is_read(
+        dfs in any::<bool>(),
+        cac_s in 0..=i64::MAX.unsigned_abs(),
+    ) {
         for &band in Band::VARIANTS {
             let shipped = parse(&with_dfs(band, dfs, cac_s)).expect("DFS data Nix allows parses");
             let read = limits_of(etsi(&shipped), band).dfs();
