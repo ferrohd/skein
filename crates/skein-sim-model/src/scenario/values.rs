@@ -17,25 +17,13 @@ use std::str::FromStr;
 use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
-use skein_common::name::{TextForm, UnknownName};
+use skein_common::name::{TextForm, UnknownName, is_word_list};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 /// `NAME_MAX` (`include/uapi/linux/limits.h`): the longest scenario name, one path component of the
 /// report directory (08 §2.6); a flow's and an assert's file names are as long at most.
 pub(crate) const NAME_MAX_BYTES: usize = 255;
-
-/// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
-/// is safe in a path and reads the same everywhere. The rule of the scenario's names, its flows'
-/// and its asserts'.
-#[must_use]
-pub(crate) fn is_word_list(name: &str) -> bool {
-    name.split('-').all(|w| {
-        !w.is_empty()
-            && w.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    })
-}
 
 /// The scenario's name: lowercase letters and digits in words joined by single hyphens, at most
 /// 255 bytes. It names the report directory `sim/reports/<name>/` (08 §2.6). It is written as the
@@ -64,7 +52,7 @@ impl TryFrom<String> for ScenarioName {
     type Error = ScenarioNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        if name.len() <= NAME_MAX_BYTES && is_word_list(&name) {
+        if name.len() <= NAME_MAX_BYTES && is_word_list(name.as_bytes()) {
             Ok(Self(name))
         } else {
             Err(ScenarioNameError(name))
@@ -354,7 +342,7 @@ impl TryFrom<String> for FlowName {
     type Error = FlowNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        if name.len() <= FLOW_NAME_MAX_BYTES && is_word_list(&name) {
+        if name.len() <= FLOW_NAME_MAX_BYTES && is_word_list(name.as_bytes()) {
             Ok(Self(name))
         } else {
             Err(FlowNameError(name))

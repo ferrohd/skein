@@ -21,8 +21,10 @@ impl ApiPath {
     /// The route `path`.
     ///
     /// # Panics
-    /// If `path` is no route (see the type): in a constant, at compile time.
+    /// If `path` is no route (see the type): in a constant, at compile time; else at the caller's
+    /// line.
     #[must_use]
+    #[track_caller]
     pub const fn new(path: &'static str) -> Self {
         assert!(
             is_route(path.as_bytes()),
@@ -71,10 +73,14 @@ const fn is_route(bytes: &[u8]) -> bool {
 
 /// Whether every byte of `bytes` is a path character.
 const fn all_path_characters(bytes: &[u8]) -> bool {
-    match bytes {
-        [] => true,
-        [first, rest @ ..] => is_path_character(*first) && all_path_characters(rest),
+    let mut rest = bytes;
+    while let [first, after @ ..] = rest {
+        if !is_path_character(*first) {
+            return false;
+        }
+        rest = after;
     }
+    true
 }
 
 /// RFC 3986 §3.3's `pchar` without `pct-encoded`, and `/`: `unreserved`, `sub-delims`, `:`, `@`.

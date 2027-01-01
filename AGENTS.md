@@ -102,7 +102,7 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   A newtype is written out with std: an integer within a range has a private `NonZero` field where the range excludes 0
   (`num-nonzero`), an associated `RANGE` as the one source of its bounds, a `const fn new` and `TryFrom` with
   `serde(try_from)` (`NodeId`); in `skein-sim-model`, a name of lowercase words is a `String` newtype checked by a byte
-  limit and `scenario::values::is_word_list` (`ScenarioName`), a simulator quantity a finite `f64` newtype (`units`).
+  limit and `skein_common::name::is_word_list` (`ScenarioName`), a simulator quantity a finite `f64` newtype (`units`).
 - **Closed sets are enums, alternatives are enums with data** (`type-enum-states`): `Mounting { Ground, Uas }`; a
   `mesh5` pair is a proof that it is one of the pairs the profile allows (05 §3.2), not an enum, as profiles are data
   (ADR-076, #312); a type like

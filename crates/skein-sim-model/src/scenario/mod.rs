@@ -88,7 +88,7 @@ pub use values::{
     FlowNameError, NodeCount, NodeCountError, PROBE_SIZE, ResponseSize, ResponseSizeError,
     RouteFile, RouteFileError, ScenarioName, ScenarioNameError, TrafficKind,
 };
-pub(crate) use values::{NAME_MAX_BYTES, Names, default_name, is_word_list};
+pub(crate) use values::{NAME_MAX_BYTES, Names, default_name};
 
 /// A valid scenario: what to simulate, for how long, at which size by default.
 #[derive(Debug, Clone)]

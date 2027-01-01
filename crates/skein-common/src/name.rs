@@ -7,6 +7,9 @@
 //! tests. A failed parse is an [`UnknownName`] that says what was being parsed ([`TextForm`]).
 //! Other crates' enums use the same: [`UnknownName::of`], [`TextForm`], and in tests
 //! `testing::assert_text_forms` (feature `test-util`).
+//!
+//! And the one grammar of a name made of lowercase words, [`is_word_list`]: a task's name, a
+//! scenario's and its parts'.
 
 use thiserror::Error;
 
@@ -34,3 +37,33 @@ pub trait TextForm {
     /// What its values are, in [`UnknownName`]: `unknown mounting "x"`.
     const WHAT: &'static str;
 }
+
+/// Whether `bytes` is a word list: words of lowercase ASCII letters and digits, joined by single
+/// `-`s. No word is empty, so a list is not empty and has no leading, trailing or double `-`; a
+/// word may start with a digit (`24-reader`), as scenario names do (owner decision of 2027-01-01,
+/// #1007). Safe in a path, a span field and a label, and read the same everywhere. A `const fn`,
+/// so a name that is a literal is checked at compile time (skein-runtime's `TaskName`); a loop, so
+/// no input is too long for the stack.
+#[must_use]
+pub const fn is_word_list(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    loop {
+        // A word: one letter or digit at least, then any more.
+        let [b'a'..=b'z' | b'0'..=b'9', after @ ..] = rest else {
+            return false;
+        };
+        rest = after;
+        while let [b'a'..=b'z' | b'0'..=b'9', after @ ..] = rest {
+            rest = after;
+        }
+        // Then the end, or a dash and the next word.
+        match rest {
+            [] => return true,
+            [b'-', after @ ..] => rest = after,
+            [_, ..] => return false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -21,9 +21,10 @@ use std::num::NonZeroU8;
 use serde::Deserialize;
 use serde::de::{self, MapAccess, Unexpected, Visitor};
 use skein_common::identity::NodeId;
+use skein_common::name::is_word_list;
 use thiserror::Error;
 
-use super::values::{NAME_MAX_BYTES, is_word_list};
+use super::values::NAME_MAX_BYTES;
 use crate::ids::Seed;
 use crate::random::{Purpose, Stream};
 
@@ -37,7 +38,7 @@ impl TryFrom<String> for GroupName {
     type Error = GroupNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        if name.len() <= NAME_MAX_BYTES && is_word_list(&name) {
+        if name.len() <= NAME_MAX_BYTES && is_word_list(name.as_bytes()) {
             Ok(Self(name))
         } else {
             Err(GroupNameError(name))

@@ -16,7 +16,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use skein_common::identity::NodeId;
-use skein_common::name::{TextForm, UnknownName};
+use skein_common::name::{TextForm, UnknownName, is_word_list};
 use skein_common::non_empty::{NonEmpty, both};
 use skein_common::radio::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
@@ -24,7 +24,7 @@ use thiserror::Error;
 
 use super::events::EventKind;
 use super::traffic::FlowWindow;
-use super::values::{FlowName, NAME_MAX_BYTES, default_name, is_word_list};
+use super::values::{FlowName, NAME_MAX_BYTES, default_name};
 use crate::airtime::AirtimeCategory;
 
 pub(super) mod check;
@@ -136,7 +136,7 @@ impl TryFrom<String> for AssertName {
     type Error = AssertNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        if name.len() <= ASSERT_NAME_MAX_BYTES && is_word_list(&name) {
+        if name.len() <= ASSERT_NAME_MAX_BYTES && is_word_list(name.as_bytes()) {
             Ok(Self(name))
         } else {
             Err(AssertNameError(name))
