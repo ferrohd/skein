@@ -92,8 +92,12 @@ impl fmt::Display for TaskName {
 pub struct PanicMessage(Cow<'static, str>);
 
 impl PanicMessage {
+    /// What a panic says whose payload is no text (`panic_any` with another type): the message of
+    /// its task's end, and the `payload` of the panic hook's line.
+    pub(crate) const NOT_TEXT: &'static str = "a panic whose payload is no text";
+
     /// The message of a panic whose payload is `payload`: its text when it is one, as every
-    /// `panic!` with a message makes it, else a text that says it is none.
+    /// `panic!` with a message makes it, else [`NOT_TEXT`](Self::NOT_TEXT).
     pub(crate) fn of(payload: Box<dyn Any + Send>) -> Self {
         match payload.downcast::<String>() {
             Ok(text) => Self(Cow::Owned(*text)),
@@ -101,7 +105,7 @@ impl PanicMessage {
                 payload
                     .downcast_ref::<&'static str>()
                     .copied()
-                    .unwrap_or("a panic whose payload is no text"),
+                    .unwrap_or(Self::NOT_TEXT),
             )),
         }
     }

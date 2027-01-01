@@ -1,4 +1,4 @@
-# ADR-218 The daemons log at INFO unless `RUST_LOG` says otherwise
+# ADR-218 The daemons log at INFO unless `RUST_LOG` says otherwise **[Amended by ADR-229: item 2, `RUST_LOG`'s directives add to an INFO floor]**
 
 - **Status:** Accepted
 - **Date:** 2027-01-01
