@@ -1119,11 +1119,18 @@ fn every_image_config_error_kind_is_read_by_its_label_and_written_with_it() {
     assert_text_forms::<ImageConfigErrorKind>(&["image-config-missing", "image-config-unreadable"]);
 }
 
-#[test]
-fn an_image_configuration_missing_or_unreadable_is_refused_with_its_kind() {
+#[rstest]
+#[case::missing(|_: &Path| Ok(()), ImageConfigErrorKind::Missing)]
+#[case::a_directory_where_the_file_goes(
+    |dir: &Path| std::fs::create_dir(dir.join("defaults.toml")),
+    ImageConfigErrorKind::Unreadable
+)]
+fn an_image_configuration_that_cannot_be_read_is_refused_with_its_kind(
+    #[case] prepare: fn(&Path) -> io::Result<()>,
+    #[case] expected: ImageConfigErrorKind,
+) {
     let dir = tempfile::tempdir().expect("a directory");
-    let kind = || ImageConfig::load(dir.path()).err().map(|e| e.kind());
-    assert_eq!(kind(), Some(ImageConfigErrorKind::Missing));
-    std::fs::create_dir(dir.path().join("defaults.toml")).expect("a directory where it goes");
-    assert_eq!(kind(), Some(ImageConfigErrorKind::Unreadable));
+    prepare(dir.path()).expect("prepared");
+    let kind = ImageConfig::load(dir.path()).err().map(|e| e.kind());
+    assert_eq!(kind, Some(expected));
 }

@@ -49,13 +49,15 @@ impl LoadError {
             Self::Read { .. } => LoadErrorKind::Unreadable,
             Self::Invalid(invalid) => match invalid.error {
                 ScenarioError::Toml(_) => LoadErrorKind::TomlInvalid,
-                ScenarioError::Invalid(_) => LoadErrorKind::Invalid,
+                ScenarioError::Invalid(_) => LoadErrorKind::Inconsistent,
             },
         }
     }
 }
 
-/// The kinds of [`LoadError`]. The text form is the label.
+/// The kinds of [`LoadError`]; the text form is the label. Not its discriminants (ADR-216 item 1):
+/// an invalid file is told apart by its inner error, not TOML or values that do not fit, so the
+/// crate-private `ScenarioError`'s two kinds are variants here and no label is written twice.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,7 +70,7 @@ pub enum LoadErrorKind {
     TomlInvalid,
     /// Values that do not fit together.
     #[strum(to_string = "scenario-invalid")]
-    Invalid,
+    Inconsistent,
 }
 
 impl TextForm for LoadErrorKind {

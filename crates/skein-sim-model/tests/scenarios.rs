@@ -149,7 +149,7 @@ fn a_missing_route_file_is_reported_at_its_trajectory() {
          trajectory = { kind = \"route\", file = \"routes/nowhere.geojson\", speed_kmh = 5, height_m = 1 }\n",
     );
     let error = Scenario::load(&path).expect_err("no route file");
-    assert_eq!(error.kind(), LoadErrorKind::Invalid);
+    assert_eq!(error.kind(), LoadErrorKind::Inconsistent);
     let shown = error.to_string();
     assert!(
         shown.starts_with(&format!("{}:7:14: route file ", path.display())),

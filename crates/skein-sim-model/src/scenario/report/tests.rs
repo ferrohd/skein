@@ -38,7 +38,7 @@ fn every_load_error_kind_is_read_by_its_label_and_written_with_it() {
 #[case::an_unknown_key(format!("{HEAD}colour = \"blue\"\n"), LoadErrorKind::TomlInvalid)]
 #[case::a_node_twice(
     format!("{HEAD}{}{}", static_node(1, 0.0), static_node(1, 10.0)),
-    LoadErrorKind::Invalid
+    LoadErrorKind::Inconsistent
 )]
 fn a_text_that_is_no_scenario_is_refused_with_its_kind(
     #[case] text: String,
