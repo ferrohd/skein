@@ -34,7 +34,12 @@ let
       workspaceDependencies
       ;
   };
-  inherit (sources) src binarySrc closure;
+  inherit (sources)
+    src
+    binarySrc
+    exampleSrc
+    closure
+    ;
 
   cargoVendorDir = craneLib.vendorCargoDeps { inherit src; };
 
@@ -68,23 +73,51 @@ let
     }
   );
 
-  binary =
-    name:
+  # A release package of `crate` that `cargoExtraArgs` builds from `source`, on the binaries' dependency build.
+  buildFrom =
+    {
+      pname,
+      crate,
+      source,
+      cargoExtraArgs,
+    }:
     craneLib.buildPackage (
       commonArgs
       // {
-        src = binarySrc name;
-        inherit cargoArtifacts cargoVendorDir;
-        pname = name;
+        src = source;
+        inherit
+          cargoArtifacts
+          cargoVendorDir
+          pname
+          cargoExtraArgs
+          ;
         # The source is a derivation: crane would read its lock file (for the vendored dependencies) and its manifest
         # (for the description) at evaluation, an import from derivation. Both come from the tree instead.
-        cargoToml = ../../../crates + "/${name}/Cargo.toml";
-        cargoExtraArgs = binaryCargoArgs name;
+        cargoToml = ../../../crates + "/${crate}/Cargo.toml";
         doCheck = false;
       }
     );
+  binary =
+    name:
+    buildFrom {
+      pname = name;
+      crate = name;
+      source = binarySrc name;
+      cargoExtraArgs = binaryCargoArgs name;
+    };
 
   binaries = lib.genAttrs binaryNames binary;
+
+  # An example program of a crate, which a VM test runs; it builds the dependencies its dev-dependencies' features
+  # need beyond the binaries' dependency build.
+  example =
+    crate: name:
+    buildFrom {
+      pname = name;
+      inherit crate;
+      source = exampleSrc crate;
+      cargoExtraArgs = "--locked -p ${crate} --example ${name}";
+    };
 
   # Stable rustdoc only checks that a `compile_fail,E0599` doc test fails to compile, not that it fails with E0599,
   # so a snippet that fails for another reason (a typo, a privacy error) passes. RUSTC_BOOTSTRAP=1 makes rustdoc
@@ -103,6 +136,12 @@ in
       name = "skein-${commonArgs.version}";
       paths = lib.attrValues binaries;
     };
+  };
+
+  # Example programs the VM tests run; in no image.
+  examples = {
+    # The `wpa-supplicant` VM test times the `wpa_supplicant@` units' commands with it (ADR-192, ADR-223).
+    unit-job = example "skein-systemd" "unit-job";
   };
 
   checks =

@@ -236,12 +236,14 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   copy. Long rendered output (a report, a configuration file, a printout) is an `insta` snapshot, reviewed with `cargo
   insta review` and committed in `snapshots/`; short expectations stay inline. Test-only files have the names the binaries'
   Nix source leaves out (`testOnlyDirs`/`testOnlyFiles` in `nix/pkgs/rust/sources.nix`: `tests.rs`, `testing.rs`,
-  `fixtures.rs`, `examples.rs`, `fake_net.rs`, `recorded.rs`, `test_support.rs`, `tests/`, `fakes/`, `snapshots/`,
-  `proptest-regressions/`), so a change to them rebuilds no binary and no VM test; new unit tests go in a `tests.rs`
-  file, not an inline `mod tests` block (ADR-176). A production file holds no test-gated item but the declarations of
-  its test modules (`#[cfg(test)] mod tests;`, `#[cfg(any(test, feature = "test-util"))] pub mod testing;`): a test
-  helper goes in its module's `testing.rs` or `tests.rs`, an impl there keeping its callers, a derive only tests use
-  becomes an impl there, and no test function sits outside them (kept by review, ADR-221).
+  `fixtures.rs`, `examples.rs`, `fake_net.rs`, `recorded.rs`, `test_support.rs`, `tests/`, `fakes/`, `examples/`,
+  `snapshots/`, `proptest-regressions/`), so a change to them rebuilds no binary and no VM test, but for an example
+  program in `examples/`, which rebuilds itself and the VM test that runs it (`rust.examples`); new unit tests go in a
+  `tests.rs` file, not an inline `mod tests` block (ADR-176). A production file holds no test-gated item but the
+  declarations of its test modules (`#[cfg(test)] mod tests;`,
+  `#[cfg(any(test, feature = "test-util"))] pub mod testing;`): a test helper goes in its module's `testing.rs` or
+  `tests.rs`, an impl there keeping its callers, a derive only tests use becomes an impl there, and no test function
+  sits outside them (kept by review, ADR-221).
 - **Comments** explain why, not what. A number in a comment cites its source (§, ADR, measurement and date); counts
   that go stale ("all 4 crates") stay out.
 
