@@ -1,0 +1,4 @@
+{
+  "mesh24": "wpa_supplicant@mesh24.service",
+  "mesh5": "wpa_supplicant@mesh5.service"
+}

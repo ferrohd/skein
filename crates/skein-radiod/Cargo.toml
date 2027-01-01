@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-radiod"
+description = "Skein's radio daemon: the shell around skein-radio-core, a level-triggered reconciler (ADR-175)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# A binary (ADR-175 item 8): nothing depends on it, so it has no list in `nix/rust.nix` (ADR-188 item 2).
+[dependencies]
+skein-api.workspace = true
+skein-common.workspace = true
+skein-config.workspace = true
+skein-radio-core.workspace = true
+skein-runtime.workspace = true
+skein-systemd.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+rstest.workspace = true
+serde_json.workspace = true
+skein-api = { workspace = true, features = ["test-util"] }
+skein-common = { workspace = true, features = ["test-util"] }
+skein-config = { workspace = true, features = ["test-util"] }
+skein-radio-core = { workspace = true, features = ["test-util"] }
+skein-runtime = { workspace = true, features = ["test-util"] }
+skein-systemd = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = [
+  "macros",
+  "rt",
+  "sync",
+  "test-util",
+  "time",
+] }
+tracing-subscriber = { workspace = true, features = ["fmt", "std"] }

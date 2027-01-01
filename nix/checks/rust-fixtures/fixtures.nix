@@ -53,6 +53,13 @@ in
       };
   }
   {
+    # Each band's wpa_supplicant unit as radios.nix names it, which radiod reads and starts (ADR-186
+    # item 1, 03 §5): radiod's test holds its own names to these.
+    path = "crates/skein-radiod/tests/fixtures/supplicant-units.json";
+    format = "json";
+    generated = prettyJson "supplicant-units.json" nixosConfiguration.config.skein.radios.supplicantUnits;
+  }
+  {
     path = "crates/skein-profiles/tests/fixtures/profiles.json";
     format = "json";
     generated = prettyJson "profiles.json" (

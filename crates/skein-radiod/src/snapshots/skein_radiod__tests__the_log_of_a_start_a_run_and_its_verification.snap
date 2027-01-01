@@ -1,0 +1,16 @@
+---
+source: crates/skein-radiod/src/tests.rs
+expression: "radiods.join(\"\\n\")"
+---
+ INFO skein_radiod::shell: configuration loaded revision=15376c483efe41316a493403491f8fa2fd2236d0aafd356642f300b70dc7aa0e
+DEBUG skein_radiod::shell: step outcome=observe wake=start
+ INFO skein_radiod::shell: plan outcome=planned band=mesh24 action=create-interface: not-present
+ INFO skein_radiod::shell: plan outcome=planned band=mesh24 action=ipv6-off: new-interface
+ INFO skein_radiod::shell: plan outcome=planned band=mesh5 action=create-interface: not-present
+ INFO skein_radiod::shell: plan outcome=planned band=mesh5 action=ipv6-off: new-interface
+ WARN skein_radiod::shell: an action failed band=mesh24 kind=no-port error=no port runs create-interface yet
+ WARN skein_radiod::shell: an action failed band=mesh5 kind=no-port error=no port runs create-interface yet
+ INFO skein_radiod::shell: plan outcome=unconverged band=mesh24 action=create-interface: not-present
+ INFO skein_radiod::shell: plan outcome=unconverged band=mesh24 action=ipv6-off: new-interface
+ INFO skein_radiod::shell: plan outcome=unconverged band=mesh5 action=create-interface: not-present
+ INFO skein_radiod::shell: plan outcome=unconverged band=mesh5 action=ipv6-off: new-interface
