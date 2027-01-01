@@ -196,12 +196,15 @@ in
     profiles = mkOption {
       type = profilesType;
       readOnly = true;
+      # The options reference documents this option, not its fields: 05 §2.1 is the data's reference (ADR-221).
+      visible = "shallow";
       apply = seal hereOrTests options.skein.profiles;
       description = "Regulatory profiles shipped in the image (05). Read-only and sealed: declared and defined once, here (ADR-085, ADR-122). Every one is checked at build time.";
     };
     profile.data = mkOption {
       type = profileType;
       readOnly = true;
+      visible = "shallow";
       apply = seal onlyHere options.skein.profile.data;
       description = "Data of the selected profile (skein.settings.node.profile). Read-only and sealed like skein.profiles.";
     };

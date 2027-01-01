@@ -16,6 +16,14 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
+# The NixOS options reference, generated from the modules' option declarations (nix/checks/options-doc.nix): AGPL like
+# the code it comes from (ADR-221 item 7, owner decision of 2027-01-01).
+[[annotations]]
+path = ["docs/reference/nixos-options.md"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
 # Vendored agent skill, unmodified: https://github.com/leonardomso/rust-skills v1.7.0
 # (commit 0e94a9e517cb2539bfd30694f5d785f610c27374). Update by re-copying SKILL.md, LICENSE, rules/ and references/.
 [[annotations]]

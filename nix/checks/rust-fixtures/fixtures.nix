@@ -1,9 +1,18 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Files the Rust tests read, generated from the Nix side (ADR-076, ADR-077), so a schema or data
-# change on either side fails CI instead of failing on a node. checks.rust-fixtures compares the
-# committed copies with these; `nix run .#update-fixtures` rewrites them.
-{ pkgs, nixosConfiguration }:
+# change on either side fails CI instead of failing on a node, and the NixOS options reference
+# (ADR-221 item 7). checks.rust-fixtures compares the committed copies with these; `nix run
+# .#update-fixtures` rewrites them.
+{
+  pkgs,
+  lib,
+  nixosConfiguration,
+  nixosSystem,
+  skeinModule,
+  simhostModule,
+  flakeNixpkgs,
+}:
 let
   inherit (nixosConfiguration.config) environment;
   prettyJson =
@@ -121,5 +130,20 @@ in
     generated = pkgs.runCommand "mobility-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       python3 ${../../../tools/mobility-reference} > $out
     '';
+  }
+  {
+    # The options reference docs/plan/07-software.md §4 points to (ADR-221 item 7).
+    path = "docs/reference/nixos-options.md";
+    format = "text";
+    generated = import ../options-doc.nix {
+      inherit
+        pkgs
+        lib
+        nixosSystem
+        skeinModule
+        simhostModule
+        flakeNixpkgs
+        ;
+    };
   }
 ]

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Check rust-fixtures (ADR-077): every fixture in fixtures.nix (beside it) equals, as data, the file Nix generates.
+"""Check rust-fixtures (ADR-077, ADR-221): every file in fixtures.nix (beside it) equals, as data (json, toml) or byte
+for byte (text), the file Nix generates.
 
 Usage: rust-fixtures.py <fixtures.json written by default.nix beside it: [{path, format, committed, generated}]>
 """
@@ -12,8 +13,13 @@ from pathlib import Path
 
 
 def load(path, fmt):
+    """A fixture as data (json, toml), or its bytes (text: a generated document)."""
     with open(path, "rb") as f:
-        return json.load(f) if fmt == "json" else tomllib.load(f)
+        if fmt == "json":
+            return json.load(f)
+        if fmt == "toml":
+            return tomllib.load(f)
+        return f.read()
 
 
 stale = []
