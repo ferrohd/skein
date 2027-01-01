@@ -89,7 +89,7 @@ Platform modules:
 Inputs: `nixpkgs` branch `nixos-26.11` ("Zokor", supported to 2027-06-30; 26.05 ends 2026-12-31), pinned (V-PLT-2
 closed); kernel from `linuxPackages_latest` (§5.1); `flake-parts` (outputs as modules in `nix/flake/`, ADR-085),
 `crane` (Rust builds), `rust-overlay` (Rust toolchain, ADR-074), `treefmt-nix`, `git-hooks.nix` (both wired by their
-flake-parts modules). Optional `nixpkgs-unstable` overlay for individual packages only. Skein's own packages come from
+flake-parts modules), `nix-unit` (its flake-parts module runs the eval tests' suites in `checks.nix-unit`, ADR-221). Optional `nixpkgs-unstable` overlay for individual packages only. Skein's own packages come from
 one package scope (`nix/pkgs/default.nix`), not an overlay, so nixpkgs' packages of the same name stay untouched for
 other consumers (ADR-085). The crates need two flake inputs (crane, rust-overlay's `mkRustBin`); the flake passes them
 to its own scope and, with `lib.modules.importApply`, to `nix/modules/packages.nix`, which builds the scope once per

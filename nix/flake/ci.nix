@@ -69,6 +69,8 @@ in
         ] (_: "vm-platform")
         // {
           regulatory-checks = "eval-tests";
+          # The eval tests' nix-unit suites (ADR-221 item 4, nix-unit.nix).
+          nix-unit = "eval-tests";
         };
       # The same result on every architecture: formatting, lints, docs, licences, repository rules,
       # tools/ci.py's doctests, and the dev shell (nobody develops on aarch64 yet).
@@ -88,6 +90,8 @@ in
         "wpa-supplicant-patches"
         "header-numbers"
         "ci-tool"
+        # Its suites read the x86_64 reference node; aarch64's are empty (nix-unit.nix).
+        "nix-unit"
       ];
       builtHere = name: check: primary || !(needsKvm check || lib.elem name archIndependent);
       # batman-adv & co. are checks so that `nix flake check` builds them; CI builds them as packages.
@@ -176,13 +180,14 @@ in
           sim-node = self.nixosConfigurations.sim-node.config.system.build.toplevel;
         };
         # The slowest evaluations, which a job starts first (CI run 51925018944: regulatory-checks
-        # 45 s, eval-pending 38 s, flake-outputs 34 s, eval-profiles-readonly 23 s, eval-options 19 s).
+        # 45 s, eval-pending 38 s, flake-outputs 34 s, eval-profiles-readonly 23 s, eval-options 19 s,
+        # which nix-unit's build now evaluates: 12.5 s locally, 2027-01-01).
         slowFirst = [
           "regulatory-checks"
           "eval-pending"
           "flake-outputs"
           "eval-profiles-readonly"
-          "eval-options"
+          "nix-unit"
         ];
       };
 

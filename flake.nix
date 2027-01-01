@@ -32,6 +32,14 @@
       url = "github:cachix/git-hooks.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # ADR-221 item 4: the eval tests as nix-unit suites, whose failing cases name their errors; its
+    # flake-parts module runs them in `checks.nix-unit`, with nixpkgs' nix-unit.
+    nix-unit = {
+      url = "github:nix-community/nix-unit";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+      inputs.nix-github-actions.follows = "";
+    };
   };
 
   # ADR-085: each output group is a flake-parts module in nix/flake/.
@@ -50,6 +58,7 @@
         ./nix/flake/reference-node.nix
         ./nix/flake/tests.nix
         ./nix/flake/checks.nix
+        ./nix/flake/nix-unit.nix
         ./nix/flake/experiments.nix
         ./nix/flake/reports.nix
         ./nix/flake/apps.nix
