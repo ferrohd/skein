@@ -4,14 +4,15 @@
 - **Date:** 2026-12-31
 - **Amends / supersedes:** amends ADR-191 item 4 (which directory survives radiod's restarts) and 04 §4.1 (the
   configuration path, `scan_freq`, `id_str`)
-- **Issue / PR:** #47 (S3.04), #659 (S3.01m)
+- **Issue / PR:** #47 (S3.04; S3.04d, #827), #659 (S3.01m)
 
 ## Decision
-Owner decision of 2026-12-31.
-1. **`/run/skein` comes from a tmpfiles rule,** and no unit declares it as its `RuntimeDirectory`. radiod's unit
-   declares `RuntimeDirectory=skein/radiod` with `RuntimeDirectoryPreserve=restart`, so the bands' configurations are
-   `/run/skein/radiod/wpa_supplicant-<band>.conf`. radiod's API socket stays where 07 §7 puts it,
-   `/run/skein/radiod.sock`.
+Owner decision of 2026-12-31; item 1's mode and owner from the owner's follow-up answers (2026-12-31/2027-01-01).
+1. **`/run/skein` comes from a tmpfiles rule,** `0755 root root`, as the static mesh's `RuntimeDirectory` makes it
+   today (systemd's default `RuntimeDirectoryMode=` for a unit that runs as root): no new value. No unit declares it
+   as its `RuntimeDirectory`. radiod's unit declares `RuntimeDirectory=skein/radiod` with
+   `RuntimeDirectoryPreserve=restart`, so the bands' configurations are `/run/skein/radiod/wpa_supplicant-<band>.conf`.
+   radiod's API socket stays where 07 §7 puts it, `/run/skein/radiod.sock`.
 2. **The `wpa_supplicant@` template keeps `ctrl_interface=/run/wpa_supplicant`** (04 §4.1), with
    `RuntimeDirectory=wpa_supplicant` and `RuntimeDirectoryPreserve=yes`.
 3. **`scan_freq=<the plan's frequency in MHz>` on both bands,** in each network block: `2412` on `mesh24`, the hashed
@@ -49,8 +50,8 @@ Owner decision of 2026-12-31.
   are a format with no use here.
 
 ## Consequences
-- S3.01m: the tmpfiles rule; the static mesh moves to it and drops `RuntimeDirectory=skein`. A stop of radiod's unit
-  (not a restart) removes its files, and its next start stops and starts the bands (ADR-191).
-- S3.04d (ADR-208): the template with item 1's configuration path and item 2's control directory. S3.04: radiod's
-  `RuntimeDirectory=skein/radiod`, and the renderer writes `scan_freq` and `id_str`.
+- S3.04d (ADR-208, #827): the tmpfiles rule (`d /run/skein 0755 root root`), the static mesh's
+  `RuntimeDirectory=skein` dropped, and the template with item 1's configuration path and item 2's control directory.
+- S3.04: radiod's `RuntimeDirectory=skein/radiod`; a stop of radiod's unit (not a restart) removes its files, and its
+  next start stops and starts the bands (ADR-191). The renderer writes `scan_freq` and `id_str`.
 - 04 §4.1's example configurations; 07 §7.6. ADR-191 marked.

@@ -92,7 +92,7 @@ Closed items are listed in §2.8; regulatory assumptions that replace verificati
 | V-REG-16 | `ham-us` `uas` (airborne) operation under Part 97 | L5 |
 | V-REG-17 | A4 at L5: `skein-config` keeps a `uas` node's `mesh5` down whatever a profile's table says, while 05 §6.1 (`fcc`) allows `uas` and `profiles-l5.nix` sets `uas.mesh5 = true`; the L5 ADR decides which governs (#312) | L5 |
 | V-REG-18 | A zero CAC (`dfs = true`, `cacS = 0`, `ham-us` "DFS kept as a courtesy"): valid, or refused by the profile type; the L5 ADR decides (#312) | L5 |
-| V-REG-19 | TX power set before the join (ADR-193): on mt7915e and mt7996e, the quirk module's path (per wiphy or per interface) reaches the firmware before the first beacon; MT7916 under mt7915e has one wiphy per band | WPR.2 |
+| V-REG-19 | TX power set before the join (ADR-193): on mt7915e and mt7996e, the quirk module's path (per wiphy or per interface) reaches the firmware before the first beacon; MT7916 under mt7915e has one wiphy per band; until it closes, mt7915e's path reads `Unverified` and no band starts on the card (ADR-211) | WPR.2 |
 
 ### 2.4 Simulator
 None open (V-SIM-2 closed in Rev 2.2).

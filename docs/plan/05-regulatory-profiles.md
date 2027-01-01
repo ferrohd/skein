@@ -90,7 +90,7 @@ skein.profiles.etsi = {
   arrives with S3.05).
 - `mesh.distanceM` sets the coverage class (`iw phy set distance`, supported on mt7915e; only ACK/CCA timeouts change).
   It applies to both bands of the card, so `skein-radiod` sets one value per node: the max of the two band settings
-  (5000 m with the values above) (ADR-063; V-NET-2 closed).
+  (5000 m with the values above) (ADR-063; V-NET-2 closed). At most 114 750 m, coverage class 255 (A18, ADR-210).
 - No per-node channel or width override in v1.
 - Settings that never vary by profile (`mesh_fwding=0`, `mesh_nolearn`, fixed channels, MTU 1560, fq_codel/AQL,
   batman options other than the timers) are specified in `04-networking.md`.
@@ -326,6 +326,7 @@ the policy and do not repeat the structure (ADR-118, ADR-123).
 | A15 (L5) | `fcc` ⇒ `regdb = "upstream"` (stock US regdb) | ✓ | — |
 | A16 | Per band: the TX power formula without `card_max` (§2.3) is ≥ 0 dBm, the lowest power mac80211 sets; fails for a negative `tx_power_dbm` or an antenna gain above `max_EIRP` + counted feed loss (ADR-080). Build: `maxConductedDbm` ≥ 0 when set, and the per-band defaults set in Nix against every shipped profile; runtime: the values from `node.toml` | ✓ | ✓ |
 | A17 | Per band: `maxEirpMw` and `maxEirpDbm` are both `null` or both set, and 10·log10(`maxEirpMw`) rounds to `maxEirpDbm` (ADR-083; from S3.05) | ✓ | — |
+| A18 | Per band: `mesh.distanceM` ≤ 114 750 m, the longest distance whose coverage class, `(d + 449) / 450` as `iw phy set distance` computes it, fits 255 (ADR-210; from S3.02) | ✓ | — |
 
 ## 5. Implementation
 

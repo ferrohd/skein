@@ -223,10 +223,11 @@ network={
 - A failed regulatory validation takes down only the affected band. No per-node channel or width override in v1.
 - Distance: one value per node, the max of the two band settings (5000 m with the defaults of §4.1), set over nl80211
   as the coverage class `iw phy <phy> set distance` computes: `(d + 449) / 450` with `d` in metres, rounded up, at
-  most 255 (iw 6.17 `phy.c:678-687`, IEEE 802.11-2007 table 7-27), so 12 for 5000 m. radiod plans it when the value
-  read differs, and not on a card whose quirk module has no coverage class, such as hwsim (ADR-210, ADR-211). On
-  mt7915e the coverage class applies to both bands of the card (max of the two) and changes only ACK/CCA timeouts
-  (ADR-063).
+  most 255 (iw 6.17 `phy.c:678-687`, IEEE 802.11-2007 table 7-27), so 12 for 5000 m; a profile distance above
+  114 750 m fails the build (05 §4 A18). radiod plans it before the first start when the value read differs, and not
+  on a card whose quirk module has no coverage class or reads it unverified, such as hwsim and mt7996e (ADR-210,
+  ADR-211). On mt7915e the coverage class applies to both bands of the card (max of the two) and changes only ACK/CCA
+  timeouts (ADR-063).
 - Deterministic MACs (§9), MTU 1560, `mesh_nolearn 1` over nl80211 after the join (ADR-210), beamforming off on mesh.
 - wpa_supplicant 2.12.2 (pinned by Skein) + one upstream backport and OpenWrt hostapd patches, on every node
   (ADR-063, ADR-084; sources, hashes and rebase notes in `nix/pkgs/wpa-supplicant/patches.nix`):

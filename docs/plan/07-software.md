@@ -574,7 +574,7 @@ Protocol in `04-networking.md` (gossip section); summary:
   `mt7915e`, `mt7996e`, `ath12k`, selected from the configured card; in the simulator, `hwsim` (card `hwsim`), which
   refuses a reload with its reason and leaves radar to the scenario's events (ADR-185). The modules are a closed enum
   of descriptors; a field for which docs/plan give no value reads unverified, and an unverified TX power path starts
-  no band (ADR-211).
+  no band: mt7915e's until V-REG-19 confirms one wiphy per band (WPR.2) (ADR-211).
 - TX power is set before the band starts and read back after the join (ADR-193). A restarted radiod adopts a band it
   finds running when its unit is active, its interface and channel match, its configuration file is the one radiod
   would render now and wpa_supplicant reports that file's `id_str`; radiod writes a band's file only while its unit is

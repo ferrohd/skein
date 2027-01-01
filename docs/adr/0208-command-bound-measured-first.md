@@ -6,18 +6,22 @@
 - **Issue / PR:** #707 (S3.01s); #47 (S3.04)
 
 ## Decision
-Owner decision of 2026-12-31.
+Owner decision of 2026-12-31; item 5's carrier from the review of #827.
 1. **A new row, S3.04d, does S3.04's first part now:** the `wpa_supplicant@` units of `radios.nix`, started and
    stopped over skein-systemd (ADR-186), with their start and stop job durations measured in the `wpa-supplicant` VM
    test. The PR reports the maximum and the p99 of each, and names the number of runs.
 2. **The bound is the measured maximum × 2, rounded up to the next 100 ms,** and stays below 5 s (ADR-192 item 2). If
    it would not, the measurement goes back to the owner (`needs-decision`).
 3. **Defined once:** a Rust constant whose doc comment cites the measurement; radiod's crate comes only with S3.01m,
-   so S3.04d's PR names the crate that holds it. The units' `TimeoutStopSec` and `JobTimeoutSec` in `radios.nix`
-   are checked to stay at or below it (ADR-192 item 4) by an eval check through `nix/fixtures.nix`, so a change on
-   either side fails a check.
+   so S3.04d's PR names the crate that holds it (#827: `skein_systemd::COMMAND_BOUND`). The units' `TimeoutStopSec`
+   and `JobTimeoutSec` in `radios.nix` are checked to stay at or below it (ADR-192 item 4) by an eval check through
+   `nix/fixtures.nix`, so a change on either side fails a check.
 4. **S3.01m and S3.02 take it:** S3.01m's unit reads (`Bound::Within`, ADR-199) and S3.02's nl80211 requests run
-   within it. The T27 bench on the reference cards checks it again (ADR-192 item 2).
+   within it.
+5. **The reference cards measure it again** (ADR-192 item 2's bench), at WPR.2 (09 R.2), where radiod first runs them:
+   the `wpa_supplicant@` start and stop jobs, with the units' timeouts raised while measuring so a slower job is timed
+   rather than cut, and `COMMAND_BOUND` derived again by item 2's rule. For that run skein-systemd's `unit-job` example
+   (S3.04d's measuring tool) takes the bound as an argument instead of using the constant it measures.
 
 ## Why
 - S3.01m reads the units' state (ADR-196) and S3.02 sends nl80211 requests before S3.04 would have measured anything,
@@ -38,4 +42,5 @@ Owner decision of 2026-12-31.
 
 ## Consequences
 - 12 §5: S3.04d (after S3.04c); S3.01m and S3.02 depend on it; S3.04's acceptance takes the bound from S3.04d.
+- 09 R.2 (WPR.2): the re-measurement on the reference cards in its DoD. `unit-job` takes a bound argument (S3.04d).
 - 07 §8.1. ADR-192 marked.
