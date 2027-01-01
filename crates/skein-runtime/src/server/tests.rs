@@ -77,7 +77,7 @@ async fn a_round_trip_reads_the_status_the_metrics_and_one_event() {
         streamed.expect("the stream, ended at the stop").body(),
         b"data: {\"band\":\"mesh24\"}\n\n"
     );
-    assert!(matches!(ended, Ended::Returned(())), "{ended:?}");
+    assert!(matches!(ended, Ended::Returned(Ok(()))), "{ended:?}");
     assert!(!socket.path().as_path().exists(), "the socket file removed");
 }
 
@@ -101,7 +101,7 @@ async fn the_stop_ends_an_open_event_stream_and_an_idle_connection_and_leaves_no
     };
     let (streamed, ended) = tokio::join!(stream, stop);
     assert_eq!(streamed.expect("ended at the stop").body(), b"");
-    assert!(matches!(ended, Ended::Returned(())), "{ended:?}");
+    assert!(matches!(ended, Ended::Returned(Ok(()))), "{ended:?}");
     drop(idle);
     sleep(ms(10)).await;
     assert_eq!(Handle::current().metrics().num_alive_tasks(), 0);
@@ -155,7 +155,7 @@ async fn a_stream_that_lags_behind_its_channel_ends() {
     };
     let (streamed, ()) = tokio::join!(stream, lag);
     assert!(streamed.is_ok(), "ended without the stop: {streamed:?}");
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -173,7 +173,7 @@ async fn a_daemons_route_is_served_beside_the_built_in_ones() {
         client.send(&GET_STATUS).await.expect("/status").body(),
         b"null"
     );
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[test]
@@ -199,13 +199,16 @@ async fn a_handlers_panic_ends_only_its_connection() {
     assert!(
         matches!(
             panicked,
-            Err(AttemptError::Exchange(ExchangeError::ClosedBeforeReply(_)))
+            Err(AttemptError::Exchange {
+                error: ExchangeError::ClosedBeforeReply(_),
+                ..
+            })
         ),
         "{panicked:?}"
     );
     let read = client.send(&GET_STATUS).await;
     assert!(read.is_ok(), "served after the panic: {read:?}");
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[rstest]
@@ -226,12 +229,50 @@ async fn a_request_body_is_read_up_to_the_body_limit(
     let sent = Client::new(socket.path().clone()).send(&request).await;
     match (sent, read) {
         (Ok(reply), Some(read)) => assert_eq!(reply.body(), read.to_string().as_bytes()),
-        (Err(AttemptError::Exchange(ExchangeError::Status { status, .. })), None) => {
+        (
+            Err(AttemptError::Exchange {
+                error: ExchangeError::Status { status, .. },
+                ..
+            }),
+            None,
+        ) => {
             assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         }
         (sent, read) => panic!("{sent:?} for {read:?}"),
     }
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_routes_tighter_body_limit_holds_under_the_servers() {
+    let socket = TempSocket::new();
+    let routes = Router::new().route(
+        ECHO.as_str(),
+        put(|body: Bytes| async move { body.len().to_string() }).layer(DefaultBodyLimit::max(63)),
+    );
+    let server = served(api_with(routes), socket.path()).await;
+    let client = Client::new(socket.path().clone());
+    let at_the_limit = client
+        .send(&Request::Put(ECHO, Body::toml(&"x".repeat(63))))
+        .await;
+    assert_eq!(at_the_limit.expect("63 bytes").body(), b"63");
+    let over = client
+        .send(&Request::Put(ECHO, Body::toml(&"x".repeat(64))))
+        .await;
+    assert!(
+        matches!(
+            over,
+            Err(AttemptError::Exchange {
+                error: ExchangeError::Status {
+                    status: StatusCode::PAYLOAD_TOO_LARGE,
+                    ..
+                },
+                ..
+            })
+        ),
+        "{over:?}"
+    );
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -242,7 +283,7 @@ async fn a_stale_socket_is_replaced() {
     let server = served(api_with(Router::new()), socket.path()).await;
     let read = Client::new(socket.path().clone()).send(&GET_STATUS).await;
     assert!(read.is_ok(), "{read:?}");
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -293,8 +334,8 @@ async fn the_socket_gets_its_mode_and_group() {
     // The directory's own group, which the test's user may give its files.
     let gid = fs::metadata(directory).expect("the directory").gid();
     let access = Access::Set {
-        mode: SocketMode::new(0o660).expect("a mode"),
-        group: Gid::new(gid),
+        mode: SocketMode::try_from(0o660).expect("a mode"),
+        group: Some(Gid::try_from(gid).expect("a group")),
     };
     let listening = api_with(Router::new())
         .bind(socket.path(), access)
@@ -317,7 +358,7 @@ async fn the_socket_gets_its_mode_and_group() {
 #[case::everyone(0o666)]
 #[case::none(0)]
 fn a_mode_of_read_and_write_bits_is_a_socket_mode(#[case] bits: u32) {
-    assert!(SocketMode::new(bits).is_some());
+    assert!(SocketMode::try_from(bits).is_ok());
 }
 
 #[rstest]
@@ -325,13 +366,13 @@ fn a_mode_of_read_and_write_bits_is_a_socket_mode(#[case] bits: u32) {
 #[case::setuid(0o4660)]
 #[case::sticky(0o1666)]
 fn a_mode_with_another_bit_is_no_socket_mode(#[case] bits: u32) {
-    assert_eq!(SocketMode::new(bits), None);
+    assert_eq!(SocketMode::try_from(bits), Err(AccessError::Mode { bits }));
 }
 
 #[test]
 fn the_no_change_group_is_no_group() {
-    assert_eq!(Gid::new(u32::MAX), None);
-    assert!(Gid::new(0).is_some());
+    assert_eq!(Gid::try_from(u32::MAX), Err(AccessError::NoChangeGroup));
+    assert!(Gid::try_from(0).is_ok());
 }
 
 #[test]
@@ -344,6 +385,11 @@ fn serve_error_kinds_print_as_their_labels_and_parse_back() {
         "bind",
         "socket-access",
     ]);
+}
+
+#[test]
+fn access_error_kinds_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<AccessErrorKind>(&["socket-mode", "no-change-group"]);
 }
 
 #[test]

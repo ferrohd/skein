@@ -81,7 +81,7 @@ async fn a_request_reaches_the_server_with_its_method_headers_and_body(
         .await
         .expect("a reply");
     assert_eq!(reply.body(), seen.as_bytes());
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[rstest]
@@ -110,12 +110,11 @@ async fn a_replys_etag_is_a_strong_tag_or_an_error(
         .send(&Request::Get(STATE))
         .await;
     let read = match sent {
-        Ok(reply) => Ok(reply.etag().cloned()),
-        Err(AttemptError::Exchange(ExchangeError::EntityTag(error))) => Err(error),
-        Err(other) => panic!("{other:?}"),
+        Ok(reply) => reply.etag(),
+        Err(error) => panic!("a reply of 2xx, whatever its ETag: {error:?}"),
     };
     assert_eq!(read, etag);
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[rstest]
@@ -135,19 +134,24 @@ async fn a_reply_of_another_status_is_an_error_with_its_body(
         .send(&Request::Post(STATE, Body::EMPTY))
         .await
         .expect_err("not 2xx");
-    let body = if let AttemptError::Exchange(
-        ExchangeError::PreconditionFailed { body } | ExchangeError::Unavailable { body },
-    ) = &error
+    let body = if let AttemptError::Exchange {
+        error: ExchangeError::PreconditionFailed { body } | ExchangeError::Unavailable { body },
+        ..
+    } = &error
     {
         body
-    } else if let AttemptError::Exchange(ExchangeError::Status { status: got, body }) = &error {
+    } else if let AttemptError::Exchange {
+        error: ExchangeError::Status { status: got, body },
+        ..
+    } = &error
+    {
         assert_eq!(*got, status);
         body
     } else {
         panic!("not a status: {error:?}");
     };
     assert_eq!((error.kind(), &body[..]), (kind, &b"why"[..]));
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -167,7 +171,13 @@ async fn an_exchange_times_out_after_ten_seconds() {
         () = mute => unreachable!("the server never ends"),
     };
     assert!(
-        matches!(sent, Err(AttemptError::Exchange(ExchangeError::Timeout))),
+        matches!(
+            sent,
+            Err(AttemptError::Exchange {
+                error: ExchangeError::Timeout,
+                ..
+            })
+        ),
         "{sent:?}"
     );
     assert_eq!(start.elapsed(), secs(10.0));
@@ -184,7 +194,10 @@ async fn a_server_that_closes_before_replying_fails_the_exchange_closed_before_r
     assert!(
         matches!(
             sent,
-            Err(AttemptError::Exchange(ExchangeError::ClosedBeforeReply(_)))
+            Err(AttemptError::Exchange {
+                error: ExchangeError::ClosedBeforeReply(_),
+                ..
+            })
         ),
         "{sent:?}"
     );
@@ -206,7 +219,10 @@ async fn a_reply_cut_off_in_its_body_fails_the_exchange_closed_before_reply() {
     assert!(
         matches!(
             sent,
-            Err(AttemptError::Exchange(ExchangeError::ClosedBeforeReply(_)))
+            Err(AttemptError::Exchange {
+                error: ExchangeError::ClosedBeforeReply(_),
+                ..
+            })
         ),
         "{sent:?}"
     );
@@ -231,10 +247,16 @@ async fn a_reply_body_is_read_up_to_the_body_limit(
         .await;
     match (sent, read) {
         (Ok(reply), Some(read)) => assert_eq!(reply.body().len(), read),
-        (Err(AttemptError::Exchange(ExchangeError::TooLarge)), None) => {}
+        (
+            Err(AttemptError::Exchange {
+                error: ExchangeError::TooLarge,
+                ..
+            }),
+            None,
+        ) => {}
         (sent, read) => panic!("{sent:?} for {read:?}"),
     }
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -268,13 +290,13 @@ async fn a_listener_whose_queue_is_full_fails_the_open_busy() {
 }
 
 #[rstest]
-#[case::no_socket(io::ErrorKind::NotFound, AttemptErrorKind::SocketMissing)]
-#[case::nobody_listens(io::ErrorKind::ConnectionRefused, AttemptErrorKind::Refused)]
-#[case::a_full_listen_queue(io::ErrorKind::WouldBlock, AttemptErrorKind::Busy)]
-#[case::no_permission(io::ErrorKind::PermissionDenied, AttemptErrorKind::Connect)]
+#[case::no_socket(io::ErrorKind::NotFound, OpenErrorKind::SocketMissing)]
+#[case::nobody_listens(io::ErrorKind::ConnectionRefused, OpenErrorKind::Refused)]
+#[case::a_full_listen_queue(io::ErrorKind::WouldBlock, OpenErrorKind::Busy)]
+#[case::no_permission(io::ErrorKind::PermissionDenied, OpenErrorKind::Connect)]
 fn a_failed_connect_is_told_by_its_errno(
     #[case] errno: io::ErrorKind,
-    #[case] kind: AttemptErrorKind,
+    #[case] kind: OpenErrorKind,
 ) {
     let error = OpenError::connecting(PathBuf::from("/run/skein/radiod.sock"), errno.into());
     assert_eq!(error.kind(), kind);
@@ -293,10 +315,10 @@ async fn a_body_that_is_not_the_json_expected_fails_to_decode() {
     assert!(
         decoded
             .as_ref()
-            .is_err_and(|error| error.kind() == BodyErrorKind::Decode),
+            .is_err_and(|error| error.kind() == DecodeErrorKind::Decode),
         "{decoded:?}"
     );
-    assert!(matches!(server.stop().await, Ended::Returned(())));
+    assert!(matches!(server.stop().await, Ended::Returned(Ok(()))));
 }
 
 #[test]
@@ -306,7 +328,7 @@ fn a_value_json_cannot_write_fails_to_encode() {
     assert!(
         encoded
             .as_ref()
-            .is_err_and(|error| error.kind() == BodyErrorKind::Encode),
+            .is_err_and(|error| error.kind() == EncodeErrorKind::Encode),
         "{encoded:?}"
     );
 }
@@ -331,7 +353,7 @@ fn an_attempt_is_a_send_future() {
 }
 
 #[test]
-fn attempt_error_kinds_print_as_their_labels_and_parse_back() {
+fn attempt_open_and_exchange_error_kinds_print_as_their_labels_and_parse_back() {
     assert_text_forms::<AttemptErrorKind>(&[
         "socket-missing",
         "connection-refused",
@@ -344,11 +366,42 @@ fn attempt_error_kinds_print_as_their_labels_and_parse_back() {
         "precondition-failed",
         "status",
         "body-too-large",
-        "entity-tag",
+    ]);
+    assert_text_forms::<OpenErrorKind>(&[
+        "socket-missing",
+        "connection-refused",
+        "socket-busy",
+        "connect",
+    ]);
+    assert_text_forms::<ExchangeErrorKind>(&[
+        "closed-before-reply",
+        "transport",
+        "timeout",
+        "unavailable",
+        "precondition-failed",
+        "status",
+        "body-too-large",
     ]);
 }
 
 #[test]
+fn each_phases_kind_is_the_attempts_kind_of_the_same_label() {
+    for &kind in OpenErrorKind::VARIANTS {
+        assert_eq!(
+            <&str>::from(AttemptErrorKind::from(kind)),
+            <&str>::from(kind)
+        );
+    }
+    for &kind in ExchangeErrorKind::VARIANTS {
+        assert_eq!(
+            <&str>::from(AttemptErrorKind::from(kind)),
+            <&str>::from(kind)
+        );
+    }
+}
+
+#[test]
 fn body_error_kinds_print_as_their_labels_and_parse_back() {
-    assert_text_forms::<BodyErrorKind>(&["body-encode", "body-decode"]);
+    assert_text_forms::<EncodeErrorKind>(&["body-encode"]);
+    assert_text_forms::<DecodeErrorKind>(&["body-decode"]);
 }

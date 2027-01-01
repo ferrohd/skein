@@ -56,7 +56,9 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
 - The client opens a connection (`Client::open`, no request sent) and exchanges one request on it (`Opened::exchange`,
   consumed): the split the retries need (ADR-184 item 4, ADR-207). It drives the connection in the same task, joined
   with the exchange, never raced (a race loses the reply), so it spawns no task; each exchange at most
-  `REQUEST_TIMEOUT`, 10 s. A conditional POST carries a `StrongETag`, never `*` or a weak tag, and a reply's `ETag`
-  is parsed into one or fails the exchange. A `Body` is opaque (`EMPTY`, `json`, `toml`) and never prints its bytes.
+  `REQUEST_TIMEOUT`, 10 s. A conditional POST carries a `StrongETag`, never `*` or a weak tag. A reply of 2xx is a
+  success whatever its headers: its `ETag` is parsed when asked (`Reply::etag`). A `Body` is opaque (`EMPTY`,
+  `json`, `toml`) and never prints its bytes. Each error has its own kind enum (`OpenErrorKind`,
+  `ExchangeErrorKind`); `AttemptErrorKind` is both, flat, built by `From`.
 - Metrics: every name a `MetricName` (checked at compile time, registered once) prefixed `skein_<service>_`, every
   series labelled `kind` with an outcome's or an error's kind enum, each at zero from the start (ADR-206 item 6).

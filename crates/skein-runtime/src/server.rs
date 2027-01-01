@@ -24,7 +24,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use futures::{Stream, StreamExt as _};
 use serde::Serialize;
-use skein_common::error::{ErrorChain, HasKind};
+use skein_common::error::{ErrorChain, HasKind, is_kind};
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -275,14 +275,16 @@ pub struct SocketMode(u32);
 impl SocketMode {
     /// The bits a socket's mode may hold: `0o666`.
     const ALLOWED: u32 = 0o666;
+}
 
-    /// The mode `bits`; none if it holds a bit outside `0o666`.
-    #[must_use]
-    pub const fn new(bits: u32) -> Option<Self> {
+impl TryFrom<u32> for SocketMode {
+    type Error = AccessError;
+
+    fn try_from(bits: u32) -> Result<Self, AccessError> {
         if bits & !Self::ALLOWED == 0 {
-            Some(Self(bits))
+            Ok(Self(bits))
         } else {
-            None
+            Err(AccessError::Mode { bits })
         }
     }
 }
@@ -291,15 +293,49 @@ impl SocketMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gid(u32);
 
-impl Gid {
-    /// The group `raw`; none for `u32::MAX`.
-    #[must_use]
-    pub const fn new(raw: u32) -> Option<Self> {
+impl TryFrom<u32> for Gid {
+    type Error = AccessError;
+
+    fn try_from(raw: u32) -> Result<Self, AccessError> {
         if raw == u32::MAX {
-            None
+            Err(AccessError::NoChangeGroup)
         } else {
-            Some(Self(raw))
+            Ok(Self(raw))
         }
+    }
+}
+
+/// Why a number is no socket access value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(AccessErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of an [`AccessError`]: its label in logs."
+)]
+pub enum AccessError {
+    /// A mode with a bit outside `0o666`.
+    #[error("the socket mode {bits:#o} has bits outside 0o666")]
+    #[strum_discriminants(strum(to_string = "socket-mode"))]
+    Mode {
+        /// The bits.
+        bits: u32,
+    },
+    /// `u32::MAX`, which `chown(2)` reads as "no change", as a group.
+    #[error("the group {} is chown(2)'s \"no change\"", u32::MAX)]
+    #[strum_discriminants(strum(to_string = "no-change-group"))]
+    NoChangeGroup,
+}
+
+impl TextForm for AccessErrorKind {
+    const WHAT: &'static str = "access error";
+}
+
+impl HasKind for AccessError {
+    type Kind = AccessErrorKind;
+
+    fn kind(&self) -> AccessErrorKind {
+        self.into()
     }
 }
 
@@ -318,7 +354,10 @@ impl Listening {
     /// and the socket file is removed. axum waits for each connection task before it returns, so
     /// none is left. Aborted before the stop, it shuts down as at the stop: its streams end, axum's
     /// signal task and connections drain, and its socket file is removed.
-    pub async fn serve(self, stop: Stop) {
+    ///
+    /// # Errors
+    /// None: the `Result` is a supervised task's signature.
+    pub async fn serve(self, stop: Stop) -> Result<(), Infallible> {
         let Self {
             listener,
             router,
@@ -344,6 +383,7 @@ impl Listening {
         if let Err(error) = served {
             error!(kind = %Fault::Serve, error = %ErrorChain(&error), "the server failed");
         }
+        Ok(())
     }
 }
 
@@ -369,7 +409,7 @@ impl Drop for SocketFile {
 /// A failure the server logs, not returns: its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Fault {
     /// `/status` could not be written as JSON: answered 500.
     #[strum(to_string = "status-encode")]
@@ -391,6 +431,8 @@ enum Fault {
 impl TextForm for Fault {
     const WHAT: &'static str = "server fault";
 }
+
+const _: () = is_kind::<Fault>();
 
 /// Why a daemon's API could not be bound.
 #[derive(Debug, Error, EnumDiscriminants)]
@@ -465,14 +507,7 @@ impl HasKind for ServeError {
     type Kind = ServeErrorKind;
 
     fn kind(&self) -> ServeErrorKind {
-        match self {
-            Self::InUse { .. } => ServeErrorKind::InUse,
-            Self::NotASocket { .. } => ServeErrorKind::NotASocket,
-            Self::Inspect { .. } => ServeErrorKind::Inspect,
-            Self::RemoveStale { .. } => ServeErrorKind::RemoveStale,
-            Self::Bind { .. } => ServeErrorKind::Bind,
-            Self::Access { .. } => ServeErrorKind::Access,
-        }
+        self.into()
     }
 }
 

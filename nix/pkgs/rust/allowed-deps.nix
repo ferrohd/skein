@@ -139,8 +139,6 @@
     "serde_json"
     # ADR-214: the client's entity tags, typed.
     "headers"
-    # The feature `test-util` alone: the temporary socket of the daemons' tests (`testing::temp_socket`).
-    "tempfile"
   ];
   # ADR-186: systemd over D-Bus, for skein-sim and radiod; no netlink and nothing of the simulator.
   skein-systemd = [

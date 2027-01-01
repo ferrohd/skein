@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::error::HasKind as _;
 
@@ -126,4 +127,26 @@ fn a_help_is_accepted(#[case] text: &str) {
 #[case::a_quote("The \"plans\"")]
 fn a_text_that_is_no_help_is_refused(#[case] text: &str) {
     assert!(!is_help(text.as_bytes()));
+}
+
+proptest! {
+    /// A metric name is exactly a lowercase letter, then lowercase letters, digits and `_`, without
+    /// the prefix or a counter's suffix.
+    #[test]
+    fn a_metric_name_is_exactly_the_lowercase_words_prometheus_client_writes(name in "[ -~]{0,16}") {
+        let expected = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            && !name.starts_with("skein_")
+            && !name.ends_with("_total");
+        prop_assert_eq!(is_metric_name(name.as_bytes()), expected, "{:?}", name);
+    }
+
+    /// A help is exactly a non-empty line without `\`, `"` or a final `.`.
+    #[test]
+    fn a_help_is_exactly_one_line_without_escapes_or_a_final_period(text in "[ -~\n]{0,16}") {
+        let expected = !text.is_empty()
+            && !text.contains(['\n', '\\', '"'])
+            && !text.ends_with('.');
+        prop_assert_eq!(is_help(text.as_bytes()), expected, "{:?}", text);
+    }
 }

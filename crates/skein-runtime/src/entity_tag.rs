@@ -82,10 +82,7 @@ impl HasKind for ETagError {
     type Kind = ETagErrorKind;
 
     fn kind(&self) -> ETagErrorKind {
-        match self {
-            Self::Malformed => ETagErrorKind::Malformed,
-            Self::Weak => ETagErrorKind::Weak,
-        }
+        self.into()
     }
 }
 

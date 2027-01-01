@@ -58,18 +58,22 @@ mod watchdog;
 
 #[cfg(feature = "client")]
 pub use client::{
-    AttemptError, AttemptErrorKind, Body, BodyErrorKind, Client, DecodeError, EncodeError,
-    ExchangeError, OpenError, Opened, REQUEST_TIMEOUT, Reply, Request, TransportError,
+    AttemptError, AttemptErrorKind, Body, Client, DecodeError, DecodeErrorKind, EncodeError,
+    EncodeErrorKind, ExchangeError, ExchangeErrorKind, OpenError, OpenErrorKind, Opened,
+    REQUEST_TIMEOUT, Reply, Request, TransportError,
 };
 #[cfg(feature = "client")]
 pub use entity_tag::{ETagError, ETagErrorKind, StrongETag};
 pub use http::{BODY_LIMIT, EVENTS, METRICS, STATUS};
 #[cfg(feature = "client")]
-pub use hyper::StatusCode;
+pub use hyper::{Method, StatusCode};
 #[cfg(feature = "server")]
 pub use metrics::{Help, KindCounter, KindGauge, MetricName, Metrics, MetricsBuilder};
 #[cfg(feature = "server")]
-pub use server::{Access, Api, Gid, Listening, ServeError, ServeErrorKind, SocketMode};
+pub use server::{
+    Access, AccessError, AccessErrorKind, Api, Gid, Listening, ServeError, ServeErrorKind,
+    SocketMode,
+};
 pub use service::{Service, SocketPath, SocketPathError, SocketPathErrorKind};
 
 pub use daemon::{Daemon, Exit, MainEnd, Outcome, run};

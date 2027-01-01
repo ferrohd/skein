@@ -13,10 +13,10 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use headers::{ETag, HeaderMapExt as _};
+use headers::{ETag, Header as _, HeaderMapExt as _};
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::body::Bytes;
-use hyper::header::{CONTENT_TYPE, HOST, HeaderValue};
+use hyper::header::{CONTENT_TYPE, ETAG, HOST, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
@@ -24,7 +24,7 @@ use serde::de::DeserializeOwned;
 use skein_common::api_path::ApiPath;
 use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::net::UnixStream;
 
@@ -135,13 +135,23 @@ impl Request {
         }
     }
 
-    /// Its method.
+    /// Its method, which its request line carries.
     #[must_use]
-    pub const fn method(&self) -> &'static str {
+    pub const fn method(&self) -> Method {
         match self {
-            Self::Get(_) => "GET",
-            Self::Put(..) => "PUT",
-            Self::PostIfMatch { .. } | Self::Post(..) => "POST",
+            Self::Get(_) => Method::GET,
+            Self::Put(..) => Method::PUT,
+            Self::PostIfMatch { .. } | Self::Post(..) => Method::POST,
+        }
+    }
+
+    /// Its body: none for a GET.
+    const fn body(&self) -> &Body {
+        /// A GET's body.
+        static NONE: Body = Body::EMPTY;
+        match self {
+            Self::Get(_) => &NONE,
+            Self::Put(_, body) | Self::PostIfMatch { body, .. } | Self::Post(_, body) => body,
         }
     }
 
@@ -149,14 +159,9 @@ impl Request {
     /// route is a path hyper reads whole (`ApiPath`, a property test in `http`), and every header
     /// value is a literal or a typed header.
     fn to_http(&self) -> hyper::Request<Full<Bytes>> {
-        let (method, body) = match self {
-            Self::Get(_) => (Method::GET, &Body::EMPTY),
-            Self::Put(_, body) => (Method::PUT, body),
-            Self::PostIfMatch { body, .. } | Self::Post(_, body) => (Method::POST, body),
-        };
-        let (content_type, bytes) = body.parts();
+        let (content_type, bytes) = self.body().parts();
         let mut request = hyper::Request::new(Full::new(bytes));
-        *request.method_mut() = method;
+        *request.method_mut() = self.method();
         *request.uri_mut() = Uri::from_static(self.path().as_str());
         let headers = request.headers_mut();
         headers.insert(HOST, HeaderValue::from_static(LOCALHOST));
@@ -170,18 +175,28 @@ impl Request {
     }
 }
 
-/// A reply with a status of 2xx.
+/// A reply with a status of 2xx: a success, whatever its headers say.
 #[derive(Debug, Clone)]
 pub struct Reply {
-    etag: Option<StrongETag>,
+    etag: Option<HeaderValue>,
     body: Bytes,
 }
 
 impl Reply {
-    /// Its `ETag`, a strong tag: the revision a conditional request names next.
-    #[must_use]
-    pub const fn etag(&self) -> Option<&StrongETag> {
-        self.etag.as_ref()
+    /// Its `ETag` as a strong tag, the revision a conditional request names next, read when asked:
+    /// a malformed one is the caller's to judge, not a failed request.
+    ///
+    /// # Errors
+    /// [`ETagError`] if the header is no strong entity tag.
+    pub fn etag(&self) -> Result<Option<StrongETag>, ETagError> {
+        self.etag
+            .as_ref()
+            .map(|value| {
+                ETag::decode(&mut std::iter::once(value))
+                    .map_err(|_invalid| ETagError::Malformed)
+                    .and_then(StrongETag::try_from)
+            })
+            .transpose()
     }
 
     /// Its body's bytes.
@@ -236,11 +251,33 @@ impl Client {
     /// # Errors
     /// [`AttemptError`] with why the attempt got no reply of 2xx.
     pub async fn send(&self, request: &Request) -> Result<Reply, AttemptError> {
-        Ok(self.open().await?.exchange(request).await?)
+        let opened = self.open().await?;
+        opened
+            .exchange(request)
+            .await
+            .map_err(|error| self.exchange_failed(error))
+    }
+
+    /// The attempt's error of an exchange with this client's peer that failed with `error`.
+    pub(crate) fn exchange_failed(&self, error: ExchangeError) -> AttemptError {
+        AttemptError::Exchange {
+            socket: self.socket.as_path().to_owned(),
+            error,
+        }
     }
 }
 
-/// A connection to a peer, which carries one request (ADR-184 item 2): the exchange consumes it.
+/// A connection to a peer, which carries one request (ADR-184 item 2): the exchange consumes it, so
+/// a second exchange on one connection does not compile.
+///
+/// ```compile_fail,E0382
+/// async fn twice(client: skein_runtime::Client, request: skein_runtime::Request) {
+///     if let Ok(opened) = client.open().await {
+///         let _first = opened.exchange(&request).await;
+///         let _second = opened.exchange(&request).await;
+///     }
+/// }
+/// ```
 #[derive(Debug)]
 #[must_use = "a connection carries one request: exchange it"]
 pub struct Opened {
@@ -288,29 +325,37 @@ impl Opened {
         let (_connection, exchanged) = tokio::join!(connection, exchange);
         let (parts, body) = exchanged?;
         match parts.status {
-            status if status.is_success() => {
-                let etag = match parts.headers.typed_try_get::<ETag>() {
-                    Ok(None) => None,
-                    Ok(Some(tag)) => {
-                        Some(StrongETag::try_from(tag).map_err(ExchangeError::EntityTag)?)
-                    }
-                    // headers' `Error` says only that the value is invalid.
-                    Err(_invalid) => return Err(ExchangeError::EntityTag(ETagError::Malformed)),
-                };
-                Ok(Reply { etag, body })
-            }
-            StatusCode::SERVICE_UNAVAILABLE => Err(ExchangeError::Unavailable { body }),
-            StatusCode::PRECONDITION_FAILED => Err(ExchangeError::PreconditionFailed { body }),
-            status => Err(ExchangeError::Status { status, body }),
+            status if status.is_success() => Ok(Reply {
+                etag: parts.headers.get(ETAG).cloned(),
+                body,
+            }),
+            StatusCode::SERVICE_UNAVAILABLE => Err(ExchangeError::Unavailable {
+                body: body.to_vec().into_boxed_slice(),
+            }),
+            StatusCode::PRECONDITION_FAILED => Err(ExchangeError::PreconditionFailed {
+                body: body.to_vec().into_boxed_slice(),
+            }),
+            status => Err(ExchangeError::Status {
+                status,
+                body: body.to_vec().into_boxed_slice(),
+            }),
         }
     }
 }
 
 /// Why a connection did not open: no request reached the peer.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(OpenErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of an [`OpenError`], without its path: its label, and what the retries of a \
+           connection tell apart (ADR-184 item 4, ADR-207)."
+)]
 pub enum OpenError {
     /// No socket: the peer has not started (`ENOENT`).
     #[error("no socket at {}", path.display())]
+    #[strum_discriminants(strum(to_string = "socket-missing"))]
     SocketMissing {
         /// The socket.
         path: PathBuf,
@@ -320,6 +365,7 @@ pub enum OpenError {
     },
     /// A socket nobody listens on: the peer ended (`ECONNREFUSED`).
     #[error("{} refuses connections", path.display())]
+    #[strum_discriminants(strum(to_string = "connection-refused"))]
     Refused {
         /// The socket.
         path: PathBuf,
@@ -329,6 +375,7 @@ pub enum OpenError {
     },
     /// A listener whose queue is full: it runs and does not accept (`EAGAIN`, ADR-207).
     #[error("{}'s listen queue is full", path.display())]
+    #[strum_discriminants(strum(to_string = "socket-busy"))]
     Busy {
         /// The socket.
         path: PathBuf,
@@ -338,6 +385,7 @@ pub enum OpenError {
     },
     /// Another connect failure (`EACCES`, …).
     #[error("connecting to {}", path.display())]
+    #[strum_discriminants(strum(to_string = "connect"))]
     Connect {
         /// The socket.
         path: PathBuf,
@@ -363,45 +411,68 @@ impl OpenError {
     }
 }
 
+impl TextForm for OpenErrorKind {
+    const WHAT: &'static str = "open error";
+}
+
+impl HasKind for OpenError {
+    type Kind = OpenErrorKind;
+
+    fn kind(&self) -> OpenErrorKind {
+        self.into()
+    }
+}
+
 /// Why an exchange got no reply of 2xx: the request may have reached the peer.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(ExchangeErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of an [`ExchangeError`], without its data: its label, and what the retries of \
+           a request tell apart (ADR-184 item 4, ADR-207)."
+)]
 pub enum ExchangeError {
     /// The connection closed before the reply came, or cut it off in its body.
     #[error("the connection closed before the reply")]
+    #[strum_discriminants(strum(to_string = "closed-before-reply"))]
     ClosedBeforeReply(#[source] TransportError),
     /// Another failure of the HTTP/1 exchange.
     #[error("the HTTP exchange failed")]
+    #[strum_discriminants(strum(to_string = "transport"))]
     Transport(#[source] TransportError),
     /// No reply within [`REQUEST_TIMEOUT`].
     #[error("no reply within {} s", REQUEST_TIMEOUT.as_secs())]
+    #[strum_discriminants(strum(to_string = "timeout"))]
     Timeout,
     /// The peer answered 503: it runs and cannot serve yet.
     #[error("the service is unavailable (503)")]
+    #[strum_discriminants(strum(to_string = "unavailable"))]
     Unavailable {
         /// The reply's body.
-        body: Bytes,
+        body: Box<[u8]>,
     },
-    /// The peer answered 412: the request's `If-Match` is stale (ADR-182 item 4), and the caller
-    /// reads the state again.
-    #[error("the entity tag is stale (412)")]
+    /// The peer answered 412: the request's precondition does not hold (a stale `If-Match`,
+    /// ADR-182 item 4), and the caller reads the state again.
+    #[error("the precondition failed (412)")]
+    #[strum_discriminants(strum(to_string = "precondition-failed"))]
     PreconditionFailed {
         /// The reply's body.
-        body: Bytes,
+        body: Box<[u8]>,
     },
     /// Another status than 2xx, 412 or 503.
     #[error("the reply's status is {status}")]
+    #[strum_discriminants(strum(to_string = "status"))]
     Status {
         /// The status.
         status: StatusCode,
         /// The reply's body, for the caller.
-        body: Bytes,
+        body: Box<[u8]>,
     },
     /// The reply's body is longer than [`BODY_LIMIT`].
     #[error("the reply's body is over {BODY_LIMIT} bytes")]
+    #[strum_discriminants(strum(to_string = "body-too-large"))]
     TooLarge,
-    /// The reply's `ETag` is no strong entity tag.
-    #[error("the reply's ETag")]
-    EntityTag(#[source] ETagError),
 }
 
 impl ExchangeError {
@@ -428,6 +499,18 @@ impl ExchangeError {
     }
 }
 
+impl TextForm for ExchangeErrorKind {
+    const WHAT: &'static str = "exchange error";
+}
+
+impl HasKind for ExchangeError {
+    type Kind = ExchangeErrorKind;
+
+    fn kind(&self) -> ExchangeErrorKind {
+        self.into()
+    }
+}
+
 /// Whether hyper's `error` cut a reply off: the connection ended before the reply's end, or in its
 /// body, which hyper 1.13.1 reports as an error caused by `UnexpectedEof` (`proto/h1/decode.rs`).
 fn cut_off(error: &hyper::Error) -> bool {
@@ -443,92 +526,90 @@ fn cut_off(error: &hyper::Error) -> bool {
 #[error(transparent)]
 pub struct TransportError(BoxError);
 
-/// Why an attempt got no reply of 2xx: its connection did not open, or its exchange failed.
+/// Why an attempt got no reply of 2xx: its connection did not open, or its exchange with the peer
+/// on the socket failed.
 #[derive(Debug, Error)]
 pub enum AttemptError {
     /// The connection did not open.
     #[error(transparent)]
     Open(#[from] OpenError),
     /// The exchange failed.
-    #[error(transparent)]
-    Exchange(#[from] ExchangeError),
+    #[error("exchanging with {}", socket.display())]
+    Exchange {
+        /// The peer's socket.
+        socket: PathBuf,
+        /// Why.
+        #[source]
+        error: ExchangeError,
+    },
 }
 
-/// The kind of a client's failure, opening or exchanging: its label in logs and metrics, and what
-/// the retries tell apart (ADR-184 item 4, ADR-207). [`OpenError`], [`ExchangeError`] and
-/// [`AttemptError`] share it.
+/// The kind of an [`AttemptError`]: an [`OpenErrorKind`] or an [`ExchangeErrorKind`], flat, for
+/// one label and one counter over both phases.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AttemptErrorKind {
-    /// [`OpenError::SocketMissing`].
+    /// [`OpenErrorKind::SocketMissing`].
     #[strum(to_string = "socket-missing")]
     SocketMissing,
-    /// [`OpenError::Refused`].
+    /// [`OpenErrorKind::Refused`].
     #[strum(to_string = "connection-refused")]
     Refused,
-    /// [`OpenError::Busy`].
+    /// [`OpenErrorKind::Busy`].
     #[strum(to_string = "socket-busy")]
     Busy,
-    /// [`OpenError::Connect`].
+    /// [`OpenErrorKind::Connect`].
     #[strum(to_string = "connect")]
     Connect,
-    /// [`ExchangeError::ClosedBeforeReply`].
+    /// [`ExchangeErrorKind::ClosedBeforeReply`].
     #[strum(to_string = "closed-before-reply")]
     ClosedBeforeReply,
-    /// [`ExchangeError::Transport`].
+    /// [`ExchangeErrorKind::Transport`].
     #[strum(to_string = "transport")]
     Transport,
-    /// [`ExchangeError::Timeout`].
+    /// [`ExchangeErrorKind::Timeout`].
     #[strum(to_string = "timeout")]
     Timeout,
-    /// [`ExchangeError::Unavailable`].
+    /// [`ExchangeErrorKind::Unavailable`].
     #[strum(to_string = "unavailable")]
     Unavailable,
-    /// [`ExchangeError::PreconditionFailed`].
+    /// [`ExchangeErrorKind::PreconditionFailed`].
     #[strum(to_string = "precondition-failed")]
     PreconditionFailed,
-    /// [`ExchangeError::Status`].
+    /// [`ExchangeErrorKind::Status`].
     #[strum(to_string = "status")]
     Status,
-    /// [`ExchangeError::TooLarge`].
+    /// [`ExchangeErrorKind::TooLarge`].
     #[strum(to_string = "body-too-large")]
     TooLarge,
-    /// [`ExchangeError::EntityTag`].
-    #[strum(to_string = "entity-tag")]
-    EntityTag,
 }
 
 impl TextForm for AttemptErrorKind {
     const WHAT: &'static str = "attempt error";
 }
 
-impl HasKind for OpenError {
-    type Kind = AttemptErrorKind;
-
-    fn kind(&self) -> AttemptErrorKind {
-        match self {
-            Self::SocketMissing { .. } => AttemptErrorKind::SocketMissing,
-            Self::Refused { .. } => AttemptErrorKind::Refused,
-            Self::Busy { .. } => AttemptErrorKind::Busy,
-            Self::Connect { .. } => AttemptErrorKind::Connect,
+impl From<OpenErrorKind> for AttemptErrorKind {
+    fn from(kind: OpenErrorKind) -> Self {
+        match kind {
+            OpenErrorKind::SocketMissing => Self::SocketMissing,
+            OpenErrorKind::Refused => Self::Refused,
+            OpenErrorKind::Busy => Self::Busy,
+            OpenErrorKind::Connect => Self::Connect,
         }
     }
 }
 
-impl HasKind for ExchangeError {
-    type Kind = AttemptErrorKind;
-
-    fn kind(&self) -> AttemptErrorKind {
-        match self {
-            Self::ClosedBeforeReply(_) => AttemptErrorKind::ClosedBeforeReply,
-            Self::Transport(_) => AttemptErrorKind::Transport,
-            Self::Timeout => AttemptErrorKind::Timeout,
-            Self::Unavailable { .. } => AttemptErrorKind::Unavailable,
-            Self::PreconditionFailed { .. } => AttemptErrorKind::PreconditionFailed,
-            Self::Status { .. } => AttemptErrorKind::Status,
-            Self::TooLarge => AttemptErrorKind::TooLarge,
-            Self::EntityTag(_) => AttemptErrorKind::EntityTag,
+impl From<ExchangeErrorKind> for AttemptErrorKind {
+    fn from(kind: ExchangeErrorKind) -> Self {
+        match kind {
+            ExchangeErrorKind::ClosedBeforeReply => Self::ClosedBeforeReply,
+            ExchangeErrorKind::Transport => Self::Transport,
+            ExchangeErrorKind::Timeout => Self::Timeout,
+            ExchangeErrorKind::Unavailable => Self::Unavailable,
+            ExchangeErrorKind::PreconditionFailed => Self::PreconditionFailed,
+            ExchangeErrorKind::Status => Self::Status,
+            ExchangeErrorKind::TooLarge => Self::TooLarge,
         }
     }
 }
@@ -538,8 +619,8 @@ impl HasKind for AttemptError {
 
     fn kind(&self) -> AttemptErrorKind {
         match self {
-            Self::Open(error) => error.kind(),
-            Self::Exchange(error) => error.kind(),
+            Self::Open(error) => error.kind().into(),
+            Self::Exchange { error, .. } => error.kind().into(),
         }
     }
 }
@@ -549,41 +630,52 @@ impl HasKind for AttemptError {
 #[error("writing the body as JSON")]
 pub struct EncodeError(#[source] serde_json::Error);
 
+/// The kind of an [`EncodeError`]: its label.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EncodeErrorKind {
+    /// [`EncodeError`].
+    #[strum(to_string = "body-encode")]
+    Encode,
+}
+
+impl TextForm for EncodeErrorKind {
+    const WHAT: &'static str = "encode error";
+}
+
+impl HasKind for EncodeError {
+    type Kind = EncodeErrorKind;
+
+    fn kind(&self) -> EncodeErrorKind {
+        EncodeErrorKind::Encode
+    }
+}
+
 /// A reply's body that is not the JSON expected.
 #[derive(Debug, Error)]
 #[error("reading the reply's JSON")]
 pub struct DecodeError(#[source] serde_json::Error);
 
-/// The kind of a body's failure, written or read: its label in logs.
+/// The kind of a [`DecodeError`]: its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BodyErrorKind {
-    /// [`EncodeError`].
-    #[strum(to_string = "body-encode")]
-    Encode,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecodeErrorKind {
     /// [`DecodeError`].
     #[strum(to_string = "body-decode")]
     Decode,
 }
 
-impl TextForm for BodyErrorKind {
-    const WHAT: &'static str = "body error";
-}
-
-impl HasKind for EncodeError {
-    type Kind = BodyErrorKind;
-
-    fn kind(&self) -> BodyErrorKind {
-        BodyErrorKind::Encode
-    }
+impl TextForm for DecodeErrorKind {
+    const WHAT: &'static str = "decode error";
 }
 
 impl HasKind for DecodeError {
-    type Kind = BodyErrorKind;
+    type Kind = DecodeErrorKind;
 
-    fn kind(&self) -> BodyErrorKind {
-        BodyErrorKind::Decode
+    fn kind(&self) -> DecodeErrorKind {
+        DecodeErrorKind::Decode
     }
 }
 
