@@ -4,13 +4,14 @@
 //! Fakes and constructors for the daemons' tests (feature `test-util`): a notifier that records
 //! each notice with its instant on tokio's clock, a notifier that fails, a daemon with one,
 //! [`supervise`], `run`'s life of a daemon, for a main loop's tests on paused time; a task's
-//! error with its kind, [`BusGone`]; and a socket in a temporary directory, with an API served on
-//! it (feature `server` too).
+//! error with its kind, [`BusGone`], and a failed task's end, [`failed`]; and a socket in a
+//! temporary directory, with an API served on it (feature `server` too).
 
 use std::cell::RefCell;
 use std::future::Future;
 use std::io;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
@@ -21,7 +22,7 @@ use tokio::time::Instant;
 
 use crate::notify::{Notice, Notifier, NotifyError};
 use crate::watchdog::WatchdogTimeout;
-use crate::{Daemon, Outcome, SocketPath};
+use crate::{Daemon, Outcome, SocketPath, TaskCause, TaskEnd, TaskName};
 
 /// A supervised task's error for the daemons' tests: "bus gone", of the kind `bus-gone`, as a
 /// reader whose bus went away ends.
@@ -48,6 +49,16 @@ impl HasKind for BusGone {
 
     fn kind(&self) -> BusGoneKind {
         BusGoneKind::BusGone
+    }
+}
+
+/// The end of `task` that failed with `error`, with its error's kind as its cause, as a
+/// supervisor reports it: for a test that builds a [`TaskEnd`] without running the task.
+pub fn failed<E: HasKind + Send + Sync + 'static>(task: TaskName, error: E) -> TaskEnd {
+    TaskEnd::Failed {
+        task,
+        cause: TaskCause::of(error.kind()),
+        error: Arc::new(error),
     }
 }
 

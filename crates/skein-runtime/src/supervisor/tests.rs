@@ -15,7 +15,7 @@ use tokio::runtime::Handle;
 use tokio::time::{Instant, sleep, timeout};
 
 use super::*;
-use crate::testing::{BusGone, BusGoneKind};
+use crate::testing::{BusGone, BusGoneKind, failed};
 
 const READER: TaskName = TaskName::new("reader");
 const SERVER: TaskName = TaskName::new("server");
@@ -120,6 +120,15 @@ async fn a_failed_tasks_end_has_its_errors_own_kind(#[case] end: End, #[case] ca
     spawn_ending(&mut supervisor, READER, end, secs(1.0));
     let ended = supervisor.ended().await;
     assert_eq!(ended.cause().map(TaskCause::as_str), cause);
+}
+
+#[test]
+fn a_failed_end_built_for_a_test_has_its_errors_kind_as_its_cause() {
+    let end = failed(READER, BusGone);
+    assert_eq!(
+        (end.kind(), end.cause().map(TaskCause::as_str)),
+        (TaskEndKind::Failed, Some("bus-gone"))
+    );
 }
 
 #[test]
@@ -307,11 +316,7 @@ async fn dropping_the_supervisor_aborts_its_tasks() {
 
 #[rstest]
 #[case::returned(TaskEnd::Returned { task: READER }, TaskEndKind::Returned, "task reader returned before the stop")]
-#[case::failed(
-    TaskEnd::Failed { task: READER, cause: TaskCause::of(BusGoneKind::BusGone), error: Arc::new(BusGone) },
-    TaskEndKind::Failed,
-    "task reader failed"
-)]
+#[case::failed(failed(READER, BusGone), TaskEndKind::Failed, "task reader failed")]
 #[case::panicked(
     TaskEnd::Panicked { task: READER, message: PanicMessage::of(Box::new("boom")) },
     TaskEndKind::Panicked,

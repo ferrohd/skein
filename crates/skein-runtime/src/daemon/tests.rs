@@ -15,8 +15,8 @@ use thiserror::Error;
 use tokio::time::{sleep, sleep_until};
 
 use super::*;
-use crate::testing::{self, BusGone, BusGoneKind, FailingNotifier, RecordingNotifier};
-use crate::{TaskCause, TaskEndKind, TaskName};
+use crate::testing::{self, BusGone, FailingNotifier, RecordingNotifier};
+use crate::{TaskEndKind, TaskName};
 
 const READER: TaskName = TaskName::new("reader");
 
@@ -381,11 +381,7 @@ fn logged_messages<E: HasKind + 'static>(outcome: Outcome<E>) -> Vec<String> {
 
 /// `READER`'s end: it failed with "bus gone".
 fn readers_failure() -> TaskEnd {
-    TaskEnd::Failed {
-        task: READER,
-        cause: TaskCause::of(BusGoneKind::BusGone),
-        error: std::sync::Arc::new(BusGone),
-    }
+    testing::failed(READER, BusGone)
 }
 
 #[test]

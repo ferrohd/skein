@@ -31,9 +31,10 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   `kind()`, the first stays reported to every later ask and in the drain's report (`Drained::SeenBefore`), and the
   daemon exits with a failure. A task's error has a kind (`spawn` takes an `E: HasKind`; a task that cannot fail
   returns `Result<(), Infallible>`, skein-common's `NoKind`), and a failed task's end keeps it as its `TaskCause`, which
-  the logs (`cause=bus-gone`) and the task ends' counter carry (#953). A task's name is lowercase words joined by `-`,
-  checked at compile time in a constant. Release builds unwind, so a panic in a task is its end (ADR-206). A `Task` is
-  for a job its owner waits for (a driver reload, ADR-192 item 3; a recorder, S3.02f).
+  the logs carry (`cause=bus-gone`, `F_CAUSE`; #953). No metric counts task ends: an end is fatal, so `/metrics` stops
+  with the daemon and a counter would restart at zero before any scrape saw it. A task's name is lowercase words
+  joined by `-`, checked at compile time in a constant. Release builds unwind, so a panic in a task is its end
+  (ADR-206). A `Task` is for a job its owner waits for (a driver reload, ADR-192 item 3; a recorder, S3.02f).
 - Only the main loop pings the watchdog, every half of the unit's `WatchdogSec=` and before each command, and only
   with `Healthy`, the proof every task runs, which only `Supervisor::healthy` makes (ADR-192 item 1). Only the daemon
   makes its supervisor, and only `run` makes an `SdNotify`: no other task can ping. A `WATCHDOG=1` that cannot be
@@ -83,6 +84,4 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   `F_KIND=panic`, with `F_PAYLOAD` and `F_LOCATION` (the panic's own; the event's `CODE_FILE` is the hook's) and the
   fixed message "a panic".
 - Metrics: every name a `MetricName` (checked at compile time, registered once) prefixed `skein_<service>_`, every
-  series labelled `kind` with an outcome's or an error's kind enum, each at zero from the start (ADR-206 item 6). The
-  task ends' counter (`task_end_counter`) adds `cause`, a failure's `TaskCause`; the failures of each error kind the
-  daemon's tasks have start at zero once `with_causes` names it.
+  series labelled `kind` with an outcome's or an error's kind enum, each at zero from the start (ADR-206 item 6).

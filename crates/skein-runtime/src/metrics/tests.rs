@@ -3,11 +3,11 @@
 
 use proptest::prelude::*;
 use rstest::rstest;
+use skein_common::error::HasKind as _;
 use skein_common::name::{TextForm, UnknownName};
 
 use super::*;
-use crate::testing::{BusGone, BusGoneKind};
-use crate::{TaskCause, TaskEnd, TaskEndKind, TaskName};
+use crate::{TaskEnd, TaskEndKind, TaskName};
 
 /// A test daemon's outcomes.
 #[derive(strum::Display, strum::EnumString, strum::IntoStaticStr, strum::VariantArray)]
@@ -86,40 +86,6 @@ fn counters_and_gauges_count_by_kind() {
         "skein_radiod_bands{kind=\"settled\"} 2",
         "skein_radiod_task_ends_total{kind=\"task-aborted\"} 1",
         "skein_radiod_task_ends_total{kind=\"task-failed\"} 0",
-    ] {
-        assert!(text.lines().any(|l| l == line), "{line} in:\n{text}");
-    }
-}
-
-/// `READER`'s end: it failed with a [`BusGone`].
-fn readers_failure() -> TaskEnd {
-    TaskEnd::Failed {
-        task: TaskName::new("reader"),
-        cause: TaskCause::of(BusGoneKind::BusGone),
-        error: std::sync::Arc::new(BusGone),
-    }
-}
-
-#[test]
-fn task_ends_are_counted_by_kind_and_a_failures_cause() {
-    let mut builder = MetricsBuilder::new(Service::Radiod);
-    let ends = builder
-        .task_end_counter(TASK_ENDS, Help::new("The tasks' ends, by kind and cause"))
-        .with_causes::<BusGoneKind>();
-    let metrics = builder.build();
-    let text = metrics.text().expect("the text");
-    let zero = sorted_series(&text);
-    insta::assert_snapshot!(zero);
-    ends.inc(&readers_failure());
-    ends.inc(&readers_failure());
-    ends.inc(&TaskEnd::Aborted {
-        task: TaskName::new("reader"),
-    });
-    let text = metrics.text().expect("the text");
-    for line in [
-        "skein_radiod_task_ends_total{kind=\"task-failed\",cause=\"bus-gone\"} 2",
-        "skein_radiod_task_ends_total{kind=\"task-aborted\",cause=\"\"} 1",
-        "skein_radiod_task_ends_total{kind=\"task-returned\",cause=\"\"} 0",
     ] {
         assert!(text.lines().any(|l| l == line), "{line} in:\n{text}");
     }

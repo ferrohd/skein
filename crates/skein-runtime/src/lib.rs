@@ -67,9 +67,7 @@ pub use http::{BODY_LIMIT, EVENTS, METRICS, STATUS};
 #[cfg(feature = "client")]
 pub use hyper::{Method, StatusCode};
 #[cfg(feature = "server")]
-pub use metrics::{
-    Help, KindCounter, KindGauge, MetricName, Metrics, MetricsBuilder, TaskEndCounter,
-};
+pub use metrics::{Help, KindCounter, KindGauge, MetricName, Metrics, MetricsBuilder};
 #[cfg(feature = "client")]
 pub use retry::{Never, NotRetried};
 #[cfg(feature = "server")]
