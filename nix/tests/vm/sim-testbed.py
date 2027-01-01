@@ -223,8 +223,11 @@ with subtest("one run at a time"):
 
 with subtest("stopping the run removes its testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
-    assert "stopped; testbed removed" in journal, journal
+    # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
+    # returns (#999): wait for the line in the guest. This is the script's first run, so the journal is its own.
+    machine.wait_until_succeeds(
+        f"journalctl -u {UNIT} -o cat | grep -q 'stopped; testbed removed'", timeout=timedelta(seconds=60)
+    )
     nothing_left()
 
 with subtest("the next run starts from fresh radios, and its nodes get a new passphrase"):
@@ -269,7 +272,12 @@ with subtest("a run whose wmediumd stops fails at once and removes its testbed")
     killed("wmediumd")
     machine.wait_until_fails(f"systemctl is-active --quiet {UNIT}", timeout=timedelta(seconds=30))
     machine.succeed(f"systemctl is-failed --quiet {UNIT}")
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
-    assert "wmediumd stopped during the run" in journal, journal
+    # Its error can reach the journal after the unit failed (#999): wait for it in the guest, in this run's lines
+    # alone, as `start` does (the failed unit keeps its invocation until reset-failed).
+    invocation = machine.succeed(f"systemctl show -p InvocationID --value {UNIT}").strip()
+    machine.wait_until_succeeds(
+        f"journalctl _SYSTEMD_INVOCATION_ID={invocation} -o cat | grep -q 'wmediumd stopped during the run'",
+        timeout=timedelta(seconds=60),
+    )
     machine.succeed(f"systemctl reset-failed {UNIT}")
     nothing_left()
