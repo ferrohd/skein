@@ -17,6 +17,16 @@ radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
   dump's reader alone (`Dump`, `Replies`), and a reply to another command is an error, not a guess. A generic netlink
   family's commands and attribute types are typed by the family (`Command<F>`, `AttributeType<F>`, `Attribute<F>`),
   so a message of one family takes no other's.
+- **No foreign type in the API:** a connection is of a `Protocol` (`GenericNetlink`, `Rtnetlink`), generic netlink's
+  requests go through `GenericHandle`, and a foreign error is only ever a source (`SocketError`, `ExchangeError`,
+  `MalformedAttribute`); genetlink's, wl-nl80211's and netlink-packet-core's types stay inside. The public API names
+  these foreign types alone, each for its reason: rtnetlink's handle, `Connection<Rtnetlink>::handle()`, for the EUD
+  links skein-sim makes itself (ADR-178 item 2), until #975 decides; rtnetlink's and wl-nl80211's errors in the
+  `From` conversions, which convert and cannot be matched on; tokio's runtime `Handle` (`Opened::open`), the runtime
+  a socket registers with, the workspace's base stack (ADR-081); nix's `Errno`, as refusals are errnos. A panicked
+  connection's task is `NetlinkError::Panicked` from `Connection::close`, tokio's `JoinError` only its source, so a
+  teardown goes on and reports it (ADR-158 item 1).
+  `checks.public-api-foreign` (#976) will enforce the list.
 - **Refusals are errnos, read once:** a refusal a caller acts on is a named constant (`GONE`, `batman::INACTIVE`),
   never a number at the call site.
 - **Errors:** every error's kind is its strum `EnumDiscriminants`, one kind per variant, with a text form, and its

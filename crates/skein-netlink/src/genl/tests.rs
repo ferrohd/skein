@@ -36,7 +36,7 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
 
 /// A dump's answer `payload` as [`dumped`] reads it: the reply's command, or the refusal's errno.
 fn dumped_as(
-    payload: NetlinkPayload<GenlMessage<Message<TestFamily>>>,
+    payload: NetlinkPayload<GenlMessage<Payload<TestFamily>>>,
 ) -> Result<Option<u8>, Errno> {
     dumped(payload)
         .map(|reply| reply.map(|reply| reply.command()))
@@ -50,7 +50,10 @@ fn dumped_as(
 
 #[rstest]
 #[case::a_reply(
-    NetlinkPayload::InnerMessage(GenlMessage::from_payload(Message::from_parts(49, Vec::new()))),
+    NetlinkPayload::InnerMessage(GenlMessage::from_payload(Payload(Message::from_parts(
+        49,
+        Vec::new()
+    )))),
     Ok(Some(49))
 )]
 #[case::an_acknowledgement(
@@ -68,7 +71,7 @@ fn dumped_as(
 #[case::an_end_without_a_code(NetlinkPayload::Done(DoneMessage::empty()), Ok(None))]
 #[case::a_noop(NetlinkPayload::Noop, Ok(None))]
 fn a_dumps_answer_is_its_replies_unless_the_kernel_refused_the_dump_or_ended_it_with_an_error(
-    #[case] payload: NetlinkPayload<GenlMessage<Message<TestFamily>>>,
+    #[case] payload: NetlinkPayload<GenlMessage<Payload<TestFamily>>>,
     #[case] expected: Result<Option<u8>, i32>,
 ) {
     assert_eq!(dumped_as(payload), expected.map_err(Errno::from_raw));
@@ -88,7 +91,7 @@ fn a_reply_keeps_its_command_and_attributes() {
         cmd: 49,
         version: 1,
     };
-    let parsed = Message::<TestFamily>::parse_with_param(&bytes, header).expect("parses");
+    let Payload(parsed) = Payload::<TestFamily>::parse_with_param(&bytes, header).expect("parses");
     assert_eq!(parsed.command, 49);
     assert_eq!(
         parsed

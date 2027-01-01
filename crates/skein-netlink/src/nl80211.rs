@@ -30,11 +30,11 @@ use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray}
 use thiserror::Error;
 use tracing::warn;
 use wl_nl80211::{
-    Nl80211Attr, Nl80211ChannelWidth, Nl80211Command, Nl80211Handle, Nl80211Message,
-    Nl80211PeerLinkState, Nl80211RateInfo, Nl80211StaInfo,
+    Nl80211Attr, Nl80211ChannelWidth, Nl80211Command, Nl80211Message, Nl80211PeerLinkState,
+    Nl80211RateInfo, Nl80211StaInfo,
 };
 
-use crate::NetlinkError;
+use crate::{GenericHandle, NetlinkError};
 
 pub(crate) mod wiphy;
 
@@ -151,8 +151,9 @@ impl StationInfo {
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Exchange`] if
 /// wl-nl80211 could not send it or decode a reply.
-pub async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, NetlinkError> {
+pub async fn interface_dump(handle: &GenericHandle) -> Result<Vec<Interface>, NetlinkError> {
     let messages: Vec<Nl80211Message> = handle
+        .nl80211()
         .interface()
         .get(Vec::new())
         .execute()
@@ -170,10 +171,11 @@ pub async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, Ne
 /// ([`GONE`](crate::GONE) if the interface is no longer there),
 /// [`NetlinkError::Exchange`] if wl-nl80211 could not send it or decode a reply.
 pub async fn station_dump(
-    handle: &Nl80211Handle,
+    handle: &GenericHandle,
     interface: Interface,
 ) -> Result<StationDump, NetlinkError> {
     let messages = handle
+        .nl80211()
         .station()
         .dump(interface.index().into())
         .execute()

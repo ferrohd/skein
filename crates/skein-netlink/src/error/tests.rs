@@ -183,7 +183,13 @@ proptest! {
 
 #[test]
 fn the_kinds_of_netlink_errors_print_as_their_labels_and_parse_back() {
-    assert_text_forms::<NetlinkErrorKind>(&["refused", "socket", "netlink", "no-reply"]);
+    assert_text_forms::<NetlinkErrorKind>(&[
+        "refused",
+        "socket",
+        "netlink",
+        "no-reply",
+        "connection-panicked",
+    ]);
 }
 
 /// The labels of every variant of the kind `K`.

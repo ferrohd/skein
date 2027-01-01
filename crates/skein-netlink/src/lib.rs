@@ -8,6 +8,19 @@
 //! read is in skein-common's `radio` vocabulary, converted where a reply enters; a refusal is the
 //! kernel's errno, read once ([`GONE`], [`batman::INACTIVE`]).
 //!
+//! The rust-netlink stack stays behind the crate's own types (`api-dont-leak-types`): a connection
+//! is of a [`Protocol`], [`GenericNetlink`] or [`Rtnetlink`], generic netlink's requests go through
+//! its [`GenericHandle`], and a foreign error is only ever a source. The public API names these
+//! foreign types alone, each for a reason:
+//! - rtnetlink's handle, `Connection<Rtnetlink>::handle`, for the EUD links the simulator makes
+//!   itself (item 2), until #975 decides whether their requests come here;
+//! - rtnetlink's and wl-nl80211's errors, in the `From` conversions of [`NetlinkError`], which
+//!   convert and cannot be matched on;
+//! - tokio's runtime `Handle` ([`Opened::open`]): the runtime whose reactor a socket registers
+//!   with, the workspace's base stack (ADR-081), which the caller chooses;
+//! - nix's `Errno`: a refusal is the kernel's errno, matched as a named constant ([`GONE`],
+//!   [`batman::INACTIVE`]).
+//!
 //! The simulator's own netlink stays in skein-sim (item 2): hwsim's family, its radios and its
 //! debugfs radar, the namespaces, the EUD links. Port traits stay with their consumers (ADR-175
 //! item 6): this crate gives concrete requests and their types. Its `testing` module (feature
@@ -20,9 +33,14 @@ mod connection;
 mod error;
 pub mod genl;
 pub mod nl80211;
+pub mod route;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 
-pub use self::connection::{Connection, NetlinkSocket, Opened, Protocol};
+pub use self::connection::{
+    Connection, GenericHandle, GenericNetlink, NetlinkSocket, Opened, Protocol, Rtnetlink,
+};
 pub(crate) use self::error::errno;
-pub use self::error::{ExchangeError, GONE, NetlinkError, NetlinkErrorKind, SocketError};
+pub use self::error::{
+    ConnectionPanic, ExchangeError, GONE, NetlinkError, NetlinkErrorKind, SocketError,
+};

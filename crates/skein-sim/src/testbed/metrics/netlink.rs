@@ -10,11 +10,8 @@
 //! booting: no rows, not a failure. The EUDs' announcer reads the nodes' translation tables through
 //! the same sockets (ADR-132).
 
-use futures::TryStreamExt as _;
-use genetlink::GenetlinkHandle;
 use skein_common::identity::{MacAddress, NodeId};
 use skein_common::radio::IfIndex;
-use wl_nl80211::Nl80211Handle;
 
 use super::{NodeState, NodeStates, OpenError, ScrapeError};
 use crate::testbed::netns::in_netns;
@@ -25,7 +22,8 @@ use skein_netlink::batman::{
 };
 use skein_netlink::genl::{self, Dump};
 use skein_netlink::nl80211::{self, Interface, Station};
-use skein_netlink::{Connection, GONE, NetlinkError, Opened};
+use skein_netlink::route;
+use skein_netlink::{Connection, GONE, GenericNetlink, NetlinkError, Opened, Rtnetlink};
 
 /// The node's mesh interface (ADR-100, 04 §5).
 const MESH_INTERFACE: &str = "bat0";
@@ -48,8 +46,8 @@ impl NetnsStates {
 /// connections' tasks, which own the sockets, are aborted when it is dropped.
 #[derive(Debug)]
 pub(crate) struct NetnsState {
-    rtnl: Connection<rtnetlink::Handle>,
-    genl: Connection<GenetlinkHandle>,
+    rtnl: Connection<Rtnetlink>,
+    genl: Connection<GenericNetlink>,
 }
 
 impl NodeStates for NetnsStates {
@@ -58,8 +56,8 @@ impl NodeStates for NetnsStates {
     async fn open(&self, node: NodeId) -> Result<NetnsState, OpenError> {
         let entrance = self.entrances.get(Netns::Node(node))?;
         let (route, generic) = in_netns(entrance, |runtime| {
-            let route = Opened::<rtnetlink::Handle>::open(runtime)?;
-            let generic = Opened::<GenetlinkHandle>::open(runtime)?;
+            let route = Opened::<Rtnetlink>::open(runtime)?;
+            let generic = Opened::<GenericNetlink>::open(runtime)?;
             Ok::<_, OpenError>((route, generic))
         })
         .await?;
@@ -73,19 +71,9 @@ impl NodeStates for NetnsStates {
 impl NetnsState {
     /// The index of the node's mesh interface, if it has one.
     async fn mesh(&self) -> Result<Option<IfIndex>, ScrapeError> {
-        let mut links = self
-            .rtnl
-            .handle()
-            .link()
-            .dump()
-            .match_name(MESH_INTERFACE)
-            .execute();
-        match links.try_next().await.map_err(NetlinkError::from) {
-            // rtnetlink numbers no interface 0.
-            Ok(link) => Ok(link.and_then(|link| IfIndex::try_from(link.header.index).ok())),
-            Err(NetlinkError::Refused(GONE)) => Ok(None),
-            Err(e) => Err(ScrapeError::Dump(e)),
-        }
+        route::link_index(&self.rtnl, MESH_INTERFACE)
+            .await
+            .map_err(ScrapeError::Dump)
     }
 
     /// What batman-adv's dump `of` the node's mesh interface says; `None` without an active one.
@@ -110,10 +98,6 @@ impl NetnsState {
     pub(crate) async fn local_clients(&self) -> Result<Option<Vec<MacAddress>>, ScrapeError> {
         self.batman(LocalTranslations::of).await
     }
-
-    fn nl80211(&self) -> Nl80211Handle {
-        Nl80211Handle::from(self.genl.handle().clone())
-    }
 }
 
 impl NodeState for NetnsState {
@@ -126,13 +110,13 @@ impl NodeState for NetnsState {
     }
 
     async fn interfaces(&mut self) -> Result<Vec<Interface>, ScrapeError> {
-        nl80211::interface_dump(&self.nl80211())
+        nl80211::interface_dump(self.genl.handle())
             .await
             .map_err(ScrapeError::Nl80211)
     }
 
     async fn stations(&mut self, interface: Interface) -> Result<Vec<Station>, ScrapeError> {
-        match nl80211::station_dump(&self.nl80211(), interface).await {
+        match nl80211::station_dump(self.genl.handle(), interface).await {
             Ok(dump) => dump.read().map_err(ScrapeError::Stations),
             // Gone since it was found.
             Err(NetlinkError::Refused(GONE)) => Ok(Vec::new()),

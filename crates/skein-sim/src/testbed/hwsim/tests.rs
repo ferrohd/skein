@@ -8,13 +8,12 @@ use std::os::fd::AsRawFd as _;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 
-use netlink_packet_generic::{GenlFamily, GenlMessage};
 use skein_common::radio::Band;
 use skein_common::testing::node_id;
 
 use super::*;
 use crate::testbed::fakes::one_blocking_thread_held;
-use skein_netlink::testing::{emitted, header};
+use skein_netlink::testing::{RequestHeader, emitted, header, header_of};
 
 #[test]
 fn a_new_radio_is_named_addressed_on_one_channel_without_an_interface_and_dies_with_the_socket() {
@@ -36,12 +35,14 @@ fn a_new_radio_is_named_addressed_on_one_channel_without_an_interface_and_dies_w
     ]
     .concat();
     assert_eq!(emitted(&message), expected);
-    // HWSIM_CMD_NEW_RADIO = 4, version 1, family MAC80211_HWSIM.
-    let message = GenlMessage::from_payload(message);
-    assert_eq!((message.header.cmd, message.header.version), (4, 1));
+    // Family MAC80211_HWSIM, HWSIM_CMD_NEW_RADIO = 4, version 1.
     assert_eq!(
-        <Message<Hwsim> as GenlFamily>::family_name(),
-        "MAC80211_HWSIM"
+        header_of(message),
+        RequestHeader {
+            family: "MAC80211_HWSIM",
+            command: 4,
+            version: 1
+        }
     );
 }
 

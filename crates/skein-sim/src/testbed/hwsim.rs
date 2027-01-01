@@ -38,20 +38,18 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use futures::future::join_all;
-use genetlink::GenetlinkHandle;
 use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 use skein_common::radio::{Khz, TxLevel};
 use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
 use tracing::Span;
-use wl_nl80211::Nl80211Handle;
 
 use super::lock;
 use super::plan::{Netns, Radio};
 use super::ports::{FileAction, FileError, InNetns, Placed, RadioError, RadioPower, Radios};
 use skein_netlink::genl::{Attribute, AttributeType, Command, Family, Message, acknowledged};
 use skein_netlink::nl80211::{Wiphy, move_wiphy, wiphy_dump};
-use skein_netlink::{Connection, NetlinkError, Opened};
+use skein_netlink::{Connection, GenericHandle, GenericNetlink, NetlinkError, Opened};
 
 /// hwsim's generic netlink family and its version (`hwsim_genl_family`).
 const HWSIM_FAMILY: &str = "MAC80211_HWSIM";
@@ -136,7 +134,7 @@ pub(crate) struct Genl {
 /// that, and never during the play, which borrows the testbed.
 #[derive(Debug)]
 struct Socket {
-    connection: Connection<GenetlinkHandle>,
+    connection: Connection<GenericNetlink>,
     /// A duplicate of the connection's descriptor, closed after it: the socket's release happens in
     /// this one's close(2), which [`Socket::close`] does on a blocking thread.
     last: OwnedFd,
@@ -160,7 +158,7 @@ impl Genl {
 
     /// A handle to the socket of `node`'s radios, opened if it is not; its clones share the
     /// socket.
-    fn socket(&self, node: NodeId) -> Result<GenetlinkHandle, RadioError> {
+    fn socket(&self, node: NodeId) -> Result<GenericHandle, RadioError> {
         let mut sockets = self.sockets();
         let socket = match sockets.entry(node) {
             Entry::Occupied(socket) => socket.into_mut(),
@@ -173,7 +171,7 @@ impl Genl {
 impl Socket {
     /// Opens a socket, its connection run on `runtime`.
     fn open(runtime: &Handle) -> Result<Self, NetlinkError> {
-        let mut opened = Opened::<GenetlinkHandle>::open(runtime)?;
+        let mut opened = Opened::<GenericNetlink>::open(runtime)?;
         // Every request gets its acknowledgement: the first radio's ID is 0, so `NEW_RADIO`'s ack
         // is a plain one, which netlink-proto would otherwise drop (measured in the VM test
         // `sim-testbed`, 2026-12-20).
@@ -196,9 +194,9 @@ impl Socket {
         let Self { connection, last } = self;
         // The connection's descriptor closes with the connection, which owns it; the close returns
         // once the connection is gone (ADR-157), so that `last` is the socket's last descriptor.
-        let ended = connection.close().await;
+        let closed = connection.close().await;
         let released = Release::spawn(last, cut).ended().await;
-        ended.map_err(RadioError::Task)?;
+        closed?;
         released.map_err(RadioError::Task)
     }
 }
@@ -275,8 +273,7 @@ impl Radios for Genl {
     }
 
     async fn card_max(&self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, RadioError> {
-        let nl80211 = Nl80211Handle::from(self.socket(radio.radio.node())?);
-        let dump = wiphy_dump(&nl80211, radio.wiphy).await?;
+        let dump = wiphy_dump(&self.socket(radio.radio.node())?, radio.wiphy).await?;
         dump.card_max(frequency)
             .map_err(|reason| RadioError::NoCardMax {
                 radio: radio.radio,

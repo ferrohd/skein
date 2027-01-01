@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The codec's helpers for tests, this crate's and other crates' (feature `test-util`, exported by
-//! `testing`): recorded replies, their bytes changed, and the bytes a message emits. No binary
-//! compiles it.
+//! `testing`): recorded replies, their bytes changed, and the bytes and header a message goes out
+//! with. No binary compiles it.
 
-use netlink_packet_core::{Emitable as _, ParseableParametrized as _};
-use netlink_packet_generic::GenlHeader;
+use netlink_packet_core::{EmitWriter, ParseableParametrized as _};
+use netlink_packet_generic::{GenlFamily as _, GenlHeader, GenlMessage};
 
-use super::{Command, Message};
+use super::{Command, Family, Message, Payload};
 
 /// A reply as the kernel sent it, written in hex: its generic netlink header (command, version, two
 /// reserved bytes), then its attributes. For the tests that replay recorded replies.
@@ -26,8 +26,8 @@ pub fn recorded<F>(reply: &str) -> Message<F> {
         cmd: *cmd,
         version: *version,
     };
-    match Message::parse_with_param(attributes, header) {
-        Ok(message) => message,
+    match Payload::parse_with_param(attributes, header) {
+        Ok(Payload(message)) => message,
         Err(e) => panic!("a reply: {e}"),
     }
 }
@@ -55,7 +55,9 @@ pub fn reply_of<F>(command: Command<F>, bytes: &[u8]) -> Option<Message<F>> {
         cmd: command.number(),
         version: 1,
     };
-    Message::parse_with_param(bytes, header).ok()
+    Payload::parse_with_param(bytes, header)
+        .ok()
+        .map(|Payload(message)| message)
 }
 
 /// `bytes` with a few of them changed, and maybe cut: a reply almost as the kernel sent it.
@@ -101,10 +103,32 @@ pub fn header(value_len: u16, kind: u16) -> Vec<u8> {
 #[must_use]
 pub fn emitted<F>(message: &Message<F>) -> Vec<u8> {
     let mut buffer = Vec::new();
-    if let Err(e) = message.emit(&mut buffer) {
+    if let Err(e) = message.emit_attributes(&mut EmitWriter::new(&mut buffer)) {
         panic!("emitted: {e}");
     }
     buffer
+}
+
+/// The generic netlink header of a request ([`header_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestHeader {
+    /// Its family's name, which the kernel resolves to the family's ID.
+    pub family: &'static str,
+    /// Its command.
+    pub command: u8,
+    /// Its family's version.
+    pub version: u8,
+}
+
+/// The generic netlink header `request` goes out with.
+#[must_use]
+pub fn header_of<F: Family>(request: Message<F>) -> RequestHeader {
+    let genl = GenlMessage::from_payload(Payload(request));
+    RequestHeader {
+        family: Payload::<F>::family_name(),
+        command: genl.header.cmd,
+        version: genl.header.version,
+    }
 }
 
 /// A family of the codec's own tests: the codec reads and writes any family's messages alike.

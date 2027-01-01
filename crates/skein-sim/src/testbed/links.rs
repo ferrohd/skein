@@ -25,7 +25,7 @@ use tokio::runtime::Handle;
 use super::netns::in_netns;
 use super::plan::{LinkState, NodeBed, VethEnd};
 use super::ports::{LinkError, LinkEvents, Links, NetnsFd, Placed, PlacedVeth};
-use skein_netlink::{Connection, GONE, NetlinkError, Opened};
+use skein_netlink::{Connection, GONE, NetlinkError, Opened, Rtnetlink};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]
@@ -37,9 +37,7 @@ impl Rtnl {
     /// # Errors
     /// [`NetlinkError`] if the socket cannot be opened.
     pub(crate) fn connect(runtime: &Handle) -> Result<Self, NetlinkError> {
-        Ok(Self(Socket(
-            Opened::<rtnetlink::Handle>::open(runtime)?.spawn(),
-        )))
+        Ok(Self(Socket(Opened::<Rtnetlink>::open(runtime)?.spawn())))
     }
 }
 
@@ -149,14 +147,14 @@ impl Link {
 /// dropped (ADR-157). One opened in a node's or an EUD's namespace ([`Self::open_in`]) is taken by
 /// what it does there, so its connection is aborted as that ends, an early error included.
 #[derive(Debug)]
-struct Socket(Connection<rtnetlink::Handle>);
+struct Socket(Connection<Rtnetlink>);
 
 impl Socket {
     /// A socket in `netns`, made by a thread that entered the namespace and ends afterwards
     /// ([`in_netns`]); its connection runs on the current runtime.
     async fn open_in(netns: &NetnsFd) -> Result<Self, LinkError> {
         let opened = in_netns(&netns.entrance(), |runtime| {
-            Opened::<rtnetlink::Handle>::open(runtime).map_err(LinkError::from)
+            Opened::<Rtnetlink>::open(runtime).map_err(LinkError::from)
         })
         .await?;
         Ok(Self(opened.spawn()))

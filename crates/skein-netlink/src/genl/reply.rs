@@ -106,12 +106,12 @@ impl<'m, F> Reader<'m, F> {
         value: &[u8],
         source: DecodeError,
     ) -> ReplyError {
-        ReplyError::Malformed {
+        ReplyError::Malformed(MalformedAttribute {
             command: self.command,
             attribute: kind.number(),
             length: value.len(),
             source,
-        }
+        })
     }
 }
 
@@ -150,19 +150,25 @@ pub enum ReplyError {
         attribute: u16,
     },
     /// An attribute of the wrong length or form.
-    #[error("command {command}'s attribute {attribute} is malformed ({length} bytes)")]
+    #[error(transparent)]
     #[strum_discriminants(strum(to_string = "reply-attribute-malformed"))]
-    Malformed {
-        /// The command.
-        command: u8,
-        /// The attribute.
-        attribute: u16,
-        /// Its length.
-        length: usize,
-        /// Why netlink-packet-core's parser refused it.
-        #[source]
-        source: DecodeError,
-    },
+    Malformed(MalformedAttribute),
+}
+
+/// An attribute of a reply in the wrong length or form: netlink-packet-core's reason is only ever
+/// its source, as the log shows it and a caller may downcast it.
+#[derive(Debug, Error)]
+#[error("command {command}'s attribute {attribute} is malformed ({length} bytes)")]
+pub struct MalformedAttribute {
+    /// The command.
+    command: u8,
+    /// The attribute.
+    attribute: u16,
+    /// Its length.
+    length: usize,
+    /// Why netlink-packet-core's parser refused it.
+    #[source]
+    source: DecodeError,
 }
 
 impl TextForm for ReplyErrorKind {
