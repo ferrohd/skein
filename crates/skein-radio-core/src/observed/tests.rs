@@ -230,8 +230,18 @@ const fn interface_at_most(dbm: u8) -> Applied<&'static str> {
 /// interface with no level yet is bounded at the set's level. Any other failed action leaves the
 /// record as the actions before it did.
 #[rstest]
-#[case::an_exact_level_below_the_sets(started("old", Some(13)), &[], Act::PowerNotSet(15), started_at_most("old", 15))]
-#[case::an_exact_level_above_the_sets(started("old", Some(15)), &[], Act::PowerNotSet(13), started_at_most("old", 15))]
+#[case::an_exact_level_below_the_sets(
+    started("old", Some(13)),
+    &[],
+    Act::PowerNotSet(15),
+    started_at_most("old", 15)
+)]
+#[case::an_exact_level_above_the_sets(
+    started("old", Some(15)),
+    &[],
+    Act::PowerNotSet(13),
+    started_at_most("old", 15)
+)]
 #[case::a_bound_above_the_sets(adopted_at_most(15), &[], Act::PowerNotSet(13), adopted_at_most(15))]
 #[case::a_read_back_above_both(
     started("old", Some(12)),

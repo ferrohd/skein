@@ -718,12 +718,12 @@ enum InForce {
 
 /// The TX power level in force on a band as far as radiod knows it (ADR-225 item 3): the one it
 /// set last on the band's interface, before a start that did not report done too, or an upper
-/// bound its shell kept, which an adoption records (ADR-226), or one of a set that did not
-/// report done (ADR-227); or, on a band the shell adopted
-/// while handing no levels (ADR-191 item 1), or one started at the driver's default (L5), the
-/// formula's level of its plan, at the card's maximum `card_max`. Unknown on a band adopted while
-/// the shell keeps levels and none bounds its interface (ADR-226 item 6), or after a set on its
-/// estimated level did not report done (ADR-227).
+/// bound its shell kept, which an adoption records (ADR-226), or one of a set that did not report
+/// done (ADR-227); or, on a band the shell adopted while handing no levels (ADR-191 item 1), or one
+/// started at the driver's default (L5), the formula's level of its plan, at the card's maximum
+/// `card_max`. Unknown on a band adopted while the shell keeps levels and none bounds its
+/// interface (ADR-226 item 6), or after a set on its estimated level did not report done
+/// (ADR-227).
 fn level_in_force<R: BandRules>(
     applied: &Applied<config::Plan<R>>,
     card_max: Reading<TxLevel>,

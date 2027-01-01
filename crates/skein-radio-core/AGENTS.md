@@ -61,9 +61,9 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
 - A run's report (`Ran`) is built only from the plan that ran (`Plan::ran`, which consumes it; a `Plan` is not
   `Clone`): the shell says of each band `Done` or `Failed { at, error }`, and the core records that band's own actions
   before the failed one, and never the failed one as done. A failed TX power set may have applied, whatever its error
-  (ADR-192), so it leaves the record a bound at the higher of its level and the one before, or an estimated level
-  unknown (ADR-227). Only the planner builds a `BandAction` (its variants are `#[non_exhaustive]`), and a band has one
-  action of each kind at most (`plan::in_order`).
+  (ADR-192), so it leaves the record a bound at the highest of its level, the one before and the level read back
+  before it, or an estimated level unknown (ADR-227). Only the planner builds a `BandAction` (its variants are
+  `#[non_exhaustive]`), and a band has one action of each kind at most (`plan::in_order`).
 - A `Step` has at most one command, the one its outcome asks for; only the core's constructors make one.
 - The core acts on each band's unit (ADR-196 item 5): a band that should run never settles with its unit read
   `inactive` or `failed` but while its link is unread (it is started again, `unit-stopped`, retried per trigger,

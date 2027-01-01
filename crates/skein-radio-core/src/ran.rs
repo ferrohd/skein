@@ -68,11 +68,11 @@ pub struct Failure {
 }
 
 /// An action of the plan that failed, without its plan, which no record takes from a failed
-/// action, and how it failed.
+/// action, and its error's `kind()`.
 #[derive(Debug)]
 struct Failed {
     action: BandAction<()>,
-    failure: Failure,
+    error: &'static str,
 }
 
 /// How a run of one band's actions went: the actions that ran, in the plan's order, and the one
@@ -98,10 +98,7 @@ impl<P> BandRan<P> {
                 done.truncate(failed);
                 Ok(Self {
                     done,
-                    failed: Some(Failed {
-                        action,
-                        failure: Failure { action: at, error },
-                    }),
+                    failed: Some(Failed { action, error }),
                 })
             }
         }
@@ -110,7 +107,13 @@ impl<P> BandRan<P> {
     /// The actions that ran, the one that failed, and how it failed.
     fn into_parts(self) -> (Vec<BandAction<P>>, Option<BandAction<()>>, Option<Failure>) {
         match self.failed {
-            Some(Failed { action, failure }) => (self.done, Some(action), Some(failure)),
+            Some(Failed { action, error }) => {
+                let failure = Failure {
+                    action: action.kind(),
+                    error,
+                };
+                (self.done, Some(action), Some(failure))
+            }
             None => (self.done, None, None),
         }
     }
