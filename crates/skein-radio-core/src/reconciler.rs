@@ -6,6 +6,7 @@
 
 use std::time::Instant;
 
+use skein_common::error::is_kind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, PerBand};
 use skein_config::tx_power::TxPower;
@@ -53,7 +54,7 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(OutcomeKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of an [`Outcome`]. The text form is its label."
 )]
@@ -84,6 +85,8 @@ pub enum Outcome {
 impl TextForm for OutcomeKind {
     const WHAT: &'static str = "outcome";
 }
+
+const _: () = is_kind::<OutcomeKind>();
 
 impl Outcome {
     /// Its kind, whose text form is its label.

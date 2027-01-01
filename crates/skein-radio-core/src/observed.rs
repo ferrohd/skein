@@ -6,6 +6,7 @@
 
 use std::cmp::Ordering;
 
+use skein_common::error::is_kind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, CoverageClass, IfIndex, PerBand, Regdomain, TxLevel};
 use skein_config::{Mesh5Plan, Mesh24Plan};
@@ -87,7 +88,7 @@ pub struct Joined {
 /// form is its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnitState {
     /// `inactive`: not started, or stopped.
     #[strum(to_string = "inactive")]
@@ -105,6 +106,8 @@ pub enum UnitState {
 impl TextForm for UnitState {
     const WHAT: &'static str = "unit state";
 }
+
+const _: () = is_kind::<UnitState>();
 
 /// IPv6 on a band's mesh interface, as the shell reads its `disable_ipv6` sysctl, with the
 /// interface's index (ADR-180 items 3 and 9): a new interface has it on, and a move into another
@@ -184,7 +187,7 @@ pub enum Coverage {
 /// The text form is its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MayRun {
     /// It runs, or is starting, stopping or reloading.
     #[strum(to_string = "running")]
@@ -197,6 +200,8 @@ pub enum MayRun {
 impl TextForm for MayRun {
     const WHAT: &'static str = "unit that may run";
 }
+
+const _: () = is_kind::<MayRun>();
 
 /// What the shell read of one band. Values are in their units' own rounding, so the core compares
 /// them exactly (ADR-183 item 5, ADR-116), as [`Joined::tx_power`] says of a TX power.
@@ -373,7 +378,7 @@ impl KnownLevel {
 /// changed (ADR-227). The text form is its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LevelUnknown {
     /// The shell read its bounds, and none bounds the band's interface: none for the band, or one
     /// for another interface.
@@ -391,6 +396,8 @@ pub enum LevelUnknown {
 impl TextForm for LevelUnknown {
     const WHAT: &'static str = "unknown TX power level";
 }
+
+const _: () = is_kind::<LevelUnknown>();
 
 /// The TX power of a band radiod started or adopted, as far as it knows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -800,7 +807,7 @@ impl<P> Adopted<P> {
 /// status. The text form is its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Adoption {
     /// Recorded as started with the plan the shell's check passed for.
     #[strum(to_string = "recorded")]
@@ -827,6 +834,8 @@ pub enum Adoption {
 impl TextForm for Adoption {
     const WHAT: &'static str = "adoption";
 }
+
+const _: () = is_kind::<Adoption>();
 
 /// What the shell hands back after a [`Command::Observe`](crate::Command::Observe): each band's
 /// readings, which replace those before (the parts it did not read again as it last read them),

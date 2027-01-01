@@ -36,6 +36,7 @@
 use std::fmt;
 use std::time::Instant;
 
+use skein_common::error::is_kind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{
@@ -87,7 +88,7 @@ pub use reason::{
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(BandActionKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`BandAction`]. The text form is its label."
 )]
@@ -188,6 +189,8 @@ pub enum BandAction<P> {
 impl TextForm for BandActionKind {
     const WHAT: &'static str = "band action";
 }
+
+const _: () = is_kind::<BandActionKind>();
 
 impl<P> BandAction<P> {
     /// Its kind, whose text form is its label.

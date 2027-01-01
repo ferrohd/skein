@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use skein_common::error::is_kind;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
@@ -21,7 +22,7 @@ pub const PERIODIC_OBSERVE: Duration = Duration::from_secs(60);
 /// shell's reader of each coalesces a burst into one wake-up. The text form is its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventSource {
     /// rtnetlink's link and address events.
     #[strum(to_string = "rtnetlink")]
@@ -41,11 +42,13 @@ impl TextForm for EventSource {
     const WHAT: &'static str = "event source";
 }
 
+const _: () = is_kind::<EventSource>();
+
 /// How events were lost, so that only a full observe restores the view (ADR-183 item 3). The text
 /// form is its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Loss {
     /// A netlink socket overran (`ENOBUFS`, netlink(7)); `NETLINK_NO_ENOBUFS` is never set
     /// (ADR-129).
@@ -66,6 +69,8 @@ impl TextForm for Loss {
     const WHAT: &'static str = "event loss";
 }
 
+const _: () = is_kind::<Loss>();
+
 /// How much an observe reads (ADR-183).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -79,7 +84,7 @@ pub enum Scope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(WakeKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`Wake`]. The text form is its label."
 )]
@@ -106,6 +111,8 @@ pub enum Wake {
 impl TextForm for WakeKind {
     const WHAT: &'static str = "wake-up";
 }
+
+const _: () = is_kind::<WakeKind>();
 
 impl Wake {
     /// Its kind, whose text form is its label.
