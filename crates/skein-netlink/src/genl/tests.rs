@@ -11,7 +11,6 @@ use rstest::rstest;
 
 use super::testing::emitted;
 use super::*;
-use crate::nl80211::wiphy::Nl80211;
 
 #[rstest]
 // `netlink_ack` (net/netlink/af_netlink.c) sends the command's return value as the code: 0 (no
@@ -35,8 +34,19 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
     assert_eq!(outcome, expected.map_err(|e| e.map(Errno::from_raw)));
 }
 
+/// A family of the codec's tests: the codec reads and writes any family's messages alike.
+#[derive(Debug)]
+pub(super) struct TestFamily;
+
+impl Family for TestFamily {
+    const NAME: &'static str = "test";
+    const VERSION: u8 = 1;
+}
+
 /// A dump's answer `payload` as [`dumped`] reads it: the reply's command, or the refusal's errno.
-fn dumped_as(payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>) -> Result<Option<u8>, Errno> {
+fn dumped_as(
+    payload: NetlinkPayload<GenlMessage<Message<TestFamily>>>,
+) -> Result<Option<u8>, Errno> {
     dumped(payload)
         .map(|reply| reply.map(|reply| reply.command()))
         .map_err(|e| {
@@ -67,7 +77,7 @@ fn dumped_as(payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>) -> Result<O
 #[case::an_end_without_a_code(NetlinkPayload::Done(DoneMessage::empty()), Ok(None))]
 #[case::a_noop(NetlinkPayload::Noop, Ok(None))]
 fn a_dumps_answer_is_its_replies_unless_the_kernel_refused_the_dump_or_ended_it_with_an_error(
-    #[case] payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>,
+    #[case] payload: NetlinkPayload<GenlMessage<Message<TestFamily>>>,
     #[case] expected: Result<Option<u8>, i32>,
 ) {
     assert_eq!(dumped_as(payload), expected.map_err(Errno::from_raw));
@@ -75,13 +85,13 @@ fn a_dumps_answer_is_its_replies_unless_the_kernel_refused_the_dump_or_ended_it_
 
 #[test]
 fn a_reply_keeps_its_command_and_attributes() {
-    let sent = Message::<Nl80211>::new(49, vec![u32_attr(1, 3), u32_attr(219, 7)]);
+    let sent = Message::<TestFamily>::new(49, vec![u32_attr(1, 3), u32_attr(219, 7)]);
     let bytes = emitted(&sent);
     let header = GenlHeader {
         cmd: 49,
         version: 1,
     };
-    let parsed = Message::<Nl80211>::parse_with_param(&bytes, header).expect("parses");
+    let parsed = Message::<TestFamily>::parse_with_param(&bytes, header).expect("parses");
     assert_eq!(parsed.command, 49);
     assert_eq!(
         parsed

@@ -12,8 +12,9 @@ use std::marker::PhantomData;
 use futures::StreamExt as _;
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
-    DecodeError, DefaultNla, EmitWriter, Emitable, EncodeError, ErrorMessage, NLM_F_ACK,
-    NLM_F_DUMP, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload, Parseable, ParseableParametrized,
+    DecodeError, DefaultNla, DoneMessage, EmitWriter, Emitable, EncodeError, ErrorMessage,
+    NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload, Parseable,
+    ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 
@@ -162,22 +163,20 @@ pub async fn dump<D: Dump>(handle: &GenetlinkHandle, dump: &D) -> Result<Replies
 /// netlink-proto ends the answer at the dump's end, and hands on an end only if it carries an
 /// error, so a dump the kernel cut short does not pass for a whole one. Anything else, an
 /// acknowledgement or a payload netlink-packet-core adds as the protocol grows, is no reply.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "netlink-packet-core's payload grows with the protocol: any other is no reply"
+)]
 fn dumped<F>(
     payload: NetlinkPayload<GenlMessage<Message<F>>>,
 ) -> Result<Option<Message<F>>, NetlinkError> {
-    if let NetlinkPayload::InnerMessage(genl) = payload {
-        Ok(Some(genl.payload))
-    } else if let NetlinkPayload::Error(error) = &payload
-        && !error.is_ack()
-    {
-        Err(NetlinkError::nack(error))
-    } else if let NetlinkPayload::Done(done) = &payload
-        && let Some(code) = done.code
-        && code != 0
-    {
-        Err(NetlinkError::Refused(errno(code)))
-    } else {
-        Ok(None)
+    match payload {
+        NetlinkPayload::InnerMessage(genl) => Ok(Some(genl.payload)),
+        NetlinkPayload::Error(error) if !error.is_ack() => Err(NetlinkError::nack(&error)),
+        NetlinkPayload::Done(DoneMessage {
+            code: Some(code), ..
+        }) if code != 0 => Err(NetlinkError::Refused(errno(code))),
+        _ => Ok(None),
     }
 }
 

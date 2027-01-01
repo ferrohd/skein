@@ -100,8 +100,8 @@ pub struct Station {
 
 /// What the kernel reports of a station. The kernel puts each counter and measure only once it has
 /// one (`sinfo->filled`), so each may be `None`, and a station it has measured nothing of yet has
-/// them all `None`: the default. The counters are cumulative, as the kernel keeps them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// them all `None` ([`Self::UNMEASURED`]). The counters are cumulative, as the kernel keeps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StationInfo {
     /// The peer link's state.
     pub plink: Option<Plink>,
@@ -125,6 +125,23 @@ pub struct StationInfo {
     pub tx_failed: Option<u32>,
     /// Frames received from it.
     pub rx_packets: Option<u32>,
+}
+
+impl StationInfo {
+    /// A station the kernel has measured nothing of yet: `sinfo->filled` empty, every field `None`.
+    pub const UNMEASURED: Self = Self {
+        plink: None,
+        signal: None,
+        signal_avg: None,
+        expected_throughput: None,
+        tx_bitrate: None,
+        rx_bitrate: None,
+        inactive: None,
+        tx_packets: None,
+        tx_retries: None,
+        tx_failed: None,
+        rx_packets: None,
+    };
 }
 
 /// The mesh interfaces of the namespace `handle`'s socket is in: nl80211's interface dump, read
@@ -312,7 +329,7 @@ fn station(reply: &Nl80211Message) -> Result<Station, StationError> {
     reason = "wl-nl80211's attributes grow with the kernel's: a match takes the ones wanted"
 )]
 fn station_info(attributes: &[Nl80211StaInfo]) -> Result<StationInfo, StationError> {
-    let mut info = StationInfo::default();
+    let mut info = StationInfo::UNMEASURED;
     for attribute in attributes {
         match attribute {
             Nl80211StaInfo::PeerLinkState(state) => {
