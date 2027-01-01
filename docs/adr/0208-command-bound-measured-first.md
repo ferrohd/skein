@@ -1,4 +1,4 @@
-# ADR-208 radiod's command bound is measured first, before radiod's shell runs a command
+# ADR-208 radiod's command bound is measured first, before radiod's shell runs a command **[Amended by ADR-223: item 2, the longest measured command, the job and the client's reads after it]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31
