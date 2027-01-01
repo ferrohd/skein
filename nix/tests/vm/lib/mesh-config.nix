@@ -8,6 +8,7 @@
   frequency,
   rssi,
   extra ? [ ],
+  ssid ? "skein-test",
 }:
 pkgs.writeText "mesh-${toString frequency}.conf" ''
   ctrl_interface=/run/wpa_supplicant
@@ -16,7 +17,7 @@ pkgs.writeText "mesh-${toString frequency}.conf" ''
   max_peer_links=16
   mesh_max_inactivity=30
   network={
-      ssid="skein-test"
+      ssid="${ssid}"
       mode=5
       frequency=${toString frequency}
       fixed_freq=1

@@ -15,14 +15,20 @@
 #   it moves its mesh24 by A's IGTK;
 # - a socket released in B's namespace with the port IDs of A's mesh24 supplicant leaves A's mesh as
 #   it was: Skein's cfg80211 acts on a released socket only in its own namespace (ADR-160).
+# - the skein module's wpa_supplicant@ units, started and stopped over D-Bus through skein-systemd as
+#   skein-radiod will run them (ADR-186): their jobs timed, the measurement of radiod's command bound
+#   (ADR-192 item 2), and the control sockets' directory kept when one band stops (ADR-209).
 # The radar move (011/012/013) is exercised by the dfs-radar scenario (S3.06).
 # Script: wpa-supplicant.py.
 {
   pkgs,
-  kernelModule,
+  skeinModule,
+  skeinPkgs,
   wpaSupplicant,
 }:
 let
+  # skein-systemd's example that times a unit's start or stop as radiod runs it (ADR-192, ADR-223).
+  unitJob = skeinPkgs.rust.examples.unit-job;
   meshConfig = import ./lib/mesh-config.nix { inherit pkgs; };
   mesh5 = meshConfig {
     frequency = 5500;
@@ -37,6 +43,29 @@ let
       "disabled=1"
     ];
   };
+  # The wpa_supplicant@ units' meshes, 04 §4.1's settings with a mesh of their own, so their peers in
+  # the namespace `c` never peer with nodes A and B. mesh5 on 108+112, an etsi pair other than A's
+  # and B's, so its CACs leave 100+104 as A's and B's CAC finds it.
+  unitMesh24 = meshConfig {
+    frequency = 2412;
+    rssi = -80;
+    extra = [ "noscan=1" ];
+    ssid = "skein-units";
+  };
+  unitMesh5 = meshConfig {
+    frequency = 5540;
+    rssi = -82;
+    ssid = "skein-units";
+  };
+  # A stop slower than the units' TimeoutStopSec, so systemd kills it (unit-job's UNCLEAN): a runtime
+  # drop-in the test installs and removes. No job timeout, so the stop job ends after the kill, as it
+  # does whenever the stop timeout fires first.
+  slowStop = pkgs.writeText "slow-stop.conf" ''
+    [Unit]
+    JobTimeoutSec=infinity
+    [Service]
+    ExecStop=${pkgs.coreutils}/bin/sleep 1
+  '';
   # A mesh on 36+40 that starts disabled, so a scan can see the access point first.
   obssMesh = pkgs.writeText "mesh-obss.conf" ''
     ctrl_interface=/run/wpa_supplicant
@@ -81,8 +110,22 @@ pkgs.testers.runNixOSTest {
   name = "wpa-supplicant";
   imports = [ ./lib/defaults.nix ];
   nodes.machine = {
-    imports = [ kernelModule ];
-    skein.kernel.enable = true;
+    imports = [ skeinModule ];
+    # The skein module with its defaults, as the reference node has it (nix/tests/reference-node.nix):
+    # no platform module, so no static mesh. Its wpa_supplicant@ units are the ones skein-radiod runs.
+    disabledModules = [ { key = "skein/platforms"; } ];
+    skein = {
+      enable = true;
+      platform = "sim";
+      kernel.enable = true;
+      # No bat0 here.
+      batman.enable = false;
+      wpaSupplicant.package = wpaSupplicant;
+    };
+    # The test starts each unit 40 times and more, about every 5 s; systemd's default start limit (5
+    # starts in 10 s) would refuse a start, which radiod answers with a reset-failed first (S3.04).
+    # On this test's node only.
+    systemd.services."wpa_supplicant@".startLimitIntervalSec = 0;
     # The stock signed wireless-regdb (05 §5.1).
     hardware.wirelessRegulatoryDatabase = true;
     environment.systemPackages = [
@@ -92,17 +135,24 @@ pkgs.testers.runNixOSTest {
       pkgs.tcpdump
       # netlink_release.py's.
       pkgs.python3Minimal
+      unitJob
     ];
   };
 
-  testScript = import ./lib/script.nix ./wpa-supplicant.py {
-    inherit (wpaSupplicant.passthru.pin) version;
-    mesh5 = "${mesh5}";
-    mesh24 = "${mesh24}";
-    obss_mesh = "${obssMesh}";
-    neighbour_ap = "${neighbourAp}";
-    obss_ap = "${obssAp}";
-    netlink_release = "${./lib/netlink_release.py}";
-    guest_files = "${./lib/guest_files.py}";
-  };
+  testScript =
+    { nodes, ... }:
+    import ./lib/script.nix ./wpa-supplicant.py {
+      inherit (wpaSupplicant.passthru.pin) version;
+      mesh5 = "${mesh5}";
+      mesh24 = "${mesh24}";
+      obss_mesh = "${obssMesh}";
+      neighbour_ap = "${neighbourAp}";
+      obss_ap = "${obssAp}";
+      unit_mesh24 = "${unitMesh24}";
+      unit_mesh5 = "${unitMesh5}";
+      radiod_dir = nodes.machine.skein.wpaSupplicant.configDirectory;
+      slow_stop = "${slowStop}";
+      netlink_release = "${./lib/netlink_release.py}";
+      guest_files = "${./lib/guest_files.py}";
+    };
 }
