@@ -202,8 +202,9 @@ impl<P> BandVerdict<P> {
 
 /// What a [`BandVerdict`] says, without its plan or its reason's data: its label in logs, status and
 /// metrics (ADR-216), `run` or the [`DownReasonKind`]'s label, so the kinds and the labels go one to
-/// one. strum derives no text form for a variant with data: [`VARIANTS`](Self::VARIANTS) is the
-/// one list that printing, parsing and the round-trip test take, as [`ConfigErrorKind`]'s.
+/// one. strum derives no text form for a variant with data: [`VARIANTS`](Self::VARIANTS), built
+/// from the down reasons' kinds, is the one list that printing, parsing and the round-trip test
+/// take, as [`ConfigErrorKind`]'s.
 ///
 /// [`ConfigErrorKind`]: crate::ConfigErrorKind
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -215,17 +216,18 @@ pub enum VerdictKind {
 }
 
 impl VariantArray for VerdictKind {
-    const VARIANTS: &'static [Self] = &[
-        Self::Run,
-        Self::Down(DownReasonKind::Unreadable),
-        Self::Down(DownReasonKind::DisabledInImage),
-        Self::Down(DownReasonKind::NotProvisioned),
-        Self::Down(DownReasonKind::CallsignRequired),
-        Self::Down(DownReasonKind::MountingUnset),
-        Self::Down(DownReasonKind::MountingForbids),
-        Self::Down(DownReasonKind::Antenna),
-        Self::Down(DownReasonKind::TxPowerBelowMinimum),
-    ];
+    /// `run`, then `Down` with every down reason's kind in theirs. It is built from
+    /// [`DownReasonKind::VARIANTS`], which strum derives, so no reason's kind can be left out.
+    const VARIANTS: &'static [Self] = &{
+        let reasons = DownReasonKind::VARIANTS;
+        let mut kinds = [Self::Run; DownReasonKind::VARIANTS.len().saturating_add(1)];
+        let mut i = 0;
+        while i < reasons.len() {
+            kinds[i.saturating_add(1)] = Self::Down(reasons[i]);
+            i = i.saturating_add(1);
+        }
+        kinds
+    };
 }
 
 impl From<VerdictKind> for &'static str {

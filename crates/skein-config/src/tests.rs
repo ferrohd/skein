@@ -1650,39 +1650,18 @@ fn missing_item_kinds_print_as_their_names_in_order_and_parse_back() {
     );
 }
 
+/// Every kind, the settings' nested ones included (owner decision of 2026-12-31 on #779): the
+/// settings' in their order, then the configuration's own.
 #[test]
 fn config_error_kinds_print_as_their_labels_and_parse_back() {
     assert_text_forms::<ConfigErrorKind>(&[
         "defaults-toml-invalid",
         "node-toml-invalid",
-        "profiles-json-invalid",
         "config-value-missing",
-        "profile-not-shipped",
         "config-io",
+        "profiles-json-invalid",
+        "profile-not-shipped",
     ]);
-}
-
-/// Position of each kind in `VARIANTS`; the exhaustive match stops compiling when a kind of either
-/// enum is added.
-fn config_error_kind_index(kind: ConfigErrorKind) -> usize {
-    match kind {
-        ConfigErrorKind::Settings(SettingsErrorKind::Defaults) => 0,
-        ConfigErrorKind::Settings(SettingsErrorKind::Node) => 1,
-        ConfigErrorKind::Profiles => 2,
-        ConfigErrorKind::Settings(SettingsErrorKind::Missing) => 3,
-        ConfigErrorKind::ProfileNotShipped => 4,
-        ConfigErrorKind::Settings(SettingsErrorKind::Io) => 5,
-    }
-}
-
-/// The hand-written list holds every kind once, the settings' nested ones included (owner decision
-/// of 2026-12-31 on #779).
-#[test]
-fn every_configuration_kind_is_listed_once_in_variants_order() {
-    for (i, &kind) in ConfigErrorKind::VARIANTS.iter().enumerate() {
-        assert_eq!(config_error_kind_index(kind), i, "{kind:?}");
-    }
-    assert_eq!(ConfigErrorKind::VARIANTS.len(), 6);
 }
 
 #[test]
@@ -1701,35 +1680,6 @@ fn verdict_kinds_print_as_their_labels_and_parse_back() {
     assert_eq!(
         "down".parse::<VerdictKind>().map_err(|e| e.to_string()),
         Err(r#"unknown verdict "down""#.to_owned())
-    );
-}
-
-/// Position of each kind in `VARIANTS`; the exhaustive match stops compiling when a kind of either
-/// enum is added.
-fn verdict_kind_index(kind: VerdictKind) -> usize {
-    match kind {
-        VerdictKind::Run => 0,
-        VerdictKind::Down(DownReasonKind::Unreadable) => 1,
-        VerdictKind::Down(DownReasonKind::DisabledInImage) => 2,
-        VerdictKind::Down(DownReasonKind::NotProvisioned) => 3,
-        VerdictKind::Down(DownReasonKind::CallsignRequired) => 4,
-        VerdictKind::Down(DownReasonKind::MountingUnset) => 5,
-        VerdictKind::Down(DownReasonKind::MountingForbids) => 6,
-        VerdictKind::Down(DownReasonKind::Antenna) => 7,
-        VerdictKind::Down(DownReasonKind::TxPowerBelowMinimum) => 8,
-    }
-}
-
-/// The hand-written list holds every kind once, the down reasons' nested ones included, as
-/// `ConfigErrorKind`'s.
-#[test]
-fn every_verdict_kind_is_listed_once_in_variants_order() {
-    for (i, &kind) in VerdictKind::VARIANTS.iter().enumerate() {
-        assert_eq!(verdict_kind_index(kind), i, "{kind:?}");
-    }
-    assert_eq!(
-        VerdictKind::VARIANTS.len(),
-        DownReasonKind::VARIANTS.len().saturating_add(1)
     );
 }
 

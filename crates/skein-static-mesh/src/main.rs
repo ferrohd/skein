@@ -24,7 +24,6 @@ use skein_common::identity::{MacAddress, WIPHYS_DIR};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
 use skein_config::{self as config, BandVerdict, ConfigError, ConfigErrorKind, Paths};
-use skein_settings::SettingsErrorKind;
 use strum::VariantArray;
 use tempfile::NamedTempFile;
 use thiserror::Error;
@@ -210,8 +209,9 @@ impl Error {
 
 /// What makes the static mesh fail: an [`Error`](enum@Error)'s kind, whose text form is its label
 /// in the log (the configuration's kinds by their own text), so the kinds and the labels go one to
-/// one. strum derives no text form for a variant with data: [`VARIANTS`](Self::VARIANTS) is the
-/// one list that printing, parsing and the round-trip test take, as [`ConfigErrorKind`]'s.
+/// one. strum derives no text form for a variant with data: [`VARIANTS`](Self::VARIANTS), built
+/// from the configuration's kinds, is the one list that printing, parsing and the round-trip test
+/// take, as [`ConfigErrorKind`]'s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ErrorKind {
     /// The node's configuration cannot be read, for this reason.
@@ -226,19 +226,33 @@ enum ErrorKind {
     Io,
 }
 
+impl ErrorKind {
+    /// The kinds that nest none, in their order after the configuration's in
+    /// [`VARIANTS`](Self::VARIANTS).
+    const OWN: [Self; 4] = [Self::NoRadio, Self::PlinkTimeout, Self::Report, Self::Io];
+}
+
 impl VariantArray for ErrorKind {
-    const VARIANTS: &'static [Self] = &[
-        Self::Config(ConfigErrorKind::Settings(SettingsErrorKind::Defaults)),
-        Self::Config(ConfigErrorKind::Settings(SettingsErrorKind::Node)),
-        Self::Config(ConfigErrorKind::Profiles),
-        Self::Config(ConfigErrorKind::Settings(SettingsErrorKind::Missing)),
-        Self::Config(ConfigErrorKind::ProfileNotShipped),
-        Self::Config(ConfigErrorKind::Settings(SettingsErrorKind::Io)),
-        Self::NoRadio,
-        Self::PlinkTimeout,
-        Self::Report,
-        Self::Io,
-    ];
+    /// The kinds in the order of the variants, `Config` as every configuration kind in theirs. It
+    /// is built from [`ConfigErrorKind::VARIANTS`], so no configuration kind can be left out.
+    const VARIANTS: &'static [Self] = &{
+        let config = ConfigErrorKind::VARIANTS;
+        let mut kinds = [Self::Io;
+            ConfigErrorKind::VARIANTS
+                .len()
+                .saturating_add(ErrorKind::OWN.len())];
+        let mut i = 0;
+        while i < config.len() {
+            kinds[i] = Self::Config(config[i]);
+            i = i.saturating_add(1);
+        }
+        let mut j = 0;
+        while j < Self::OWN.len() {
+            kinds[config.len().saturating_add(j)] = Self::OWN[j];
+            j = j.saturating_add(1);
+        }
+        kinds
+    };
 }
 
 impl From<ErrorKind> for &'static str {

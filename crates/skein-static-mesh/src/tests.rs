@@ -4,6 +4,7 @@
 //! Tests of a whole run: a node's files and radios in a temporary directory.
 
 use skein_common::testing::assert_text_forms;
+use skein_config::SettingsErrorKind;
 use skein_config::fixtures::DEFAULTS_TOML;
 use skein_profiles::fixtures::PROFILES_JSON;
 use tempfile::TempDir;
@@ -228,15 +229,17 @@ fn a_node_that_cannot_read_its_configuration_runs_nothing() {
     );
 }
 
+/// Every kind, the configuration's nested ones included, in their order, then the static mesh's
+/// own.
 #[test]
 fn error_kinds_print_as_their_labels_and_parse_back() {
     assert_text_forms::<ErrorKind>(&[
         "defaults-toml-invalid",
         "node-toml-invalid",
-        "profiles-json-invalid",
         "config-value-missing",
-        "profile-not-shipped",
         "config-io",
+        "profiles-json-invalid",
+        "profile-not-shipped",
         "no-radio",
         "plink-timeout-range",
         "report",
@@ -246,31 +249,4 @@ fn error_kinds_print_as_their_labels_and_parse_back() {
         "radio".parse::<ErrorKind>().map_err(|e| e.to_string()),
         Err(r#"unknown static-mesh error "radio""#.to_owned())
     );
-}
-
-/// Position of each kind in `VARIANTS`; the exhaustive match stops compiling when a kind of any of
-/// the three enums is added.
-fn error_kind_index(kind: ErrorKind) -> usize {
-    match kind {
-        ErrorKind::Config(ConfigErrorKind::Settings(SettingsErrorKind::Defaults)) => 0,
-        ErrorKind::Config(ConfigErrorKind::Settings(SettingsErrorKind::Node)) => 1,
-        ErrorKind::Config(ConfigErrorKind::Profiles) => 2,
-        ErrorKind::Config(ConfigErrorKind::Settings(SettingsErrorKind::Missing)) => 3,
-        ErrorKind::Config(ConfigErrorKind::ProfileNotShipped) => 4,
-        ErrorKind::Config(ConfigErrorKind::Settings(SettingsErrorKind::Io)) => 5,
-        ErrorKind::NoRadio => 6,
-        ErrorKind::PlinkTimeout => 7,
-        ErrorKind::Report => 8,
-        ErrorKind::Io => 9,
-    }
-}
-
-/// The hand-written list holds every kind once, the configuration's nested ones included, as
-/// `ConfigErrorKind`'s.
-#[test]
-fn every_error_kind_is_listed_once_in_variants_order() {
-    for (i, &kind) in ErrorKind::VARIANTS.iter().enumerate() {
-        assert_eq!(error_kind_index(kind), i, "{kind:?}");
-    }
-    assert_eq!(ErrorKind::VARIANTS.len(), 10);
 }

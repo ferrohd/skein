@@ -43,9 +43,11 @@ pub mod tx_power;
 mod verdict;
 
 pub use error::{ConfigError, ConfigErrorKind};
+// `ConfigErrorKind::Settings` nests it, so a caller names it through this crate.
 pub use mounting::Ground;
 pub use paths::{Loaded, NodeFile, Paths, load};
 pub use revision::Revision;
+pub use skein_settings::SettingsErrorKind;
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
     LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind, Plan,

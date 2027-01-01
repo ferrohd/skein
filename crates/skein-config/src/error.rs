@@ -58,10 +58,10 @@ impl ConfigError {
 }
 
 /// What makes the configuration unreadable: a [`ConfigError`]'s kind, whose text form is its label
-/// (the settings' kinds by their own text). The six kinds and the six labels go one to one, so a
-/// kind written as its text reads back as itself. strum derives no text form for a variant with
-/// data: [`VARIANTS`](Self::VARIANTS) is the one list that printing, parsing and the round-trip
-/// test take.
+/// (the settings' kinds by their own text). The kinds and the labels go one to one, so a kind
+/// written as its text reads back as itself. strum derives no text form for a variant with data:
+/// [`VARIANTS`](Self::VARIANTS), built from the settings' kinds, is the one list that printing,
+/// parsing and the round-trip test take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConfigErrorKind {
     /// The node settings' kinds: `defaults.toml` or `node.toml` not valid, a value missing, or a
@@ -74,15 +74,34 @@ pub enum ConfigErrorKind {
     ProfileNotShipped,
 }
 
+impl ConfigErrorKind {
+    /// The kinds that nest none, in their order after the settings' in
+    /// [`VARIANTS`](Self::VARIANTS).
+    const OWN: [Self; 2] = [Self::Profiles, Self::ProfileNotShipped];
+}
+
 impl VariantArray for ConfigErrorKind {
-    const VARIANTS: &'static [Self] = &[
-        Self::Settings(SettingsErrorKind::Defaults),
-        Self::Settings(SettingsErrorKind::Node),
-        Self::Profiles,
-        Self::Settings(SettingsErrorKind::Missing),
-        Self::ProfileNotShipped,
-        Self::Settings(SettingsErrorKind::Io),
-    ];
+    /// The kinds in the order of the variants, `Settings` as every settings kind in theirs. It is
+    /// built from [`SettingsErrorKind::VARIANTS`], which strum derives, so no settings kind can be
+    /// left out.
+    const VARIANTS: &'static [Self] = &{
+        let settings = SettingsErrorKind::VARIANTS;
+        let mut kinds = [Self::Profiles;
+            SettingsErrorKind::VARIANTS
+                .len()
+                .saturating_add(ConfigErrorKind::OWN.len())];
+        let mut i = 0;
+        while i < settings.len() {
+            kinds[i] = Self::Settings(settings[i]);
+            i = i.saturating_add(1);
+        }
+        let mut j = 0;
+        while j < Self::OWN.len() {
+            kinds[settings.len().saturating_add(j)] = Self::OWN[j];
+            j = j.saturating_add(1);
+        }
+        kinds
+    };
 }
 
 impl From<ConfigErrorKind> for &'static str {
