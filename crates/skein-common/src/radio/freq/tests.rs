@@ -140,6 +140,7 @@ proptest! {
         prop_assert!(!decimals.ends_with('0'), "{}", text);
         let thousandths: u64 = format!("{decimals:0<3}").parse().expect("decimals are digits");
         let mhz: u64 = mhz.parse().expect("whole MHz are digits");
-        prop_assert_eq!(Some(u64::from(khz)), mhz.checked_mul(1000).and_then(|k| k.checked_add(thousandths)));
+        let read_back = mhz.checked_mul(1000).and_then(|k| k.checked_add(thousandths));
+        prop_assert_eq!(read_back, Some(u64::from(khz)));
     }
 }

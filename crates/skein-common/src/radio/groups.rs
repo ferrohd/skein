@@ -30,8 +30,8 @@ const TALKGROUP_NETWORK: [u8; 3] = [239, 73, 16];
 /// The first port of the talkgroups' RTP, talkgroup n's at this plus 2n (04 §9).
 const TALKGROUP_BASE_PORT: u16 = 40_000;
 
-/// A PTT talkgroup, 1–16 (04 §9), which sends on its [`rtp`](Self::rtp) and [`rtcp`](Self::rtcp)
-/// group and ports.
+/// A PTT talkgroup, 1–16 (04 §9), whose voice goes to its [`rtp`](Self::rtp) and
+/// [`rtcp`](Self::rtcp) group and ports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "i64")]
 pub struct Talkgroup(NonZeroU8);
