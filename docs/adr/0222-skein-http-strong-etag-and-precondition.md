@@ -7,20 +7,25 @@
 - **Issue / PR:** the strict review of PR #885; #658 (S3.01l), #659, S3.01w; closes #835's question
 
 ## Decision
-Owner decision of 2027-01-01, after the strict review of #885.
+Owner decision of 2027-01-01, after the strict review of #885; items 2, 3 and 5 as its re-review sharpened them.
 1. **A small pure crate, `skein-http`:** its dependencies are `skein-common`, `headers`, `http`, `strum` and
    `thiserror`, on its own list in `nix/rust.nix` (`checks.crate-deps`), and it has its own `AGENTS.md`: no async
    runtime, no I/O, no clock. Its consumers are skein-api and skein-runtime.
-2. **`StrongETag`, the one strong entity tag,** over `headers::ETag`, with Skein's own strict check of the opaque tag:
-   visible ASCII other than `"` (`%x21 / %x23-7E`), so no SP, HTAB or obs-text (RFC 9110 §8.8.3, §5.5). It is never
-   weak, never `*`, and gives its tag back.
+2. **`StrongETag`, the one strong entity tag:** a checked opaque-tag string, not a wrapper around `headers::ETag`, and
+   converted to and from one on demand. Skein's own check: visible ASCII other than `"` (`%x21 / %x23-7E`), so no SP,
+   HTAB or obs-text (RFC 9110 §8.8.3, §5.5). It is never weak, never `*`, and gives its tag back. It also owns the
+   `ETag` response field: `StrongETag::insert_into(&mut HeaderMap)` writes it, and `StrongETag::from_reply` reads it,
+   refusing a repeated, weak or malformed field, so radiod's server and the client take one path.
 3. **`Precondition`,** with a private representation over `Option<StrongETag>`:
    - `of` builds it from the current tag, or its absence;
    - `insert_into(&mut HeaderMap)` writes `If-Match: "<tag>"`, or `If-None-Match: *` where there is no tag;
    - `TryFrom<&HeaderMap>` accepts exactly one `If-Match` tag or `If-None-Match: *`, and refuses `If-Match: *`, a
-     list, a weak or malformed tag, both fields, and neither;
-   - `passes(current)` is equality, which for two strong tags is the strong comparison (RFC 9110 §8.8.3.2, §13.1.1);
-     `If-None-Match: *` passes only where there is no current tag (§13.1.2).
+     list, a weak or malformed tag, both fields, and neither; empty list elements are skipped (RFC 9110 §5.6.1.2), so
+     `If-Match: , "tag"` is one tag;
+   - `passes(current)` takes a `Current { Absent, Tagged(StrongETag), Untagged }`: `If-Match` passes only a `Tagged`
+     current with an equal tag, equality being the strong comparison for two strong tags (RFC 9110 §8.8.3.2,
+     §13.1.1); `If-None-Match: *` passes only `Absent`, so an existing file without a tag never passes it (§13.1.2).
+     What radiod does with an `Untagged` file is S3.01w's to decide.
 
    Its errors, and `StrongETag`'s, have `…Kind` enums (ADR-216).
 4. **skein-api:** its `Revision` narrows to skein-config's digest, 64 lowercase hex digits (PR #844), and converts to
@@ -29,8 +34,8 @@ Owner decision of 2027-01-01, after the strict review of #885.
    `If-None-Match: *` and nothing else (#835). **A POST carrying any `Precondition`, `If-None-Match: *` included, is
    ADR-207's conditional POST, and is retried as ADR-207 says** (after a timeout or `EAGAIN`, as after a connection
    closed before its reply): a repeat with `If-Match` gets 412 once the revision moved, and one with
-   `If-None-Match: *` gets 412 once the file exists. `Reply::etag()` parses the reply's `ETag` when it is asked for,
-   so a malformed one never fails a 2xx exchange.
+   `If-None-Match: *` gets 412 once the file exists. `Reply::etag()` reads the reply's `ETag` through
+   `StrongETag::from_reply` when it is asked for, so a malformed one never fails a 2xx exchange.
 6. **`headers` stays underneath:** ADR-214 items 1, 4 and 5, its four `deny.toml` skips and #847 stand.
 
 ## Why
@@ -61,9 +66,12 @@ Owner decision of 2027-01-01, after the strict review of #885.
   `HeaderMap`, and a table of the refusals.
 - skein-api (#885): the narrowed `Revision`, its `StrongETag` conversions and `State::precondition()`; its list names
   skein-http, and `headers` only if it still names one of its types.
-- skein-runtime (#829): `Precondition` on the conditional request, `Reply::etag()`; #835 closes with it.
-- radiod (S3.01w): `POST /apply` reads its `Precondition` with `TryFrom<&HeaderMap>` and checks `passes` against the
-  current revision.
-- #909 tracks hyperium/headers#251 until a release fixes the findings or skein-http's own check goes.
+- skein-runtime (#829): `Precondition` on the conditional request, `Reply::etag()` through `StrongETag::from_reply`;
+  #835 closes with it.
+- radiod: `/state` writes its `ETag` with `StrongETag::insert_into` (S3.01m); `POST /apply` reads its `Precondition`
+  with `TryFrom<&HeaderMap>` and checks `passes` against the current file, absent, tagged or untagged (S3.01w, which
+  decides the untagged case).
+- #909 tracks the upstream issue (hyperium/headers#251) until a release fixes the findings or skein-http's own check
+  goes.
 - AGENTS.md's list of crates with dependency lists; 07 §6.2, §6.3 and §7.6; 12 §5 S3.01w. ADR-214 and ADR-207
   marked.

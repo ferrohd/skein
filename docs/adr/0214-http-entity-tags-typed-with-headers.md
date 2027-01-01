@@ -1,4 +1,4 @@
-# ADR-214 HTTP entity tags are typed values of hyperium's `headers` crate **[Amended by ADR-222: items 2–4, skein-http's `StrongETag` and `Precondition` over `headers`]**
+# ADR-214 HTTP entity tags are typed values of hyperium's `headers` crate **[Amended by ADR-222: items 2–4, skein-http's `StrongETag` and `Precondition`, converted to and from `headers`' types]**
 
 - **Status:** Accepted
 - **Date:** 2027-01-01
@@ -32,7 +32,8 @@ conditional request fields.
   alone (`src/util/entity.rs:68-85`). Its tests are in that file's `mod tests` and in `src/common/if_match.rs` and
   `if_none_match.rs`; those of `src/common/etag.rs` are commented out.
 - **Invalid states unrepresentable, with a type of our own on top:** headers alone lets a value that is not a strict
-  entity tag through (*Correctness*, below), so ADR-222 puts skein-http's `StrongETag` and `Precondition` over it.
+  entity tag through (*Correctness*, below), so ADR-222 puts skein-http's `StrongETag` and `Precondition` in front of
+  it.
 - **Vetting** (ADR-081 item 2; crates.io, the source and a scratch workspace on main and on PR #829, 2027-01-01):
   - **Fit:** `ETag` parses with `FromStr` and tells weak from strong (`is_weak`); `IfMatch` and `IfNoneMatch` give
     `precondition_passes(&ETag)` and `any()`; `HeaderMapExt` reads and writes them on a server's request and a
