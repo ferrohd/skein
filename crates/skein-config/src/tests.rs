@@ -1340,7 +1340,7 @@ fn load_treats_missing_operator_files_as_a_fresh_node() {
 
 /// What a case's `node.toml` is.
 #[derive(Debug, Clone, Copy)]
-enum NodeFile {
+enum NodeOnDisk {
     /// None: a fresh node.
     Absent,
     /// A file with these bytes.
@@ -1358,18 +1358,39 @@ enum DefaultsFile {
 
 /// ADR-182 item 4: `load` takes `node.toml`'s revision from the bytes it assesses, read once. A
 /// `node.toml` that was read has one whatever its bytes hold, so a client can replace one that does
-/// not parse with `If-Match`; one that cannot be read has none.
+/// not parse with `If-Match`; one that cannot be read has none, and is told from none at all
+/// (#950, ADR-222's `Current`).
 #[rstest]
-#[case::absent(NodeFile::Absent, DefaultsFile::Present, None, Ok(()))]
-#[case::valid(NodeFile::Bytes(b"[node]\nid = 7\n"), DefaultsFile::Present, Some(&b"[node]\nid = 7\n"[..]), Ok(()))]
-#[case::not_utf8(NodeFile::Bytes(b"[node]\nid = \xff\n"), DefaultsFile::Present, Some(&b"[node]\nid = \xff\n"[..]), Err(UNREADABLE))]
-#[case::not_toml(NodeFile::Bytes(b"[node"), DefaultsFile::Present, Some(&b"[node"[..]), Err(ConfigErrorKind::Settings(SettingsErrorKind::Node)))]
-#[case::defaults_unreadable(NodeFile::Bytes(b"[node]\nid = 7\n"), DefaultsFile::Absent, Some(&b"[node]\nid = 7\n"[..]), Err(UNREADABLE))]
-#[case::unreadable(NodeFile::Directory, DefaultsFile::Present, None, Err(UNREADABLE))]
+#[case::absent(NodeOnDisk::Absent, DefaultsFile::Present, NodeFile::Absent, Ok(()))]
+#[case::valid(NodeOnDisk::Bytes(b"[node]\nid = 7\n"), DefaultsFile::Present, NodeFile::Read(Revision::of(b"[node]\nid = 7\n")), Ok(()))]
+#[case::not_utf8(
+    NodeOnDisk::Bytes(b"[node]\nid = \xff\n"),
+    DefaultsFile::Present,
+    NodeFile::Read(Revision::of(b"[node]\nid = \xff\n")),
+    Err(UNREADABLE)
+)]
+#[case::not_toml(
+    NodeOnDisk::Bytes(b"[node"),
+    DefaultsFile::Present,
+    NodeFile::Read(Revision::of(b"[node")),
+    Err(ConfigErrorKind::Settings(SettingsErrorKind::Node))
+)]
+#[case::defaults_unreadable(
+    NodeOnDisk::Bytes(b"[node]\nid = 7\n"),
+    DefaultsFile::Absent,
+    NodeFile::Read(Revision::of(b"[node]\nid = 7\n")),
+    Err(UNREADABLE)
+)]
+#[case::unreadable(
+    NodeOnDisk::Directory,
+    DefaultsFile::Present,
+    NodeFile::Unreadable,
+    Err(UNREADABLE)
+)]
 fn load_takes_node_tomls_revision_from_the_bytes_it_reads(
-    #[case] node: NodeFile,
+    #[case] node: NodeOnDisk,
     #[case] defaults: DefaultsFile,
-    #[case] revised: Option<&[u8]>,
+    #[case] found: NodeFile,
     #[case] config: Result<(), ConfigErrorKind>,
 ) {
     let tmp = tempfile::tempdir().expect("a directory");
@@ -1382,12 +1403,12 @@ fn load_takes_node_tomls_revision_from_the_bytes_it_reads(
         DefaultsFile::Absent => {}
     }
     let node_path = match node {
-        NodeFile::Absent => dir.join("node.toml"),
-        NodeFile::Bytes(bytes) => {
+        NodeOnDisk::Absent => dir.join("node.toml"),
+        NodeOnDisk::Bytes(bytes) => {
             std::fs::write(dir.join("node.toml"), bytes).expect("write");
             dir.join("node.toml")
         }
-        NodeFile::Directory => dir.to_owned(),
+        NodeOnDisk::Directory => dir.to_owned(),
     };
     let loaded = load(&Paths {
         defaults: dir.join("defaults.toml"),
@@ -1395,7 +1416,8 @@ fn load_takes_node_tomls_revision_from_the_bytes_it_reads(
         passphrase: dir.join("mesh-passphrase"),
         profiles: dir.join("profiles.json"),
     });
-    assert_eq!(loaded.revision(), revised.map(Revision::of));
+    assert_eq!(loaded.node_file(), found);
+    assert_eq!(loaded.revision(), found.revision());
     assert_eq!(
         loaded
             .assessment()
@@ -1403,6 +1425,16 @@ fn load_takes_node_tomls_revision_from_the_bytes_it_reads(
             .map(|_| ())
             .map_err(ConfigError::error_kind),
         config
+    );
+}
+
+/// A `node.toml`'s revision is the one it was read with, and none when absent or unreadable.
+#[test]
+fn a_node_files_revision_is_the_one_it_was_read_with() {
+    let read = Revision::of(b"[node]\nid = 7\n");
+    assert_eq!(
+        [NodeFile::Absent, NodeFile::Read(read), NodeFile::Unreadable].map(NodeFile::revision),
+        [None, Some(read), None]
     );
 }
 

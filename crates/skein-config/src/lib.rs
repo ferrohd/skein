@@ -44,7 +44,7 @@ mod verdict;
 
 pub use error::{ConfigError, ConfigErrorKind};
 pub use mounting::Ground;
-pub use paths::{Loaded, Paths, load};
+pub use paths::{Loaded, NodeFile, Paths, load};
 pub use revision::Revision;
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,

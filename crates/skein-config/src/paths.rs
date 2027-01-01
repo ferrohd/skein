@@ -40,15 +40,36 @@ impl Paths {
     }
 }
 
-/// One [`load`] of the files: the assessment, and the revision of the `node.toml` it read, from the
-/// same bytes. None while there is no `node.toml`, or it cannot be read; a `node.toml` that was
-/// read has one whatever its bytes hold, UTF-8 or not, so a client can replace a file that does not
-/// parse with `If-Match` (ADR-182 item 4).
+/// One [`load`] of the files: the assessment, and the `node.toml` it read, from the same bytes.
 #[derive(Debug)]
 #[must_use]
 pub struct Loaded {
     assessment: Assessment,
-    revision: Option<Revision>,
+    node_file: NodeFile,
+}
+
+/// `node.toml` as [`load`] found it (07 §7.6): what radiod builds ADR-222's `Current` from, for
+/// `POST /apply`'s precondition (S3.01w), and the revision `/state` carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeFile {
+    /// There is none: a fresh node, or one after a factory reset (ADR-079).
+    Absent,
+    /// It was read, with the revision of its bytes, whatever they hold, UTF-8 or not, so a client
+    /// can replace a file that does not parse with `If-Match` (ADR-182 item 4).
+    Read(Revision),
+    /// It exists and could not be read: no revision, and the assessment says why.
+    Unreadable,
+}
+
+impl NodeFile {
+    /// The revision of the file read; none for no file and for one that could not be read.
+    #[must_use]
+    pub const fn revision(self) -> Option<Revision> {
+        match self {
+            Self::Read(revision) => Some(revision),
+            Self::Absent | Self::Unreadable => None,
+        }
+    }
 }
 
 impl Loaded {
@@ -57,10 +78,16 @@ impl Loaded {
         &self.assessment
     }
 
-    /// The revision of the `node.toml` the assessment was read from.
+    /// `node.toml` as the load found it: absent, read with its revision, or unreadable.
+    pub const fn node_file(&self) -> NodeFile {
+        self.node_file
+    }
+
+    /// The revision of the `node.toml` the assessment was read from, as `/state` carries it: none
+    /// while there is none, or it cannot be read ([`NodeFile::revision`]).
     #[must_use]
     pub const fn revision(&self) -> Option<Revision> {
-        self.revision
+        self.node_file.revision()
     }
 
     /// The assessment, for a caller that keeps it alone.
@@ -75,14 +102,14 @@ impl Loaded {
 /// order `defaults.toml`, `profiles.json`, `node.toml`, passphrase is the error.
 pub fn load(paths: &Paths) -> Loaded {
     let node = settings::read_node(&paths.node);
-    let revision = node
-        .as_ref()
-        .ok()
-        .and_then(Option::as_ref)
-        .map(|node| Revision::of(node.as_bytes()));
+    let node_file = match &node {
+        Ok(Some(bytes)) => NodeFile::Read(Revision::of(bytes.as_bytes())),
+        Ok(None) => NodeFile::Absent,
+        Err(_) => NodeFile::Unreadable,
+    };
     Loaded {
         assessment: read_all(paths, node).unwrap_or_else(|e| Assessment(Err(e))),
-        revision,
+        node_file,
     }
 }
 

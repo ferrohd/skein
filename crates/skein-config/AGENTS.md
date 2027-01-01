@@ -20,6 +20,7 @@ A4, A6, A14 and A16 (05 §4), the verdicts and plans with their proofs, the TX p
   item 8); `ConfigError` wraps the settings' `SettingsError` transparently.
 - **One read of `node.toml`:** `load` reads it once, first, and takes its `Revision` (ADR-182 item 4) from the bytes
   it assesses, so the two never come from different files; a file that was read has one whatever its bytes hold
-  (owner decision of 2027-01-01, #840).
+  (owner decision of 2027-01-01, #840). `NodeFile` tells the three states apart, absent, read with its revision and
+  unreadable (#950), and `Loaded::revision` is derived from it.
 - **Frozen algorithms:** `chan-seq-v1` and `node-id-v1` give the same output in every version (ADR-078, ADR-079);
   their golden vectors come from the independent Python references in `tools/`.
