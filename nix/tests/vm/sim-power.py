@@ -312,7 +312,7 @@ with subtest("a run with power events starts, and each node reaches its neighbou
     instance_of_4 = invocation(4)
 
 with subtest("crash of 7 at 60 s: off the air at once, its container killed and left down, its namespace emptied"):
-    line = skein_sim.matching(r": event .*kind=crash event=crash on node 7")
+    line = skein_sim.line(r": event .*kind=crash event=crash on node 7")
     # Off the air at its time, then the kill.
     assert 60.0 <= run_seconds(line, "off_s") < 60.5, line
     assert "on_s=" not in line, line
@@ -326,7 +326,7 @@ with subtest("crash of 7 at 60 s: off the air at once, its container killed and 
     assert is_active(7) == "inactive", is_active(7)
 
 with subtest("node_up of 7 at 90 s: new radios, a boot, and back on the air; mesh5 joins after a CAC of its own"):
-    line = skein_sim.matching(r": event .*kind=node_up event=node_up on node 7")
+    line = skein_sim.line(r": event .*kind=node_up event=node_up on node 7")
     # On the air once booted.
     assert run_seconds(line, "on_s") > 90.0, line
     renewed = wiphys(7)
@@ -337,7 +337,7 @@ with subtest("node_up of 7 at 90 s: new radios, a boot, and back on the air; mes
     wait_for(lambda: reaches(4, 7), timeout=timedelta(seconds=BACK))
 
 with subtest("node_down of 1 at 180 s: a clean stop, then off the air; its EUD loses its carrier"):
-    line = skein_sim.matching(r": event .*kind=node_down event=node_down on node 1")
+    line = skein_sim.line(r": event .*kind=node_down event=node_down on node 1")
     # Off the air once stopped.
     assert run_seconds(line, "off_s") > 180.0, line
     journal = unit_journal(1)
@@ -360,7 +360,7 @@ with subtest("node_up of 1 at 210 s: its EUD gets its carrier back, and node 4 r
     wait_for(lambda: reaches(4, 1), timeout=timedelta(seconds=BACK))
 
 with subtest("reboot of 4 at 310 s: a new instance of its container, and its neighbours reach it again"):
-    line = skein_sim.matching(r": event .*kind=reboot event=reboot on node 4")
+    line = skein_sim.line(r": event .*kind=reboot event=reboot on node 4")
     assert 310.0 < run_seconds(line, "off_s") < run_seconds(line, "on_s"), line
     assert invocation(4) not in ("", instance_of_4), invocation(4)
     mesh5_back(4)
@@ -371,7 +371,7 @@ with subtest("events.csv: each power event's row has its journal line's times; n
     run = run_dir()
     played = {(r["kind"], r["node"]): r for r in rows(f"{run}/events.csv")}
     for kind, node in (("crash", 7), ("node_up", 7), ("node_down", 1), ("node_up", 1), ("reboot", 4)):
-        line = skein_sim.matching(rf": event .*kind={kind} event={kind} on node {node}")
+        line = skein_sim.line(rf": event .*kind={kind} event={kind} on node {node}")
         row = played[(kind, str(node))]
         took = re.search(r"\btook_ms=(\d+)", line)
         assert took and int(row["took_ms"]) == int(took.group(1)), (row, line)
@@ -421,7 +421,7 @@ with subtest("run.toml: the setup's time and each container's boot, as the 'test
     setup = tomllib.loads(guest_files["text"](machine, f"{run_dir()}/run.toml"))["setup"]
     boots = {int(node): ms for node, ms in setup["boot_ms"].items()}
     assert sorted(boots) == list(NODES), setup
-    line = skein_sim.matching(r"testbed up ")
+    line = skein_sim.line(r"testbed up ")
     took, slowest = (re.search(rf"\b{field}=(\d+)", line) for field in ("took_ms", "slowest_boot_ms"))
     assert took and int(took.group(1)) == setup["took_ms"], (line, setup)
     assert slowest and int(slowest.group(1)) == max(boots.values()), (line, setup)

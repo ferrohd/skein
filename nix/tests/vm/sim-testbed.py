@@ -26,8 +26,10 @@ from datetime import timedelta
 guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
-# skein-sim's journal: each line the script needs waited for in the guest, the journal read whole (#999).
-skein_sim = runpy.run_path(params["journal"])["Journal"](machine, UNIT, guest_files["output"])
+# skein-sim's and wmediumd's journals: each line the script needs waited for in the guest, a journal read whole (#999).
+Journal = runpy.run_path(params["journal"])["Journal"]
+skein_sim = Journal(machine, UNIT, guest_files["output"])
+medium = Journal(machine, "wmediumd", guest_files["output"])
 HELD = params["held"]
 SHORT = params["short"]
 NODES = {int(node): eud for node, eud in params["nodes"].items()}
@@ -83,7 +85,8 @@ def links_in(ns: str) -> dict[str, dict]:
 def start(scenario: str) -> float:
     """Starts a run and waits until its testbed is up, containers booted; returns how long that took."""
     began = time.monotonic()
-    machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {scenario}")
+    # journald drops none of skein-sim's lines (its rate limit is off): the passphrase's absence check relies on it.
+    machine.succeed(f"systemd-run --unit={UNIT} -p LogRateLimitIntervalSec=0 skein-sim run {scenario}")
     # This run's lines alone: the unit's journal also holds the earlier runs'.
     skein_sim.wait(UP, invocation=skein_sim.invocation())
     return time.monotonic() - began
@@ -183,8 +186,8 @@ with subtest("a run builds every node's namespace with its two radios, and its E
     assert media is not None, config
     groups = [[int(i) for i in group.split(",")] for group in re.findall(r"\(([^()]*)\)", media.group(1))]
     assert groups == [list(range(0, len(stations), 2)), list(range(1, len(stations), 2))], groups
-    wmediumd = machine.succeed("journalctl -u wmediumd -o cat")
-    assert f"#_if = {len(stations)}" in wmediumd, wmediumd
+    # wmediumd logs how many interfaces its configuration gives once it loaded it: wait for the line in the guest.
+    medium.wait(rf"#_if = {len(stations)}\b")
     # The radios left simhost's namespace; their interfaces never were in it.
     assert skein_names(machine.succeed("ls /sys/class/ieee80211")) == set()
     root_links = {link["ifname"]: link.get("address", "") for link in json.loads(machine.succeed("ip -j link show"))}

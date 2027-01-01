@@ -10,7 +10,7 @@ guest for each line it needs, with `grep -q`, whose status alone comes back (ADR
 written:
 - `wait`: a line matching a pattern, in the unit's journal or in one invocation's lines (a unit run again keeps the
   earlier runs'), `invocation` being the unit's current one;
-- `matching`: the lines matching a pattern once there is one, a line or two, which `succeed` returns whole;
+- `line`: the one line matching a pattern, once it is in, which `succeed` returns whole; a second match fails;
 - `wait_for_end`: skein-sim's last line, `report in …` ([`END`]). skein-sim writes it at exit, after every warning of
   the run, into the same stream (systemd-run's stderr is its stdout's), so once it is in, a line missing from the
   journal was never written, unless journald's rate limit dropped it: a run with such a check starts with
@@ -23,7 +23,8 @@ Scripts load it as they load guest_files.py, from params["journal"].
 import shlex
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any, Protocol
+from pathlib import Path
+from typing import Protocol
 
 # skein-sim's last line of a run that ends: where its report is (`judge` in crates/skein-sim/src/main.rs).
 END = r"^report in "
@@ -34,7 +35,9 @@ TIMEOUT = timedelta(seconds=180)
 
 
 class Machine(Protocol):
-    """What a journal needs of the test driver's machine."""
+    """What a journal needs of the test driver's machine, and guest_files.py's `output` with it."""
+
+    shared_dir: Path
 
     def succeed(self, *commands: str, timeout: timedelta | None = None) -> str: ...
 
@@ -44,7 +47,7 @@ class Machine(Protocol):
 class Journal:
     """The journal of `unit` on `machine`, read whole with `output`, guest_files.py's."""
 
-    def __init__(self, machine: Machine, unit: str, output: Callable[[Any, str], bytes]) -> None:
+    def __init__(self, machine: Machine, unit: str, output: Callable[[Machine, str], bytes]) -> None:
         self.machine = machine
         self.unit = unit
         self.output = output
@@ -60,10 +63,13 @@ class Journal:
             f"{self._journalctl(invocation)} | grep -qE {shlex.quote(pattern)}", timeout=timeout
         )
 
-    def matching(self, pattern: str) -> str:
-        """The lines matching the extended regex `pattern`, once there is one."""
+    def line(self, pattern: str) -> str:
+        """The one line matching the extended regex `pattern`, once it is in. A second match fails the test: a caller
+        parses one line."""
         self.wait(pattern)
-        return self.machine.succeed(f"{self._journalctl(None)} | grep -E {shlex.quote(pattern)}").strip()
+        lines = self.machine.succeed(f"{self._journalctl(None)} | grep -E {shlex.quote(pattern)}").splitlines()
+        assert len(lines) == 1, (pattern, lines)
+        return lines[0]
 
     def wait_for_end(self) -> None:
         """Waits until skein-sim's last line is in: every line it wrote before is in the journal."""
