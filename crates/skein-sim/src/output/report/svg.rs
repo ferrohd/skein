@@ -13,7 +13,7 @@ use plotters::coord::Shift;
 use plotters::coord::types::RangedCoordf64;
 use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
-use skein_sim_model::plot::{Bucket, Distribution, Marks, Plot, Timeline, View};
+use skein_sim_model::plot::{Bucket, Distribution, Follow, Marks, Plot, Timeline, View};
 use thiserror::Error;
 
 /// A plot's width and height, in pixels. Presentation only (ADR-135).
@@ -52,7 +52,7 @@ pub(super) fn svg(plot: &Plot, title: &str, metric: &str) -> Result<String, Draw
         let root = SVGBackend::with_string(&mut text, SIZE).into_drawing_area();
         root.fill(&WHITE)?;
         let (chart, legend) = root.split_horizontally(CHART_WIDTH);
-        let keys = match &plot.view {
+        let keys = match plot.view() {
             View::Timeline(timeline) => draw_timeline(&chart, plot, timeline, title, metric)?,
             View::Distribution(distribution) => {
                 draw_distribution(&chart, plot, distribution, title, metric)?
@@ -92,19 +92,19 @@ fn draw_timeline(
     title: &str,
     metric: &str,
 ) -> Drawn<Vec<Key>> {
-    let x = range([line.from.as_secs_f64(), line.to.as_secs_f64()].into_iter());
-    let bounds = plot.bounds.iter().map(|threshold| threshold.bound());
-    let y = match &line.marks {
+    let x = range([line.from().as_secs_f64(), line.to().as_secs_f64()].into_iter());
+    let bounds = plot.bounds().iter().map(|threshold| threshold.bound());
+    let y = match line.marks() {
         Marks::Points(points) => range(points.iter().map(|&(_, value)| value).chain(bounds)),
         Marks::Envelope(buckets) => range(
             buckets
                 .iter()
-                .flat_map(|bucket| [bucket.min, bucket.max])
+                .flat_map(|bucket| [bucket.min(), bucket.max()])
                 .chain(bounds),
         ),
         Marks::Shares(_) => range([0.0, 1.0].into_iter().chain(bounds)),
     };
-    let y_label = match &line.marks {
+    let y_label = match line.marks() {
         Marks::Points(_) | Marks::Envelope(_) => metric.to_owned(),
         Marks::Shares(_) => format!("{metric}: share of yes"),
     };
@@ -120,10 +120,10 @@ fn draw_timeline(
         .y_desc(y_label)
         .draw()?;
     let mut keys = draw_events(&mut chart, line, &y)?;
-    keys.extend(draw_marks(&mut chart, &line.marks)?);
-    if !line.infinite.is_empty() {
+    keys.extend(draw_marks(&mut chart, line.marks())?);
+    if !line.infinite().is_empty() {
         chart.draw_series(
-            line.infinite
+            line.infinite()
                 .iter()
                 .map(|t| TriangleMarker::new((t.as_secs_f64(), y.end), 5, INFINITE.filled())),
         )?;
@@ -132,7 +132,7 @@ fn draw_timeline(
             "infinite (top edge)".to_owned(),
         ));
     }
-    for threshold in &plot.bounds {
+    for threshold in plot.bounds() {
         let bound = threshold.bound();
         chart.draw_series(DashedLineSeries::new(
             [(x.start, bound), (x.end, bound)],
@@ -154,14 +154,17 @@ pub(in crate::output) type Chart<'a, 'b> =
 /// `line`'s events, each a vertical line across `y`, with their legend.
 fn draw_events(chart: &mut Chart<'_, '_>, line: &Timeline, y: &Range<f64>) -> Drawn<Vec<Key>> {
     let (mut other, mut followed) = (false, None);
-    for event in &line.events {
+    for event in line.events() {
         let t = event.at.as_secs_f64();
-        let (color, width) = if event.followed {
-            followed.get_or_insert(event.kind);
-            (FOLLOWED, 2)
-        } else {
-            other = true;
-            (EVENTS, 1)
+        let (color, width) = match event.follow {
+            Follow::Followed => {
+                followed.get_or_insert(event.kind);
+                (FOLLOWED, 2)
+            }
+            Follow::Other => {
+                other = true;
+                (EVENTS, 1)
+            }
         };
         chart.draw_series(std::iter::once(PathElement::new(
             [(t, y.start), (t, y.end)],
@@ -200,18 +203,20 @@ fn draw_marks(chart: &mut Chart<'_, '_>, marks: &Marks) -> Drawn<Vec<Key>> {
             chart.draw_series(buckets.iter().map(|bucket| {
                 Rectangle::new(
                     [
-                        (bucket.bucket.start.as_secs_f64(), bucket.min),
-                        (bucket.bucket.end.as_secs_f64(), bucket.max),
+                        (bucket.bucket().start().as_secs_f64(), bucket.min()),
+                        (bucket.bucket().end().as_secs_f64(), bucket.max()),
                     ],
                     band.filled(),
                 )
             }))?;
             // A line through each run of buckets in a row, none across buckets without samples: a
             // reroute's silence is no ramp.
-            for run in buckets.chunk_by(|before, after| before.bucket.end == after.bucket.start) {
+            for run in
+                buckets.chunk_by(|before, after| before.bucket().end() == after.bucket().start())
+            {
                 chart.draw_series(LineSeries::new(
                     run.iter()
-                        .map(|bucket| (middle(bucket.bucket), bucket.median)),
+                        .map(|bucket| (middle(bucket.bucket()), bucket.median())),
                     SAMPLES.stroke_width(1),
                 ))?;
             }
@@ -227,14 +232,14 @@ fn draw_marks(chart: &mut Chart<'_, '_>, marks: &Marks) -> Drawn<Vec<Key>> {
             chart.draw_series(shares.iter().map(|share| {
                 PathElement::new(
                     [
-                        (share.bucket.start.as_secs_f64(), share.yes),
-                        (share.bucket.end.as_secs_f64(), share.yes),
+                        (share.bucket.start().as_secs_f64(), share.yes.get()),
+                        (share.bucket.end().as_secs_f64(), share.yes.get()),
                     ],
                     SAMPLES.stroke_width(2),
                 )
             }))?;
             chart.draw_series(shares.iter().map(|share| {
-                Circle::new((middle(share.bucket), share.yes), 2, SAMPLES.filled())
+                Circle::new((middle(share.bucket), share.yes.get()), 2, SAMPLES.filled())
             }))?;
             Ok(vec![(
                 Swatch::Dot(SAMPLES.to_rgba()),
@@ -251,12 +256,12 @@ fn draw_distribution(
     title: &str,
     metric: &str,
 ) -> Drawn<Vec<Key>> {
-    let bounds = plot.bounds.iter().map(|threshold| threshold.bound());
+    let bounds = plot.bounds().iter().map(|threshold| threshold.bound());
     let x = range(
         distribution
-            .steps
+            .steps()
             .iter()
-            .map(|&(value, _)| value)
+            .map(|step| step.value)
             .chain(bounds),
     );
     let y = range([0.0, 1.0].into_iter());
@@ -275,18 +280,19 @@ fn draw_distribution(
     // flat to the axis's end.
     let mut steps = vec![(x.start, 0.0)];
     let mut below = 0.0;
-    for &(value, share) in &distribution.steps {
-        steps.extend([(value, below), (value, share)]);
+    for step in distribution.steps() {
+        let share = step.at_most.get();
+        steps.extend([(step.value, below), (step.value, share)]);
         below = share;
     }
     steps.push((x.end, below));
     chart.draw_series(LineSeries::new(steps, SAMPLES.stroke_width(2)))?;
-    let label = match distribution.infinite {
+    let label = match distribution.infinite() {
         0 => "share at most each value".to_owned(),
         n => format!("share at most each value ({n} infinite)"),
     };
     let mut keys = vec![(Swatch::Line(SAMPLES.to_rgba(), 2), label)];
-    for threshold in &plot.bounds {
+    for threshold in plot.bounds() {
         let bound = threshold.bound();
         chart.draw_series(DashedLineSeries::new(
             [(bound, y.start), (bound, y.end)],
@@ -339,7 +345,7 @@ pub(in crate::output) fn draw_legend(area: &Area<'_>, keys: &[Key]) -> Drawn<()>
 
 /// A bucket's middle, in seconds.
 const fn middle(bucket: Bucket) -> f64 {
-    f64::midpoint(bucket.start.as_secs_f64(), bucket.end.as_secs_f64())
+    f64::midpoint(bucket.start().as_secs_f64(), bucket.end().as_secs_f64())
 }
 
 /// An axis that holds `values`, with a margin of 5 % of their spread on each side; one around a

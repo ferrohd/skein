@@ -18,12 +18,13 @@
 //! marked as such; every threshold but `count`'s is a line at its bound on the value axis.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use crate::records::PlayedEvent;
-use crate::scenario::{Aggregation, EventKind, RateAggregation, Threshold, TrendAggregation};
-use crate::units::count_f64;
-use crate::verdict::{Judged, Judgement, Numbers, YesNo};
+use crate::scenario::{Aggregation, EventKind, Threshold, TrendAggregation};
+use crate::units::Fraction;
+use crate::verdict::{Judged, Judgement, Numbers, Window, YesNo};
 
 /// The most samples a series draws each as a point; more are drawn in buckets. Presentation only,
 /// the owner's choice (ADR-135).
@@ -36,10 +37,22 @@ pub(crate) const BUCKETS: u32 = 500;
 /// An assert's plot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plot {
+    view: View,
+    bounds: Vec<Threshold>,
+}
+
+impl Plot {
     /// What it draws.
-    pub view: View,
+    #[must_use]
+    pub const fn view(&self) -> &View {
+        &self.view
+    }
+
     /// The thresholds with a bound on its value axis, in the assert's order: all but `count`'s.
-    pub bounds: Vec<Threshold>,
+    #[must_use]
+    pub fn bounds(&self) -> &[Threshold] {
+        &self.bounds
+    }
 }
 
 /// What a plot draws.
@@ -51,20 +64,48 @@ pub enum View {
     Distribution(Distribution),
 }
 
-/// Samples over the run's time.
+/// Samples over the run's time, on an axis from `from` to `to` that holds every sample and event
+/// it marks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Timeline {
+    from: Duration,
+    to: Duration,
+    marks: Marks,
+    infinite: Vec<Duration>,
+    events: Vec<EventMark>,
+}
+
+impl Timeline {
     /// Where the time axis starts: the assert's window's start, or its first sample's time if
     /// earlier.
-    pub from: Duration,
+    #[must_use]
+    pub const fn from(&self) -> Duration {
+        self.from
+    }
+
     /// Where it ends: the window's end, or its last sample's time if later.
-    pub to: Duration,
+    #[must_use]
+    pub const fn to(&self) -> Duration {
+        self.to
+    }
+
     /// The samples.
-    pub marks: Marks,
+    #[must_use]
+    pub const fn marks(&self) -> &Marks {
+        &self.marks
+    }
+
     /// The time of each infinite sample, once each, in order.
-    pub infinite: Vec<Duration>,
+    #[must_use]
+    pub fn infinite(&self) -> &[Duration] {
+        &self.infinite
+    }
+
     /// The run's events within the axis, in their order.
-    pub events: Vec<EventMark>,
+    #[must_use]
+    pub fn events(&self) -> &[EventMark] {
+        &self.events
+    }
 }
 
 /// A timeline's samples.
@@ -78,26 +119,60 @@ pub enum Marks {
     Shares(Vec<Share>),
 }
 
-/// One of the `BUCKETS` equal buckets of a timeline: `[start, end)`.
+/// One of the `BUCKETS` equal buckets of a timeline: `[start, end)`, `start ≤ end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bucket {
-    /// When it starts.
-    pub start: Duration,
-    /// When it ends.
-    pub end: Duration,
+    start: Duration,
+    end: Duration,
 }
 
-/// A bucket's finite samples of a series.
+impl Bucket {
+    /// When it starts.
+    #[must_use]
+    pub const fn start(self) -> Duration {
+        self.start
+    }
+
+    /// When it ends.
+    #[must_use]
+    pub const fn end(self) -> Duration {
+        self.end
+    }
+}
+
+/// A bucket's finite samples of a series: their smallest, median and largest, in that order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Envelope {
+    bucket: Bucket,
+    min: f64,
+    median: f64,
+    max: f64,
+}
+
+impl Envelope {
     /// The bucket.
-    pub bucket: Bucket,
+    #[must_use]
+    pub const fn bucket(self) -> Bucket {
+        self.bucket
+    }
+
     /// The smallest.
-    pub min: f64,
+    #[must_use]
+    pub const fn min(self) -> f64 {
+        self.min
+    }
+
     /// The median, the nearest rank (as `med`).
-    pub median: f64,
+    #[must_use]
+    pub const fn median(self) -> f64 {
+        self.median
+    }
+
     /// The largest.
-    pub max: f64,
+    #[must_use]
+    pub const fn max(self) -> f64 {
+        self.max
+    }
 }
 
 /// A bucket's samples of a rate.
@@ -106,7 +181,7 @@ pub struct Share {
     /// The bucket.
     pub bucket: Bucket,
     /// The share of them that were yes.
-    pub yes: f64,
+    pub yes: Fraction,
 }
 
 /// An event on a timeline.
@@ -116,17 +191,49 @@ pub struct EventMark {
     pub at: Duration,
     /// Its kind.
     pub kind: EventKind,
-    /// Whether it is of the kind the assert's samples follow.
-    pub followed: bool,
+    /// Whether the assert's samples follow events of its kind.
+    pub follow: Follow,
 }
 
-/// The empirical distribution of samples without a time.
+/// Whether an event is of the kind an assert's samples follow (a reroute's or a route switch's
+/// cause, a radar for a channel move), which a plot marks apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follow {
+    /// Of the kind the samples follow.
+    Followed,
+    /// Of another kind, or the samples follow none.
+    Other,
+}
+
+/// The empirical distribution of samples without a time: its steps by value, each at most its
+/// share, and how many samples were infinite.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Distribution {
-    /// Each step: a finite value, and the share of all the samples that are at most it; by value.
-    pub steps: Vec<(f64, f64)>,
+    steps: Vec<Step>,
+    infinite: usize,
+}
+
+impl Distribution {
+    /// Each step, by value.
+    #[must_use]
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
     /// How many samples were infinite: the steps end below 1 by their share.
-    pub infinite: usize,
+    #[must_use]
+    pub const fn infinite(&self) -> usize {
+        self.infinite
+    }
+}
+
+/// A step of a distribution: a finite value, and the share of all the samples at most it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Step {
+    /// The value.
+    pub value: f64,
+    /// The share of all the samples at most it.
+    pub at_most: Fraction,
 }
 
 /// The plot of `judgement`, with `events`, the run's events as played; `None` if it had no
@@ -136,18 +243,13 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
     if judgement.count() == 0 {
         return None;
     }
-    let timeline = |times: &mut dyn Iterator<Item = Duration>| {
-        times.fold(
-            (judgement.window.start(), judgement.window.end()),
-            |(from, to), t| (from.min(t), to.max(t)),
-        )
-    };
+    let window = judgement.window();
     let view = match &judgement.judged {
         Judged::Trend {
             metric,
             samples: Numbers::Series(points),
         } => {
-            let (from, to) = timeline(&mut points.iter().map(|&(t, _)| t));
+            let (from, to) = axis(window, points.iter().map(|&(t, _)| t));
             let mut infinite: Vec<Duration> = points
                 .iter()
                 .filter(|(_, value)| value.is_infinite())
@@ -176,7 +278,7 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
             samples: YesNo(marks),
             ..
         } => {
-            let (from, to) = timeline(&mut marks.iter().map(|&(t, _)| t));
+            let (from, to) = axis(window, marks.iter().map(|&(t, _)| t));
             View::Timeline(Timeline {
                 from,
                 to,
@@ -194,11 +296,19 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
     Some(Plot {
         view,
         bounds: judgement
-            .verdicts
+            .verdicts()
             .iter()
             .map(|&(threshold, _)| threshold)
             .filter(|threshold| threshold.aggregation() != Aggregation::Count)
             .collect(),
+    })
+}
+
+/// The time axis of samples at `times` in `window`: from the window's start, or the first
+/// sample's time if earlier, to its end, or the last's if later.
+fn axis(window: Window, times: impl Iterator<Item = Duration>) -> (Duration, Duration) {
+    times.fold((window.start(), window.end()), |(from, to), t| {
+        (from.min(t), to.max(t))
     })
 }
 
@@ -213,10 +323,17 @@ fn event_marks(
     events
         .iter()
         .filter(|event| from <= event.at && event.at <= to)
-        .map(|event| EventMark {
-            at: event.at,
-            kind: event.played.kind(),
-            followed: follows == Some(event.played.kind()),
+        .map(|event| {
+            let kind = event.played.kind();
+            EventMark {
+                at: event.at,
+                kind,
+                follow: if follows == Some(kind) {
+                    Follow::Followed
+                } else {
+                    Follow::Other
+                },
+            }
         })
         .collect()
 }
@@ -278,19 +395,19 @@ fn envelopes(
 
 /// Each bucket of `[from, to)` that holds some of `marks`, with their share of yes (as `rate`).
 fn shares(marks: &[(Duration, bool)], from: Duration, to: Duration) -> Vec<Share> {
-    let mut by_bucket = BTreeMap::<u32, Vec<(Duration, bool)>>::new();
+    // Each bucket's marks that were yes, and all of them.
+    let mut by_bucket = BTreeMap::<u32, (usize, usize)>::new();
     for &(t, yes) in marks {
-        by_bucket
-            .entry(bucket_of(t, from, to))
-            .or_default()
-            .push((t, yes));
+        let (yeses, all) = by_bucket.entry(bucket_of(t, from, to)).or_default();
+        *yeses = yeses.saturating_add(usize::from(yes));
+        *all = all.saturating_add(1);
     }
     by_bucket
         .into_iter()
-        .filter_map(|(i, marks)| {
+        .filter_map(|(i, (yeses, all))| {
             Some(Share {
                 bucket: bucket(i, from, to),
-                yes: YesNo(marks).aggregate(RateAggregation::Rate)?,
+                yes: Fraction::of(yeses, NonZeroUsize::new(all)?)?,
             })
         })
         .collect()
@@ -301,14 +418,16 @@ fn distribution(values: &[f64]) -> Distribution {
     let mut finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     finite.sort_by(f64::total_cmp);
     let all = values.len();
-    let count = |n: usize| count_f64(u64::try_from(n).unwrap_or(u64::MAX));
     // The share of all the samples at most the value at each rank, from 1.
     let at_rank = |rank: usize| {
         let value = finite.get(rank.saturating_sub(1)).copied()?;
         let at_most = finite.partition_point(|&v| v <= value);
-        Some((value, count(at_most) / count(all)))
+        Some(Step {
+            value,
+            at_most: Fraction::of(at_most, NonZeroUsize::new(all)?)?,
+        })
     };
-    let mut steps: Vec<(f64, f64)> = if finite.len() <= POINTS_MAX {
+    let mut steps: Vec<Step> = if finite.len() <= POINTS_MAX {
         (1..=finite.len()).filter_map(at_rank).collect()
     } else {
         // The k-th step at the nearest rank of k/BUCKETS: ⌈k·n/BUCKETS⌉.
@@ -317,12 +436,14 @@ fn distribution(values: &[f64]) -> Distribution {
             .filter_map(|k| at_rank(k.checked_mul(finite.len())?.div_ceil(buckets)))
             .collect()
     };
-    steps.dedup_by(|later, earlier| later.0.total_cmp(&earlier.0).is_eq());
+    steps.dedup_by(|later, earlier| later.value.total_cmp(&earlier.value).is_eq());
     Distribution {
         steps,
         infinite: all.saturating_sub(finite.len()),
     }
 }
 
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;

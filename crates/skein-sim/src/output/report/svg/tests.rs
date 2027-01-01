@@ -8,41 +8,37 @@ use std::time::Duration;
 
 use rstest::rstest;
 use skein_common::testing::ms;
-use skein_sim_model::plot::{Envelope, EventMark, Share};
+use skein_sim_model::plot::{Envelope, EventMark, Share, Step};
 use skein_sim_model::scenario::EventKind;
-use skein_sim_model::testing::threshold;
+use skein_sim_model::testing::{fraction, threshold};
 
 use super::*;
 
 fn bucket(start: u64, end: u64) -> Bucket {
-    Bucket {
-        start: ms(start),
-        end: ms(end),
-    }
+    Bucket::of(ms(start), ms(end))
 }
 
 /// A timeline of `marks` over 0–60 s, with `bounds`, infinite samples at 40 s and 45 s, link cuts
 /// at 20 s and 25 s, which the samples follow, and a restore at 30 s.
 fn timeline(marks: Marks, bounds: &[&str]) -> Plot {
-    let event = |at, kind, followed| EventMark {
+    let event = |at, kind, follow| EventMark {
         at: ms(at),
         kind,
-        followed,
+        follow,
     };
-    Plot {
-        view: View::Timeline(Timeline {
-            from: ms(0),
-            to: ms(60_000),
+    Plot::of(
+        View::Timeline(Timeline::of(
+            (ms(0), ms(60_000)),
             marks,
-            infinite: vec![ms(40_000), ms(45_000)],
-            events: vec![
-                event(20_000, EventKind::LinkCut, true),
-                event(25_000, EventKind::LinkCut, true),
-                event(30_000, EventKind::LinkRestore, false),
+            vec![ms(40_000), ms(45_000)],
+            vec![
+                event(20_000, EventKind::LinkCut, Follow::Followed),
+                event(25_000, EventKind::LinkCut, Follow::Followed),
+                event(30_000, EventKind::LinkRestore, Follow::Other),
             ],
-        }),
-        bounds: bounds.iter().map(|text| threshold(text)).collect(),
-    }
+        )),
+        bounds.iter().map(|text| threshold(text)).collect(),
+    )
 }
 
 /// How many times `svg` holds `needle`.
@@ -119,14 +115,12 @@ fn a_series_points_events_infinite_samples_and_bounds_are_drawn_and_named_in_the
 fn envelopes(buckets: impl Iterator<Item = u32>) -> Marks {
     Marks::Envelope(
         buckets
-            .map(|i| Envelope {
-                bucket: bucket(
+            .map(|i| {
+                let bucket = bucket(
                     u64::from(i).saturating_mul(120),
                     u64::from(i).saturating_add(1).saturating_mul(120),
-                ),
-                min: 0.0,
-                median: f64::from(i % 50) / 50.0,
-                max: 1.0,
+                );
+                Envelope::of(bucket, 0.0, f64::from(i % 50) / 50.0, 1.0)
             })
             .collect(),
     )
@@ -169,7 +163,7 @@ fn a_rates_shares_are_a_segment_and_a_dot_per_bucket_on_an_axis_of_shares() {
     let shares: Vec<Share> = (0..300_u32)
         .map(|i| Share {
             bucket: bucket(u64::from(i) * 120, u64::from(i + 1) * 120),
-            yes: if i < 150 { 1.0 } else { 0.5 },
+            yes: fraction(if i < 150 { 1.0 } else { 0.5 }),
         })
         .collect();
     let svg = svg(
@@ -198,13 +192,15 @@ fn a_rates_shares_are_a_segment_and_a_dot_per_bucket_on_an_axis_of_shares() {
 
 #[test]
 fn a_distribution_is_one_line_of_its_steps_from_the_axis_start_to_its_end() {
-    let plot = Plot {
-        view: View::Distribution(Distribution {
-            steps: vec![(1.0, 0.2), (2.0, 0.6), (3.5, 0.8)],
-            infinite: 1,
-        }),
-        bounds: vec![threshold("max < 30")],
+    let step = |value, at_most| Step {
+        value,
+        at_most: fraction(at_most),
     };
+    let steps = vec![step(1.0, 0.2), step(2.0, 0.6), step(3.5, 0.8)];
+    let plot = Plot::of(
+        View::Distribution(Distribution::of(steps, 1)),
+        vec![threshold("max < 30")],
+    );
     let svg = svg(&plot, "formed", "formation_s").expect("drawn");
     let lines = elements(
         &svg,

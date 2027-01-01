@@ -97,11 +97,11 @@ pub fn write(dir: &Path, report: &Report<'_>) -> Result<Written, OutputError> {
             plots.push(None);
             continue;
         };
-        let name = judgement.assert.name();
+        let name = judgement.assert().name();
         let svg = svg::svg(
             &plot,
             name.as_str(),
-            judgement.assert.metric().kind().into(),
+            judgement.assert().metric().kind().into(),
         )
         .map_err(|source| OutputError::Plot {
             assert: name.clone(),
@@ -144,11 +144,11 @@ fn write_asserts(dir: &Path, judgements: &[Judgement<'_>]) -> Result<PathBuf, Ou
 fn records<'a>(judgements: &'a [Judgement<'a>]) -> impl Iterator<Item = AssertRecord<&'a str>> {
     judgements.iter().flat_map(|judgement| {
         judgement
-            .verdicts
+            .verdicts()
             .iter()
             .map(move |&(threshold, verdict)| AssertRecord {
-                assert: judgement.assert.name().as_str(),
-                metric: judgement.assert.metric().kind().into(),
+                assert: judgement.assert().name().as_str(),
+                metric: judgement.assert().metric().kind().into(),
                 threshold: threshold.to_string(),
                 value: verdict.value().map(|value| value.to_string()),
                 samples: judgement.count(),
@@ -174,16 +174,16 @@ pub fn write_summary(
     writeln!(out, "asserts ({ending}):")?;
     let width = judgements
         .iter()
-        .map(|j| j.assert.name().as_str().len())
+        .map(|j| j.assert().name().as_str().len())
         .max()
         .unwrap_or_default();
     for judgement in judgements {
-        for &(threshold, verdict) in &judgement.verdicts {
+        for &(threshold, verdict) in judgement.verdicts() {
             writeln!(
                 out,
                 "  {:<7}  {:<width$}  {}  ({} samples)",
                 verdict_label(verdict),
-                judgement.assert.name().as_str(),
+                judgement.assert().name().as_str(),
                 verdict.reason(threshold),
                 judgement.count(),
             )?;

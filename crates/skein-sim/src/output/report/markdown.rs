@@ -105,9 +105,9 @@ fn write_verdicts(out: &mut String, judgements: &[Judgement<'_>]) -> fmt::Result
          |---|---|---|---|---|---|"
     )?;
     for judgement in judgements {
-        let name = judgement.assert.name().as_str();
-        let metric: &'static str = judgement.assert.metric().kind().into();
-        for (i, &(threshold, verdict)) in judgement.verdicts.iter().enumerate() {
+        let name = judgement.assert().name().as_str();
+        let metric: &'static str = judgement.assert().metric().kind().into();
+        for (i, &(threshold, verdict)) in judgement.verdicts().iter().enumerate() {
             let assert = if i == 0 {
                 format!("[{name}](#{name})")
             } else {
@@ -168,13 +168,13 @@ fn write_events(out: &mut String, events: &[PlayedEvent]) -> fmt::Result {
 }
 
 fn write_assert(out: &mut String, judgement: &Judgement<'_>, plot: Option<&str>) -> fmt::Result {
-    let name = judgement.assert.name().as_str();
+    let name = judgement.assert().name().as_str();
     writeln!(
         out,
         "\n### {name}\n\n{}\n",
-        code(&judgement.assert.to_string())
+        code(&judgement.assert().to_string())
     )?;
-    for &(threshold, verdict) in &judgement.verdicts {
+    for &(threshold, verdict) in judgement.verdicts() {
         writeln!(
             out,
             "- {} {}",
@@ -186,8 +186,8 @@ fn write_assert(out: &mut String, judgement: &Judgement<'_>, plot: Option<&str>)
         out,
         "\n{} samples in its window, from {} s to {} s.",
         judgement.count(),
-        judgement.window.start().as_secs_f64(),
-        judgement.window.end().as_secs_f64()
+        judgement.window().start().as_secs_f64(),
+        judgement.window().end().as_secs_f64()
     )?;
     match plot {
         Some(path) => writeln!(out, "\n![The plot of {name}]({path})"),

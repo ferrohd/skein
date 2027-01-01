@@ -9,7 +9,7 @@ use skein_common::testing::{ms, node_id};
 use super::*;
 use crate::ids::Link;
 use crate::scenario::{Acted, Bounded, Run, Scenario};
-use crate::testing::{played, static_node, threshold};
+use crate::testing::{fraction, played, static_node, threshold};
 use crate::verdict::test_support::Samples;
 use crate::verdict::{Window, verdicts};
 
@@ -125,7 +125,11 @@ fn a_short_series_is_its_points_with_its_infinite_ones_once_and_every_event_on_i
     let followed = |at, kind| EventMark {
         at: ms(at),
         kind,
-        followed: kind == EventKind::LinkCut,
+        follow: if kind == EventKind::LinkCut {
+            Follow::Followed
+        } else {
+            Follow::Other
+        },
     };
     assert_eq!(
         timeline(Some(plot)),
@@ -203,7 +207,7 @@ fn a_rate_is_its_share_of_yes_in_each_bucket_that_holds_samples() {
             start: ms(start),
             end: ms(end),
         },
-        yes,
+        yes: fraction(yes),
     };
     assert_eq!(
         rate.marks,
@@ -236,7 +240,7 @@ fn values_without_a_time_are_their_distribution_and_end_below_one_by_their_infin
     assert_eq!(
         plot.view,
         View::Distribution(Distribution {
-            steps: vec![(1.0, 0.2), (2.0, 0.6), (3.0, 0.8)],
+            steps: vec![step(1.0, 0.2), step(2.0, 0.6), step(3.0, 0.8)],
             infinite: 1,
         })
     );
@@ -260,8 +264,8 @@ fn a_distribution_of_more_than_the_points_steps_at_equally_spaced_nearest_ranks(
         panic!("a distribution");
     };
     // The k-th of 500 steps at rank ⌈k·2000/500⌉ = 4k.
-    let expected: Vec<(f64, f64)> = (1..=500_u32)
-        .map(|k| (f64::from(4 * k), f64::from(4 * k) / 2000.0))
+    let expected: Vec<Step> = (1..=500_u32)
+        .map(|k| step(f64::from(4 * k), f64::from(4 * k) / 2000.0))
         .collect();
     assert_eq!(distribution.steps, expected);
 }
@@ -294,4 +298,35 @@ fn the_buckets_tile_the_axis_and_hold_its_ends() {
         assert_eq!(bucket_of(start, from, to), i, "bucket {i} holds its start");
     }
     assert_eq!(bucket_of(secs(5), from, from), 0, "an axis of no length");
+}
+
+/// The step at `value`, at most `at_most` of the samples.
+fn step(value: f64, at_most: f64) -> Step {
+    Step {
+        value,
+        at_most: fraction(at_most),
+    }
+}
+
+#[test]
+#[should_panic(expected = "an axis from")]
+fn a_timeline_by_hand_keeps_its_axis_in_order() {
+    let _timeline = Timeline::of(
+        (secs(2), secs(1)),
+        Marks::Points(Vec::new()),
+        Vec::new(),
+        Vec::new(),
+    );
+}
+
+#[test]
+#[should_panic(expected = "≤")]
+fn an_envelope_by_hand_keeps_its_median_between_its_ends() {
+    let _envelope = Envelope::of(Bucket::of(secs(0), secs(1)), 1.0, 0.5, 2.0);
+}
+
+#[test]
+#[should_panic(expected = "steps by value")]
+fn a_distribution_by_hand_keeps_its_steps_by_value() {
+    let _distribution = Distribution::of(vec![step(2.0, 0.5), step(1.0, 0.6)], 0);
 }
