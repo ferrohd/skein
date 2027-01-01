@@ -375,7 +375,8 @@ All daemons: systemd `Type=notify` with `WatchdogSec=` (§8.1), `Restart=always`
 Their request, response and event bodies are `skein-api`'s (ADR-177).
 Every service tolerates the others being down (retry with backoff: from 1 s, each delay 1.6 times the last, capped at
 15 s; a request times out after 10 s; ADR-184). A timed-out request is retried as one closed before its reply: GET,
-PUT and radiod's `/apply` with `If-Match`, never a plain POST (ADR-207). DSCP is set per socket with `IP_TOS`
+PUT and radiod's `/apply` with `If-Match`, never a plain POST (ADR-207). Request and reply bodies are capped at 2 MiB,
+skein-runtime's `BODY_LIMIT`, on both ends (ADR-215). DSCP is set per socket with `IP_TOS`
 (batman derives the 802.1d priority from it at every hop, 04 QoS), so no daemon needs `CAP_NET_ADMIN` for priority.
 
 | Service | Runs as / caps | Inputs | Outputs | Key API |

@@ -141,3 +141,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-212](0212-skein-netlink-lists-strum.md) | skein-netlink's dependency list gains `strum`, so `NetlinkSocket` derives `VariantArray` in every build | Accepted | 2027-01-01 |
 | [ADR-213](0213-gray-zone.md) | gray-zone: the diamond's link gray for five minutes, on two bands and on one; a gray link is a route-switch cause | Accepted | 2027-01-01 |
 | [ADR-214](0214-http-entity-tags-typed-with-headers.md) | HTTP entity tags are typed values of hyperium's `headers` crate | Accepted | 2027-01-01 |
+| [ADR-215](0215-daemon-http-body-limit.md) | The daemons' HTTP bodies are capped at 2 MiB, one `BODY_LIMIT` for both ends | Accepted | 2027-01-01 |

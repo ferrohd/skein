@@ -1,4 +1,4 @@
-# ADR-184 The daemons' Unix-socket HTTP: axum servers, hyper clients, prometheus-client; backoff from 1 s by 1.6 to 15 s **[Amended by ADR-207: item 4, a timed-out request is retried like one closed before its reply]**
+# ADR-184 The daemons' Unix-socket HTTP: axum servers, hyper clients, prometheus-client; backoff from 1 s by 1.6 to 15 s **[Amended by ADR-207: item 4, a timed-out request is retried like one closed before its reply; ADR-215: items 1 and 2, bodies capped at 2 MiB by one `BODY_LIMIT`]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30
