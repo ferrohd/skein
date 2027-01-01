@@ -186,11 +186,12 @@ pub fn parse(defaults_toml: &str, node_toml: Option<&str>) -> Result<NodeSetting
 /// Reads both files and [`parse`]s them. A missing `node.toml` is a fresh node, not an error.
 ///
 /// # Errors
-/// [`SettingsError::Io`] if a file cannot be read, `defaults.toml` first; else [`parse`]'s.
+/// [`SettingsError::Io`] if a file cannot be read, `defaults.toml` first, or `node.toml` is not
+/// UTF-8; else [`parse`]'s.
 pub fn load(paths: &Paths) -> Result<NodeSettings, SettingsError> {
     let defaults = read_defaults(&paths.defaults)?;
     let node = read_node(&paths.node)?;
-    parse(&defaults, node.as_deref())
+    parse(&defaults, node.as_ref().map(NodeBytes::text).transpose()?)
 }
 
 /// Reads `defaults.toml` at `path`, for [`load`] and for a reader that reads other files between
@@ -202,19 +203,44 @@ pub fn read_defaults(path: &Path) -> Result<String, SettingsError> {
     std::fs::read_to_string(path).map_err(|e| io_error(path, e))
 }
 
-/// Reads `node.toml` at `path`: `None` if there is none, as on a fresh node.
+/// Reads `node.toml` at `path`: `None` if there is none, as on a fresh node. Its bytes come whole,
+/// whatever they hold: a reader takes its revision from the same bytes it parses (ADR-182 item 4).
 ///
 /// # Errors
-/// [`SettingsError::Io`] if the file exists but cannot be read, or is not UTF-8.
-pub fn read_node(path: &Path) -> Result<Option<String>, SettingsError> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_error(path, e)),
-    };
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|e| io_error(path, io::Error::new(io::ErrorKind::InvalidData, e)))
+/// [`SettingsError::Io`] if the file exists but cannot be read.
+pub fn read_node(path: &Path) -> Result<Option<NodeBytes>, SettingsError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(NodeBytes {
+            path: path.to_owned(),
+            bytes,
+        })),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_error(path, e)),
+    }
+}
+
+/// `node.toml`'s bytes as [`read_node`] read them, and the file they came from.
+#[derive(Debug)]
+pub struct NodeBytes {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl NodeBytes {
+    /// The bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The text the bytes hold.
+    ///
+    /// # Errors
+    /// [`SettingsError::Io`] (`InvalidData`) if they are not UTF-8.
+    pub fn text(&self) -> Result<&str, SettingsError> {
+        str::from_utf8(&self.bytes)
+            .map_err(|e| io_error(&self.path, io::Error::new(io::ErrorKind::InvalidData, e)))
+    }
 }
 
 fn io_error(path: &Path, source: io::Error) -> SettingsError {

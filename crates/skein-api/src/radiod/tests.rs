@@ -4,6 +4,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::json;
 use skein_common::non_empty::NonEmpty;
@@ -606,4 +607,14 @@ fn an_outcome_its_cores_steps_contradict_is_no_last_plan(
 ) {
     let (_, status) = a_ground_nodes_first_plan();
     assert_eq!(LastPlan::try_from((&outcome, &status)), Err(expected));
+}
+
+proptest! {
+    /// The validator's revision of any `node.toml` is a revision the checked constructor takes too:
+    /// the conversion never makes one a client would refuse.
+    #[test]
+    fn the_validators_revision_of_any_file_is_an_opaque_tag(bytes: Vec<u8>) {
+        let revision = Revision::from(skein_config::Revision::of(&bytes));
+        prop_assert_eq!(Revision::try_from(revision.as_str().to_owned()), Ok(revision));
+    }
 }

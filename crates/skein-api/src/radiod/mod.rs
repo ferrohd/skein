@@ -377,6 +377,13 @@ impl From<Revision> for String {
     }
 }
 
+impl From<skein_config::Revision> for Revision {
+    /// The validator's revision of `node.toml`, the digest's hex digits, each an opaque-tag's.
+    fn from(revision: skein_config::Revision) -> Self {
+        Self(revision.to_string())
+    }
+}
+
 impl fmt::Display for Revision {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

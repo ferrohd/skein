@@ -9,8 +9,9 @@
 //! Inputs: `/etc/skein/defaults.toml` (Nix), `/persist/skein/node.toml` (operator, may be
 //! missing), `/persist/skein/mesh-passphrase` (may be missing) and `/etc/skein/profiles.json`
 //! (Nix). [`assess`] works on their content, so the dashboard can check a draft `node.toml` before
-//! writing it; [`load`] reads the files. The result is an [`Assessment`]: the validated
-//! [`NodeConfig`] and one [`BandVerdict`] per band, or the error that keeps both bands down.
+//! writing it; [`load`] reads the files, and gives [`Loaded`]: the assessment and the [`Revision`]
+//! of the `node.toml` it read. The result is an [`Assessment`]: the validated [`NodeConfig`] and one
+//! [`BandVerdict`] per band, or the error that keeps both bands down.
 //! [`preview`] gives the verdicts a node would get once its passphrase is in place, without one and
 //! holding none.
 //!
@@ -35,6 +36,7 @@ pub mod keystream;
 mod mounting;
 pub mod node_id;
 mod paths;
+mod revision;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 pub mod tx_power;
@@ -42,7 +44,8 @@ mod verdict;
 
 pub use error::{ConfigError, ConfigErrorKind};
 pub use mounting::Ground;
-pub use paths::{Paths, load};
+pub use paths::{Loaded, Paths, load};
+pub use revision::Revision;
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
     LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind, Plan,
