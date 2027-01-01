@@ -252,7 +252,11 @@ with subtest("channel.csv: each band's busy, control and flood time is its rows'
 
 with subtest("stopping the run writes the rest; no record had a problem, no TXTIME was other than wmediumd's"):
     machine.succeed(f"systemctl stop {UNIT}")
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
+    # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
+    # returns (#999). skein-sim's last line says where its report is, after every warning of the run: once it is in,
+    # the journal is whole, and a line missing from it was never written.
+    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q '^report in '", timeout=timedelta(seconds=60))
+    journal = guest_files["output"](machine, f"journalctl -u {UNIT} -o cat").decode()
     assert "stopped; testbed removed" in journal, journal
     assert "airtime records with problems" not in journal, journal
     assert not machine.succeed("ls /run/wmediumd/frames.sock 2>/dev/null || true").strip()

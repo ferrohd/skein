@@ -177,5 +177,8 @@ with subtest("once mesh5 runs, hwsim refuses no copy wmediumd sends: none to nod
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
-    assert "stopped; testbed removed" in journal, journal
+    # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
+    # returns (#999): wait for the line in the guest.
+    machine.wait_until_succeeds(
+        f"journalctl -u {UNIT} -o cat | grep -q 'stopped; testbed removed'", timeout=timedelta(seconds=60)
+    )

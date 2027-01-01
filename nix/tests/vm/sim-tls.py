@@ -293,8 +293,9 @@ with subtest("stopping the run removes the testbed, and its asserts hold: sessio
     machine.succeed(f"systemctl stop {UNIT}")
     record = machine.succeed(f"cat {run}/run.toml")
     assert 'ending = "stopped"' in record, record
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
-    assert "3 of 3 asserts held" in journal, journal
+    # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
+    # returns (#999): wait for the printed summary in the guest.
+    logged(r"^3 of 3 asserts held$")
     report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}
     assert {key: r["verdict"] for key, r in report.items()} == {
         ("sessions-there", "rate == 1"): "pass",

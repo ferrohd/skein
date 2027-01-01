@@ -736,6 +736,10 @@ with subtest(
 ):
     machine.succeed(f"systemctl stop {UNIT}")
     assert 'ending = "stopped"' in machine.succeed(f"cat {run}/run.toml")
+    # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
+    # returns (#999). skein-sim's last line says where its report is, after every warning of the run: once it is in,
+    # the journal is whole, and a line missing from it was never written.
+    logged(r"^report in ")
     journal = guest_files["output"](machine, f"journalctl -u {UNIT} -o cat").decode()
     assert "1 of 1 asserts held" in journal, journal
     assert "flow datagrams left out" not in journal, journal
