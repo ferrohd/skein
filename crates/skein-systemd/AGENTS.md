@@ -36,7 +36,7 @@ with it (S3.04).
   units' jobs, their D-Bus calls and its nl80211 requests end within it. It lives here, the crate that applies it as
   `Bound::Within(COMMAND_BOUND)`, which radiod depends on (ADR-186); the core runs no command, and skein-common keeps to
   shared types (ADR-190 item 1). `bound_from` computes it at build time by ADR-208 item 2's rule from
-  `LONGEST_MEASURED_COMMAND`, the longest `wpa_supplicant@` command (the job and the client's reads after it, ADR-223)
+  `LONGEST_MEASURED_COMMAND`, the longest `wpa_supplicant@` command (the job and the client's reads after it, ADR-228)
   the `wpa-supplicant` VM test measured with the `unit-job` example (`examples/unit-job/`): twice it, rounded up to the
   next multiple of 100 ms, and the build fails unless that is below `WATCHDOG_PING_INTERVAL`. A new measurement changes
   `LONGEST_MEASURED_COMMAND` and its citation alone. `radios.nix`'s `TimeoutStopSec` and `JobTimeoutSec` stay above zero

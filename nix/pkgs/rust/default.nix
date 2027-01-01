@@ -140,7 +140,7 @@ in
 
   # Example programs the VM tests run; in no image.
   examples = {
-    # The `wpa-supplicant` VM test times the `wpa_supplicant@` units' commands with it (ADR-192, ADR-223).
+    # The `wpa-supplicant` VM test times the `wpa_supplicant@` units' commands with it (ADR-192, ADR-228).
     unit-job = example "skein-systemd" "unit-job";
   };
 

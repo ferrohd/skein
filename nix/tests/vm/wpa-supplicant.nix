@@ -17,7 +17,7 @@
 #   it was: Skein's cfg80211 acts on a released socket only in its own namespace (ADR-160).
 # - the skein module's wpa_supplicant@ units, started and stopped over D-Bus through skein-systemd as
 #   skein-radiod will run them (ADR-186): their commands timed, the measurement of radiod's command
-#   bound (ADR-192 item 2, ADR-223); the control sockets' directory kept when one band stops
+#   bound (ADR-192 item 2, ADR-228); the control sockets' directory kept when one band stops
 #   (ADR-209); a stop systemd kills, read on the next stop with the shipped timeouts, and by the
 #   pinned stop itself with the job timeout lifted.
 # The radar move (011/012/013) is exercised by the dfs-radar scenario (S3.06).
@@ -29,7 +29,7 @@
   wpaSupplicant,
 }:
 let
-  # skein-systemd's example that times a unit's start or stop as radiod runs it (ADR-192, ADR-223).
+  # skein-systemd's example that times a unit's start or stop as radiod runs it (ADR-192, ADR-228).
   unitJob = skeinPkgs.rust.examples.unit-job;
   meshConfig = import ./lib/mesh-config.nix { inherit pkgs; };
   mesh5 = meshConfig {

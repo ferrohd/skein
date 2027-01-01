@@ -1,4 +1,4 @@
-# ADR-223 radiod's command bound comes from the longest measured command: the job and the client's reads after it
+# ADR-228 radiod's command bound comes from the longest measured command: the job and the client's reads after it
 
 - **Status:** Accepted
 - **Date:** 2027-01-01

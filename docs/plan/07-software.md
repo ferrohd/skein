@@ -611,7 +611,7 @@ prometheus-node-exporter (wifi collector).
   each command, and bounds every command below that interval, the bound measured by S3.04d (ADR-208); a driver reload
   runs in a task (ADR-192), which comes with the first quirk module that reloads (ADR-211). The bound is 200 ms
   (`skein_systemd::COMMAND_BOUND`): twice the longest `wpa_supplicant@` start or stop command of the `wpa-supplicant`
-  VM test, the job and the client's reads after it (ADR-223), 76.7 ms over 20 runs of each case (CI run 53140505096,
+  VM test, the job and the client's reads after it (ADR-228), 76.7 ms over 20 runs of each case (CI run 53140505096,
   2027-01-01), rounded up to the next multiple of 100 ms; the units' `TimeoutStopSec` and `JobTimeoutSec` are at or
   below it. T27 measures again on the reference cards:
 

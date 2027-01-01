@@ -20,7 +20,7 @@ The skein module's `wpa_supplicant@` units run each band's wpa_supplicant as ske
 configurations in /run/skein/radiod (ADR-209): started and stopped over D-Bus through skein-systemd, each command within
 radiod's command bound (`unit-job`, skein-systemd's example), so one that outlasts it fails the test, and each stop a
 clean exit. Their start and stop commands are timed here, RUNS times in each case: a start, a stop while the band is
-joined to its peer, and on mesh5 a stop during its CAC. The longest set the bound (ADR-192 item 2, ADR-208, ADR-223):
+joined to its peer, and on mesh5 a stop during its CAC. The longest set the bound (ADR-192 item 2, ADR-208, ADR-228):
 twice it, rounded up to the next 100 ms. Their control sockets share /run/wpa_supplicant, which a band's stop leaves to
 the other band (ADR-209). A slow ExecStop makes systemd kill a stop at TimeoutStopSec: with the units' timeouts as
 shipped the stop outlasts the bound and the next stop reads the kill; with the job timeout lifted and a longer bound

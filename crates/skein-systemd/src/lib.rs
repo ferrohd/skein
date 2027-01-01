@@ -179,7 +179,7 @@ impl TryFrom<Duration> for Limit {
 pub struct ZeroLimit;
 
 /// The longest `wpa_supplicant@` command the `wpa-supplicant` VM test measured, as radiod will run
-/// it (ADR-223): 76.7 ms, a stop of `mesh24` joined to its peer, with the service pinned and its
+/// it (ADR-228): 76.7 ms, a stop of `mesh24` joined to its peer, with the service pinned and its
 /// result read after the job, of 20 starts and 20 stops of each band (stops while joined, `mesh5`'s
 /// also in its CAC), the two bands' cycles overlapping as radiod runs them and every command within
 /// the bound (CI run 53140505096, 2027-01-01). Later runs of the same test stayed below it: 58.2 ms
@@ -195,7 +195,7 @@ const WATCHDOG_PING_INTERVAL: Duration = Duration::from_secs(5);
 /// The step ADR-208 item 2 rounds the bound up to.
 const BOUND_STEP: Duration = Duration::from_millis(100);
 
-/// ADR-208 item 2's bound from the longest command measured (ADR-223): twice it, rounded up to the
+/// ADR-208 item 2's bound from the longest command measured (ADR-228): twice it, rounded up to the
 /// next multiple of 100 ms, where an exact multiple stays as it is (50 ms gives 100 ms, and
 /// 50.1 ms gives 200 ms); `None` if that is zero or not below the watchdog's ping interval, a
 /// measurement ADR-208 gives back to the owner.
@@ -212,7 +212,7 @@ const fn bound_from(longest: Duration) -> Option<Limit> {
     Limit::new(Duration::from_nanos_u128(bound))
 }
 
-/// radiod's command bound (ADR-192 item 2, ADR-208, ADR-223): each command its loop runs ends
+/// radiod's command bound (ADR-192 item 2, ADR-208, ADR-228): each command its loop runs ends
 /// within it, a systemd job with its D-Bus calls (`Bound::Within(COMMAND_BOUND)`) and an nl80211
 /// request alike. ADR-208 item 2's rule on the longest command the `wpa-supplicant` VM test
 /// measured on the `wpa_supplicant@` units, 76.7 ms (CI run 53140505096): twice it, rounded up to
