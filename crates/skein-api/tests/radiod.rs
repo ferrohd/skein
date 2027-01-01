@@ -233,10 +233,10 @@ fn ground_joined_state() -> State {
         panic!("the starts run")
     };
     let after = PerBand::new(
-        Readings {
-            nolearn: Reading::Known(MeshNolearn::Off),
-            ..applied(MeshLink::Joined(testing::INTERFACE), UnitState::Running)
-        },
+        applied(
+            testing::joined(Reading::Unknown, Reading::Known(MeshNolearn::Off)),
+            UnitState::Running,
+        ),
         applied(MeshLink::NotJoined(testing::INTERFACE), UnitState::Failed),
     );
     let ran = plan

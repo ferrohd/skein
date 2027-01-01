@@ -29,8 +29,55 @@ pub enum MeshLink {
     NoInterface,
     /// The interface with this index exists, and has not joined a mesh.
     NotJoined(IfIndex),
-    /// The interface with this index has joined a mesh.
-    Joined(IfIndex),
+    /// The interface has joined a mesh, with what the shell reads of it only then.
+    Joined(Joined),
+}
+
+impl MeshLink {
+    /// The index of the band's mesh interface, if it has one.
+    const fn interface(self) -> Option<IfIndex> {
+        match self {
+            Self::NotJoined(interface) | Self::Joined(Joined { interface, .. }) => Some(interface),
+            Self::NoInterface => None,
+        }
+    }
+}
+
+/// A band's mesh interface that has joined its mesh, and the readings that mean something only
+/// after the join: mac80211 reports no TX level before it (ADR-193 item 1), and the kernel reads
+/// `mesh_nolearn`'s defaults before it ([`MeshNolearn`]). So a reading of either on a link that
+/// has not joined cannot be made: [`Readings`] holds them only in its link's `Joined`, neither a
+/// TX power:
+///
+/// ```compile_fail,E0560
+/// use skein_common::radio::TxLevel;
+/// use skein_radio_core::{Reading, Readings};
+///
+/// let before_the_join = Readings {
+///     tx_power: Reading::Known(TxLevel::from_dbm(18)),
+///     ..Readings::UNKNOWN
+/// };
+/// ```
+///
+/// nor `mesh_nolearn`:
+///
+/// ```compile_fail,E0560
+/// use skein_radio_core::{MeshNolearn, Reading, Readings};
+///
+/// let before_the_join = Readings {
+///     nolearn: Reading::Known(MeshNolearn::Off),
+///     ..Readings::UNKNOWN
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Joined {
+    /// The interface's index.
+    pub interface: IfIndex,
+    /// The TX power the driver reads back (05 §5.2 step 6): in mBm, the [`TxLevel`] at or below
+    /// it ([`TxLevel::from_mbm_floor`]), the whole dBm mac80211 sets.
+    pub tx_power: Reading<TxLevel>,
+    /// The band's `mesh_nolearn` (04 §4.2).
+    pub nolearn: Reading<MeshNolearn>,
 }
 
 /// A band's `wpa_supplicant@<band>` unit, as the shell reads its `ActiveState` (skein-systemd's
@@ -104,7 +151,8 @@ impl Ipv6Off {
 
 /// A band's `mesh_nolearn` mesh parameter, as the shell reads it (04 §4.2, ADR-063). Before the
 /// join the kernel reads its defaults and refuses a change (`ENOLINK`; Linux 7.4
-/// `net/wireless/nl80211.c:10736-10738`, `:11116-11117`), so the core takes it after the join.
+/// `net/wireless/nl80211.c:10736-10738`, `:11116-11117`), so only a joined link holds it
+/// ([`Joined`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeshNolearn {
     /// 1: the mesh learns no path from the frames it forwards.
@@ -149,15 +197,12 @@ impl TextForm for MayRun {
 }
 
 /// What the shell read of one band. Values are in their units' own rounding, so the core compares
-/// them exactly (ADR-183 item 5, ADR-116): a TX power the driver reads back in mBm is the
-/// [`TxLevel`] at or below it ([`TxLevel::from_mbm_floor`]), the whole dBm mac80211 sets.
+/// them exactly (ADR-183 item 5, ADR-116), as [`Joined::tx_power`] says of a TX power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Readings {
-    /// The band's mesh interface.
+    /// The band's mesh interface; once it has joined, with its TX power and `mesh_nolearn`
+    /// ([`Joined`]).
     pub link: Reading<MeshLink>,
-    /// The TX power the driver reads back (05 §5.2 step 6): after the join only, as mac80211
-    /// reports none before it (ADR-193 item 1).
-    pub tx_power: Reading<TxLevel>,
     /// The highest TX power the driver allows on the band's channel, already capped by the loaded
     /// regdb (05 §2.3 `card_max`).
     pub card_max: Reading<TxLevel>,
@@ -169,8 +214,6 @@ pub struct Readings {
     /// IPv6 on the band's interface, with the index it was read on (ADR-180 items 3 and 9); it
     /// counts only where it names the interface `link` names.
     pub ipv6: Reading<Ipv6>,
-    /// The band's `mesh_nolearn` (04 §4.2), which the core takes after the join alone.
-    pub nolearn: Reading<MeshNolearn>,
     /// The coverage class of the band's card (04 §4.2, ADR-210).
     pub coverage: Reading<Coverage>,
 }
@@ -179,12 +222,10 @@ impl Readings {
     /// No reading at all: the shell's before it reads the kernel (S3.02).
     pub const UNKNOWN: Self = Self {
         link: Reading::Unknown,
-        tx_power: Reading::Unknown,
         card_max: Reading::Unknown,
         regdomain: Reading::Unknown,
         unit: Reading::Unknown,
         ipv6: Reading::Unknown,
-        nolearn: Reading::Unknown,
         coverage: Reading::Unknown,
     };
 
@@ -196,8 +237,8 @@ impl Readings {
     /// The index of the band's mesh interface, if the shell read one.
     const fn interface(self) -> Option<IfIndex> {
         match self.link {
-            Reading::Known(MeshLink::NotJoined(index) | MeshLink::Joined(index)) => Some(index),
-            Reading::Known(MeshLink::NoInterface) | Reading::Unknown => None,
+            Reading::Known(link) => link.interface(),
+            Reading::Unknown => None,
         }
     }
 
@@ -238,16 +279,6 @@ impl Readings {
         match self.ipv6_of_interface() {
             Reading::Known(Ipv6::Off(interface)) => Some(Ipv6Off::read(interface)),
             Reading::Known(Ipv6::On(_)) | Reading::Unknown => None,
-        }
-    }
-
-    /// Whether the band has joined its mesh, as far as the shell read it.
-    pub(crate) const fn has_joined(self) -> bool {
-        match self.link {
-            Reading::Known(MeshLink::Joined(_)) => true,
-            Reading::Known(MeshLink::NoInterface | MeshLink::NotJoined(_)) | Reading::Unknown => {
-                false
-            }
         }
     }
 }

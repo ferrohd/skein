@@ -36,7 +36,8 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   The TX power is set before every start, except where the formula's only term is the unread card maximum (05 §6.2,
   L5; no shipped profile reaches it). A level set before a start that did not report done is kept as the interface's
   level in force, for the TX-power stop alone: it never lets a start skip its set, as every start sets it again
-  (ADR-193 item 2). A read-back is compared only after the join: before it mac80211 reports none, and a missing
+  (ADR-193 item 2). A TX power and a `mesh_nolearn` reading exist only on a joined link (`MeshLink::Joined`): before
+  the join mac80211 reports no level (ADR-193 item 1) and the kernel reads `mesh_nolearn`'s defaults, and a missing
   reading changes nothing.
 - IPv6 is turned off on every new interface, on one a band starts on that is not read with it off, and on a band that
   runs whenever it is read on (ADR-180 item 3, ADR-210). A start takes an `Ipv6Off`, which only `observed` mints, from

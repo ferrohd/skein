@@ -13,7 +13,7 @@ use skein_config::{DownReason, DownReasonKind, VerdictKind};
 use strum::VariantArray;
 
 use super::*;
-use crate::observed::{Adopted, Adoption, MeshLink, Observation, Reading, UnitState};
+use crate::observed::{Adopted, Adoption, MeshLink, MeshNolearn, Observation, Reading, UnitState};
 use crate::plan::{BandAction, BandActionKind};
 use crate::ran::BandResult;
 use crate::testing::{
@@ -643,7 +643,10 @@ fn mesh24_lines(step: Step) -> Vec<String> {
 )]
 #[case::its_tx_power_unread(
     Found::Adopted,
-    Readings { tx_power: Reading::Unknown, ..joined_at(15) },
+    Readings {
+        link: Reading::Known(testing::joined(Reading::Unknown, Reading::Known(MeshNolearn::On))),
+        ..joined_at(15)
+    },
     Some(Adoption::Recorded),
     &["set-tx-power 15 dBm: not-set"]
 )]
@@ -656,11 +659,7 @@ fn mesh24_lines(step: Step) -> Vec<String> {
 )]
 #[case::before_its_join(
     Found::Adopted,
-    Readings {
-        link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
-        tx_power: Reading::Unknown,
-        ..joined_at(15)
-    },
+    Readings { link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)), ..joined_at(15) },
     Some(Adoption::Recorded),
     &["set-tx-power 15 dBm: not-set"]
 )]
@@ -762,7 +761,7 @@ fn an_adopted_band_is_recorded_as_started_with_no_tx_power() {
     let t0 = testing::start();
     let desired = testing::desired(GROUND);
     let joined = Readings {
-        link: Reading::Known(MeshLink::Joined(testing::INTERFACE)),
+        link: Reading::Known(testing::JOINED_LINK),
         unit: Reading::Known(UnitState::Running),
         ..Readings::UNKNOWN
     };
@@ -789,7 +788,7 @@ fn an_adopted_band_its_verdict_keeps_down_is_stopped() {
     let t0 = testing::start();
     let ground = testing::desired(GROUND);
     let joined = Readings {
-        link: Reading::Known(MeshLink::Joined(testing::INTERFACE)),
+        link: Reading::Known(testing::JOINED_LINK),
         unit: Reading::Known(UnitState::Running),
         ..Readings::UNKNOWN
     };
