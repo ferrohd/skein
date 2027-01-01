@@ -151,7 +151,7 @@ fn check_opaque(opaque: &[u8]) -> Result<(), ETagError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error, EnumDiscriminants)]
 #[strum_discriminants(
     name(ETagErrorKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Hash, Display, EnumString, IntoStaticStr, VariantArray),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of an [`ETagError`]. The text form is its label (ADR-216)."
 )]
@@ -302,7 +302,7 @@ fn elements(value: &[u8]) -> Vec<&[u8]> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error, EnumDiscriminants)]
 #[strum_discriminants(
     name(PreconditionErrorKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Hash, Display, EnumString, IntoStaticStr, VariantArray),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`PreconditionError`]. The text form is its label (ADR-216)."
 )]
