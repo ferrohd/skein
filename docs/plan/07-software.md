@@ -115,79 +115,19 @@ Outputs:
 Layout of ADR-085: node settings under `skein.settings` with the names of `defaults.toml`, everything else configures
 the image. Options that do nothing yet are listed in `nix/lib/pending.nix`.
 
-```nix
-skein = {
-  platform = "sim" | "x86-bench" | "evk" | "carrier-reva";
-
-  # Node settings: exactly the keys of /etc/skein/defaults.toml (§9), closed schema (an unknown key fails the build).
-  # node.toml can override each one except radio.<band>.enabled (image-only, ADR-077); null = not written.
-  settings = {
-    node = {
-      id = null;                             # 1–254; null: set at provisioning (ADR-079); images for one node may set it
-      profile = "etsi";                      # only profile in v1; fcc / ham-us later (L5)
-      mounting = null;                       # "ground" | "uas"; operator sets it (node.toml/dashboard); unset → mesh5 down
-    };
-    radio = {
-      mesh24 = { enabled = true; antenna_gain_dbi = 5.0; feed_loss_db = 0.0; };
-                                             # 2.4 GHz ch 1+5, HE40 forced (patch 301), batman primary hard-if; all nodes
-      mesh5 = { enabled = true; antenna_gain_dbi = 5.0; feed_loss_db = 0.0; };
-                                             # 5 GHz DFS mesh, `ground` only; pair from the mesh ID hash (§7.6)
-    };
-    cot.format = "protobuf";                 # TAK protobuf mesh format; per-node switch to "xml"
-    audio.accessory_power = false;           # 3.3 V current-limited NATO 6-pin accessory power (ADR-066); off by default (ADR-070 D4)
-    video.high_mode = "1080p30";             # per source: "1080p30" | "720p60", both 3 Mb/s; LQ fixed (ADR-064, §7.2)
-    qos = { video_cap_mbps = 5; bulk_cap_mbps = 2; };
-    gateway = {
-      uplink_enabled = false;                # Ethernet port = WAN (DHCP client, NAT), batman gw_mode server; eth0 is never bridged
-      bandwidth = "10mbit/10mbit";           # advertised by gw_mode server (default 10/10 Mbit/s, configurable)
-      health_targets = [ ];                  # 2 ping targets, set per deployment
-    };
-    eud = {
-      default_route = false;                 # off: DHCP without options 3 and 6; on: option 3 only (§7.4)
-      nmea = true;                           # Android only: ATAK Network GPS, UDP 4349 (iTAK has no network GPS input)
-    };
-  };
-
-  # Image options. Those marked "warns" do nothing yet: a value other than the default gives a build warning naming
-  # the task that implements it (ADR-085). Not options: the address plan (10.73.0.0/16, service IP 10.73.255.254)
-  # and the hostname skein-<N> are constants of skein-common, applied by skein-radiod (ADR-086).
-  profiles = { etsi = { ... }; };            # read-only data + assertions, see 05; profile.data = profile of settings.node.profile
-                                             # L5 fcc / ham-us reference data: nix/lib/profiles-l5.nix (partial)
-  radios.wifi.card = "aw7916-npd";           # provisional reference until WPR.1 (ADR-061); or "aw7916-aed"; other
-                                             # candidates AW7990-NPD/AED (mt7996e), Compex WLE7002E25 (ath12k);
-                                             # the card selects the driver quirk module (§7.6); warns until S3.03
-  kernel.enable = true;                      # boot linux-skein (§5.1); set by skein.enable, importing alone changes nothing
-  kernel.cfg80211Package = skeinPkgs.cfg80211For config.boot.kernelPackages;   # Skein's cfg80211 (§5.2)
-  batman = { enable = true; origIntervalMs = 1000; elpIntervalMs = { mesh24 = 1000; mesh5 = 1000; }; fastRepair = true;
-             modulePackage = skeinPkgs.batmanAdvFor config.boot.kernelPackages; batctlPackage = skeinPkgs.batctl; };
-                                             # enable: the pinned module + batctl (§5.2), set by skein.enable;
-                                             # modulePackage: the fast-repair patch's route (S5.03, ADR-221);
-                                             # timers default to the profile's batman data (05 §2.1); ADR-038 Part A, 04;
-                                             # timers warn until S3.07, fastRepair until S5.03
-  hwsim = { enable = false; modulePackage = skeinPkgs.hwsimFor config.boot.kernelPackages; };
-                                             # the simulator's patched mac80211_hwsim (ADR-088): simhost and VM tests
-                                             # only (nixosModules.mac80211-hwsim); skein.enable never sets it
-  simhost = { enable = false; radios = 0; wmediumd.package = skeinPkgs.wmediumd;
-              package = skeinPkgs.rust.packages.skein-sim; nodeSystem = null; };
-                                             # the machine the simulator runs on (nixosModules.simhost, ADR-090):
-                                             # linux-skein, batman-adv, the patched hwsim (channels=1), country IT,
-                                             # the wmediumd unit skein-sim starts, containers; radios = what hwsim
-                                             # makes at load (skein-sim makes each scenario's), set by VM tests
-  gateway = {
-    uplink.interface = "eth0";               # WAN interface name; warns until S6.02
-    health = { intervalS = 5; failures = 3; successes = 3; };   # warns until S6.04
-  };
-  cot.tcpPort = 8087;                        # CoT TCP streaming on the service IP: iTAK always (TAK server), ATAK optional;
-                                             # warns until A1.04
-  gossip.hmac = true;                        # disabled only in ham profiles (L5); warns until S4.03
-  services = { radiod.enable = true; linkd.enable = true; gossipd.enable = true; pttd.enable = true;
-               videod.enable = true; cotd.enable = true; eudd.enable = true; dashboard.enable = true;
-               umurmur.enable = true; mediamtx.enable = true; containers.enable = true; };
-                                             # each unit arrives with its daemon's first task (no warning)
-  ssh = { user = "admin"; authorizedKeys = [ ... ]; };   # dedicated key-only login, wheel + passwordless sudo;
-                                             # no root login over SSH (ADR-071)
-};
-```
+Every option, with its type, default, description and the file that declares it, is in the generated
+[NixOS options reference](../reference/nixos-options.md) (ADR-221 item 7), which `checks.rust-fixtures` keeps equal to
+the modules. In short:
+- **`skein.settings`**: exactly the keys of `/etc/skein/defaults.toml` (§9), a closed schema (an unknown key fails the
+  build). `node.toml` can override each one except `radio.<band>.enabled` (image-only, ADR-077); `null` means not
+  written.
+- **Image options:** `platform` (required), the read-only profile data (`profiles`, `profile.data`, 05), the Wi-Fi
+  card, the kernel, batman-adv (with its timers from the profile and the module package the fast-repair patch
+  overrides, S5.03), the gateway's WAN and health check, the CoT TCP port, gossip's HMAC, the service switches
+  (`services.<name>.enable`, each unit arriving with its daemon's first task) and the SSH login (ADR-071). The address
+  plan and the hostname `skein-<N>` are constants of skein-common, applied by skein-radiod (ADR-086).
+- **Outside Skein nodes:** `kernel`, `batman` and `hwsim` for the simulator's host and the VM tests, and `simhost`, the
+  machine the simulator runs on (ADR-090).
 
 The module writes `/etc/skein/defaults.toml` from `skein.settings` (read-only, from Nix; unset keys left out) and
 `/etc/skein/profiles.json` (every shipped profile; the runtime trusts it — the checks ran at build — and only parses it

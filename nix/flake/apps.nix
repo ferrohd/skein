@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# `nix run .#update-fixtures` from the repository root rewrites the Rust test fixtures that are
-# generated from Nix (nix/checks/rust-fixtures/fixtures.nix, ADR-077). x86_64 only: the fixtures come
-# from the x86_64 reference node (nix/tests/reference-node.nix).
+# `nix run .#update-fixtures` from the repository root rewrites the files generated from Nix: the
+# Rust test fixtures and the NixOS options reference (nix/checks/rust-fixtures/fixtures.nix,
+# ADR-077, ADR-221). x86_64 only: the fixtures come from the x86_64 reference node
+# (nix/tests/reference-node.nix).
 { lib, ... }:
 {
   perSystem =
@@ -33,7 +34,7 @@
           in
           {
             program = "${script}/bin/update-fixtures";
-            meta.description = "Rewrite the Rust test fixtures generated from Nix";
+            meta.description = "Rewrite the files generated from Nix: the Rust test fixtures and the NixOS options reference";
           };
       };
     };
