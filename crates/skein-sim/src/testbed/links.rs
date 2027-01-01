@@ -19,6 +19,7 @@ use std::os::fd::{AsFd as _, AsRawFd as _};
 use futures::TryStreamExt as _;
 use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth, LinkAttribute, LinkMessage};
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
+use skein_common::radio::IfIndex;
 use tokio::runtime::Handle;
 
 use super::netns::in_netns;
@@ -124,6 +125,26 @@ async fn set_state(end: Placed<'_, VethEnd>) -> Result<(), LinkError> {
     socket.set_state(end).await.map_err(LinkError::from)
 }
 
+/// A link of a namespace, as a link dump reads it: its index, which the kernel never makes 0, and
+/// its attributes.
+#[derive(Debug)]
+struct Link {
+    index: IfIndex,
+    attributes: Vec<LinkAttribute>,
+}
+
+impl Link {
+    /// The link `message` describes; none for index 0, as the kernel numbers a namespace's links
+    /// from 1.
+    fn of(message: LinkMessage) -> Option<Self> {
+        let index = IfIndex::try_from(message.header.index).ok()?;
+        Some(Self {
+            index,
+            attributes: message.attributes,
+        })
+    }
+}
+
 /// An rtnetlink socket: its [`Connection`], whose task owns the socket and is aborted when this is
 /// dropped (ADR-157). One opened in a node's or an EUD's namespace ([`Self::open_in`]) is taken by
 /// what it does there, so its connection is aborted as that ends, an early error included.
@@ -147,14 +168,15 @@ impl Socket {
     }
 
     /// Every link of its namespace.
-    async fn links(&self) -> Result<Vec<LinkMessage>, NetlinkError> {
-        self.handle()
+    async fn links(&self) -> Result<Vec<Link>, NetlinkError> {
+        Ok(self
+            .handle()
             .link()
             .dump()
             .execute()
+            .try_filter_map(async |message| Ok(Link::of(message)))
             .try_collect()
-            .await
-            .map_err(NetlinkError::from)
+            .await?)
     }
 
     /// Takes every link of its namespace that has a master out of it.
@@ -168,7 +190,7 @@ impl Socket {
             if !enslaved {
                 continue;
             }
-            let detached = LinkUnspec::new_with_ifindex(link.header.index).nocontroller();
+            let detached = LinkUnspec::new_with_ifindex(link.index.into()).nocontroller();
             let set = self.handle().link().set(detached.build()).execute().await;
             match set.map_err(NetlinkError::from) {
                 // Gone since the dump: nothing left to take out.
@@ -199,7 +221,7 @@ impl Socket {
             let removed = self
                 .handle()
                 .link()
-                .del_ifindex(link.header.index)
+                .del_ifindex(link.index.into())
                 .execute()
                 .await;
             match removed.map_err(NetlinkError::from) {
@@ -221,10 +243,12 @@ impl Socket {
             .execute()
             .try_next()
             .await?
+            .and_then(Link::of)
+            // A reply numbered 0, which the kernel never sends, names no link: as none at all.
             .ok_or(NetlinkError::NoReply)?;
         self.handle()
             .address()
-            .add_ip(link.header.index, IpAddr::V4(ip), end.prefix_length())
+            .add_ip(link.index.into(), IpAddr::V4(ip), end.prefix_length())
             .execute()
             .await?;
         Ok(())

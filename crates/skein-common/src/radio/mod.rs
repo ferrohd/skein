@@ -14,7 +14,7 @@
 //! power formula and the node configuration take its types, not it theirs.
 
 use std::fmt;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, TryFromIntError};
 use std::ops::Index;
 
 use serde::Deserialize;
@@ -316,9 +316,30 @@ impl fmt::Display for CoverageClass {
 
 /// A network interface's index (`ifindex`), which the kernel never makes 0: it names the device a
 /// reading was of, as a device deleted and made again gets another index, and one moved out of the
-/// network namespace is found by it no more (ADR-180 item 9).
+/// network namespace is found by it no more (ADR-180 item 9). rtnetlink, nl80211 and batman-adv
+/// carry it as a `u32`: a reply's is read with `IfIndex::try_from`, which refuses 0, and a
+/// request's written with `u32::from`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IfIndex(NonZeroU32);
+
+/// The interface at the index a netlink reply gives; 0, which names none, is std's
+/// [`TryFromIntError`]. Every reader so far takes 0 as no interface. One that must report it wraps
+/// this error in its own, which names the attribute and has a kind (ADR-216), as radiod's reading
+/// of its `RTM_NEWLINK` reply will (S3.02).
+impl TryFrom<u32> for IfIndex {
+    type Error = TryFromIntError;
+
+    fn try_from(index: u32) -> Result<Self, TryFromIntError> {
+        NonZeroU32::try_from(index).map(Self)
+    }
+}
+
+/// The index as a netlink request carries it.
+impl From<IfIndex> for u32 {
+    fn from(index: IfIndex) -> Self {
+        index.0.get()
+    }
+}
 
 impl IfIndex {
     /// The interface with index `index`.

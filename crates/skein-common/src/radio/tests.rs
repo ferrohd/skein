@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of a value per band, of the text forms of a channel's width and a peer link's state, and
-//! of a TX level. The text forms of `Band`, `Mounting` and `ProfileName` are tested with the
-//! profiles' and the configuration's.
+//! Tests of a value per band, of the text forms of a channel's width and a peer link's state, of a
+//! TX level, and of an interface index read from netlink. The text forms of `Band`, `Mounting` and
+//! `ProfileName` are tested with the profiles' and the configuration's.
 
 use proptest::prelude::*;
 use rstest::rstest;
@@ -143,4 +143,15 @@ fn a_distance_past_class_255_is_too_long(#[case] metres: u64) {
         CoverageClass::for_distance(metres),
         Err(DistanceTooLong(metres))
     );
+}
+
+proptest! {
+    #[test]
+    fn a_netlink_index_is_an_interface_unless_it_is_0_and_reads_back(
+        // 0 drawn half the time: `any` alone almost never draws it.
+        index in prop_oneof![Just(0_u32), any::<u32>()],
+    ) {
+        let read = IfIndex::try_from(index).map(u32::from).ok();
+        prop_assert_eq!(read, (index != 0).then_some(index));
+    }
 }

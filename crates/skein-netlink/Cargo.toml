@@ -41,8 +41,8 @@ tracing-subscriber = { workspace = true, features = [
 ], optional = true }
 
 [features]
-# Test helpers for other crates' tests: the recorded replies, the byte mutations, the logs and an interface index
-# (`testing`), and a connection's stand-in (`Connection::stand_in`).
+# Test helpers for other crates' tests: the recorded replies, the byte mutations, the logs, an interface and a socket's
+# error (`testing`), and a connection's stand-in (`Connection::stand_in`).
 test-util = ["dep:hex", "dep:proptest", "dep:tracing-subscriber"]
 
 [dev-dependencies]

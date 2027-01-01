@@ -13,6 +13,7 @@
 use futures::TryStreamExt as _;
 use genetlink::GenetlinkHandle;
 use skein_common::identity::{MacAddress, NodeId};
+use skein_common::radio::IfIndex;
 use wl_nl80211::Nl80211Handle;
 
 use super::{NodeState, NodeStates, OpenError, ScrapeError};
@@ -24,7 +25,7 @@ use skein_netlink::batman::{
 };
 use skein_netlink::genl::{self, Dump};
 use skein_netlink::nl80211::{self, Interface, Station};
-use skein_netlink::{Connection, GONE, IfIndex, NetlinkError, Opened};
+use skein_netlink::{Connection, GONE, NetlinkError, Opened};
 
 /// The node's mesh interface (ADR-100, 04 §5).
 const MESH_INTERFACE: &str = "bat0";
@@ -81,7 +82,7 @@ impl NetnsState {
             .execute();
         match links.try_next().await.map_err(NetlinkError::from) {
             // rtnetlink numbers no interface 0.
-            Ok(link) => Ok(link.and_then(|link| IfIndex::new(link.header.index))),
+            Ok(link) => Ok(link.and_then(|link| IfIndex::try_from(link.header.index).ok())),
             Err(NetlinkError::Refused(GONE)) => Ok(None),
             Err(e) => Err(ScrapeError::Dump(e)),
         }

@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of the EUD links' rtnetlink sockets: one whose request fails early is aborted.
+//! Tests of the EUD links' rtnetlink sockets: one whose request fails early is aborted; and of a
+//! link read from a dump.
 
 use rstest::rstest;
-use skein_common::testing::node_id;
+use skein_common::testing::{if_index, node_id};
 use skein_sim_model::scenario::EudLink;
 
 use super::*;
@@ -55,4 +56,15 @@ async fn a_request_that_fails_early_aborts_the_connection_of_its_socket(
         "{returned:?}"
     );
     assert!(aborted, "the connection's task is aborted");
+}
+
+#[test]
+fn a_link_numbered_0_is_no_link_and_another_keeps_its_index_and_attributes() {
+    assert!(Link::of(LinkMessage::default()).is_none());
+    let mut message = LinkMessage::default();
+    message.header.index = 3;
+    message.attributes = vec![LinkAttribute::IfName("eud0".to_owned())];
+    let link = Link::of(message).expect("a link numbered 3");
+    assert_eq!(link.index, if_index(3));
+    assert_eq!(link.attributes, [LinkAttribute::IfName("eud0".to_owned())]);
 }
