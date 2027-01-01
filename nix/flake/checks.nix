@@ -41,20 +41,20 @@ in
       ...
     }:
     let
-      # The simulator's VM tests (08 §4, ADR-090): each takes skein-sim, simhost's module and the
-      # sim-node system through `callTest`.
-      simTests = [
-        "mesh-3"
-        "sim-testbed"
-        "sim-links"
-        "sim-airtime"
-        "sim-multicast"
-        "sim-events"
-        "sim-power"
-        "sim-routes"
-        "sim-tls"
-        "sim-traffic"
-      ];
+      # The NixOS VM tests (08 §4): every file of nix/tests/vm (ADR-221 item 5), called with
+      # `callTest` and named `vm-<file>`; its helpers (lib/) and the experiments (experiments.nix) are
+      # left out, and never called.
+      vmTests = lib.mapAttrs' (name: lib.nameValuePair "vm-${name}") (
+        removeAttrs
+          (lib.packagesFromDirectoryRecursive {
+            callPackage = callTest;
+            directory = ../tests/vm;
+          })
+          [
+            "lib"
+            "experiments"
+          ]
+      );
     in
     {
       checks =
@@ -65,7 +65,7 @@ in
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
           kernel-config = skeinPkgs.linuxSkein.check;
           header-numbers = callTest ../checks/header-numbers.nix { };
-          vm-smoke = callTest ../tests/vm/smoke.nix { };
+          inherit (vmTests) vm-smoke;
           # Internal links and anchors in all Markdown files (S0.11); external links are not fetched.
           docs-links = pkgs.runCommand "docs-links" { nativeBuildInputs = [ pkgs.lychee ]; } ''
             export HOME=$TMPDIR SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
@@ -81,23 +81,8 @@ in
         }
         # VM tests need KVM; the eval tests read the x86_64 reference node.
         // lib.optionalAttrs (system == "x86_64-linux") (
-          lib.genAttrs' simTests (name: lib.nameValuePair "vm-${name}" (callTest ../tests/vm/${name}.nix { }))
+          vmTests
           // {
-            vm-kernel = callTest ../tests/vm/kernel.nix { };
-            vm-batman = callTest ../tests/vm/batman.nix {
-              modules = [
-                self.nixosModules.linux-skein
-                self.nixosModules.batman-adv
-              ];
-            };
-            vm-wpa-supplicant = callTest ../tests/vm/wpa-supplicant.nix { };
-            vm-wmediumd = callTest ../tests/vm/wmediumd.nix {
-              modules = [
-                self.nixosModules.linux-skein
-                self.nixosModules.mac80211-hwsim
-              ];
-            };
-            vm-simhost = callTest ../tests/vm/simhost.nix { };
             # The scenario library (S2.14a, ADR-187): no VM, the link budget alone.
             sim-scenarios = callTest ../checks/sim-scenarios.nix { };
             # ADR-099: a node builds the crates from its own nixpkgs, which here is the flake's, so its
