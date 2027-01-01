@@ -5,11 +5,12 @@
 //! one before it is the daemon's failure (ADR-206).
 
 use std::error::Error;
+use std::fmt;
 use std::future::{self, Future};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use skein_common::error::HasKind;
+use skein_common::error::{HasKind, Kind};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
@@ -23,8 +24,39 @@ use crate::Stop;
 use crate::task::{Ended, PanicMessage, TaskName};
 
 /// A task's error, kept as the source of its end (`err-source-chain`), whatever its type, and
-/// shared, as the first failure is reported to every later ask.
-type TaskError = Arc<dyn Error + Send + Sync + 'static>;
+/// shared, as the first failure is reported to every later ask; with its kind's label, taken
+/// while its type was known.
+#[derive(Debug)]
+struct TaskError {
+    cause: TaskCause,
+    error: Arc<dyn Error + Send + Sync + 'static>,
+}
+
+/// A failed task's own error kind, as its label (ADR-216): its error's `HasKind::Kind`, which its
+/// text form names (`bus-gone`), so the daemon's log and metrics tell a reader that lost its bus
+/// from one whose netlink socket failed. Only the supervisor makes one, from the kind itself, so
+/// no label is built at run time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TaskCause(&'static str);
+
+impl TaskCause {
+    /// The label of `kind`.
+    pub(crate) fn of<K: Kind>(kind: K) -> Self {
+        Self(kind.into())
+    }
+
+    /// The label's text.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Display for TaskCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
 
 /// A daemon's long-lived tasks (reader tasks, the server, retrying clients), on the daemon's own
 /// supervisor: each runs until the stop, and an end before it, an error or a panic is the daemon's
@@ -58,7 +90,9 @@ impl Supervisor {
         Stop::of(self.stop.clone())
     }
 
-    /// Runs `task` on this runtime until the stop, in its span (`task{name=…}`).
+    /// Runs `task` on this runtime until the stop, in its span (`task{name=…}`). Its error has a
+    /// kind ([`HasKind`]), which its end keeps as its [`TaskCause`]; a task that cannot fail
+    /// returns `Result<(), Infallible>`.
     ///
     /// # Panics
     /// Outside a tokio runtime, as `tokio::spawn` does; and if a task of this name is on the
@@ -69,14 +103,19 @@ impl Supervisor {
     where
         F: FnOnce(Stop) -> Fut,
         Fut: Future<Output = Result<(), E>> + Send + 'static,
-        E: Error + Send + Sync + 'static,
+        E: HasKind + Send + Sync + 'static,
     {
         assert!(
             !self.tasks.contains_key(&name),
             "a task named {name} is on the supervisor already"
         );
         let work = task(self.stop());
-        let shared = async move { work.await.map_err(|error| -> TaskError { Arc::new(error) }) };
+        let shared = async move {
+            work.await.map_err(|error| TaskError {
+                cause: TaskCause::of(error.kind()),
+                error: Arc::new(error),
+            })
+        };
         self.tasks.spawn(name, shared.instrument(name.span()));
     }
 
@@ -137,7 +176,9 @@ impl Supervisor {
         match Ended::of(joined) {
             Ended::Returned(Ok(())) if self.stop.is_cancelled() => None,
             Ended::Returned(Ok(())) => Some(TaskEnd::Returned { task }),
-            Ended::Returned(Err(error)) => Some(TaskEnd::Failed { task, error }),
+            Ended::Returned(Err(TaskError { cause, error })) => {
+                Some(TaskEnd::Failed { task, cause, error })
+            }
             Ended::Panicked(message) => Some(TaskEnd::Panicked { task, message }),
             Ended::Aborted => Some(TaskEnd::Aborted { task }),
         }
@@ -171,6 +212,8 @@ pub enum TaskEnd {
     Failed {
         /// The task.
         task: TaskName,
+        /// Its error's kind.
+        cause: TaskCause,
         /// Its error.
         #[source]
         error: Arc<dyn Error + Send + Sync + 'static>,
@@ -214,6 +257,15 @@ impl TaskEnd {
             | Self::Failed { task, .. }
             | Self::Panicked { task, .. }
             | Self::Aborted { task } => *task,
+        }
+    }
+
+    /// A failed task's own error kind; none for any other end.
+    #[must_use]
+    pub const fn cause(&self) -> Option<TaskCause> {
+        match self {
+            Self::Failed { cause, .. } => Some(*cause),
+            Self::Returned { .. } | Self::Panicked { .. } | Self::Aborted { .. } => None,
         }
     }
 }

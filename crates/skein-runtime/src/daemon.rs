@@ -350,7 +350,13 @@ impl<E: HasKind + 'static> Outcome<E> {
         match &self.main {
             MainEnd::Stopped => info!("stopped"),
             MainEnd::Failed(error) => {
-                error!(kind = %error.kind(), error = %ErrorChain(error), "the main loop failed");
+                let cause = self.held_end().and_then(TaskEnd::cause);
+                error!(
+                    kind = %error.kind(),
+                    cause = cause.map(tracing::field::display),
+                    error = %ErrorChain(error),
+                    "the main loop failed"
+                );
             }
             MainEnd::ReturnedBeforeTheStop => {
                 error!(
@@ -359,8 +365,14 @@ impl<E: HasKind + 'static> Outcome<E> {
                 );
             }
         }
-        let task_failed =
-            |end: &TaskEnd| error!(kind = %end.kind(), error = %ErrorChain(end), "a task failed");
+        let task_failed = |end: &TaskEnd| {
+            error!(
+                kind = %end.kind(),
+                cause = end.cause().map(tracing::field::display),
+                error = %ErrorChain(end),
+                "a task failed"
+            );
+        };
         match &self.drained {
             Drained::Clean => {}
             Drained::Failed(ends) => ends.iter().for_each(task_failed),
@@ -377,13 +389,19 @@ impl<E: HasKind + 'static> Outcome<E> {
     /// Whether main's error is `first`, the one end the supervisor handed out, or holds it as one
     /// of its sources: an end of `first`'s task and kind there can be no other.
     fn main_holds(&self, first: &TaskEnd) -> bool {
+        self.held_end()
+            .is_some_and(|held| (held.task(), held.kind()) == (first.task(), first.kind()))
+    }
+
+    /// The task's end main's error is, or holds as one of its sources; none for another error, or
+    /// one behind an `#[error(transparent)]` wrapper.
+    fn held_end(&self) -> Option<&TaskEnd> {
         let MainEnd::Failed(error) = &self.main else {
-            return false;
+            return None;
         };
         let error: &(dyn Error + 'static) = error;
         iter::successors(Some(error), |&error| error.source())
-            .filter_map(|error| error.downcast_ref::<TaskEnd>())
-            .any(|held| (held.task(), held.kind()) == (first.task(), first.kind()))
+            .find_map(|error| error.downcast_ref::<TaskEnd>())
     }
 }
 
