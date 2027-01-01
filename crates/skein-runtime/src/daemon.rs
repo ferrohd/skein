@@ -77,7 +77,8 @@ impl<N: Notifier> Daemon<N> {
 
     /// Pings the watchdog at `now` if every task still runs: from the main loop when the ping is
     /// due and before each command it runs (ADR-192 item 1). A ping that cannot be sent is logged
-    /// and is [`Pinged::Unsent`], which the loop ignores: systemd's watchdog decides.
+    /// and is [`Pinged::Unsent`], which the loop ignores: systemd's watchdog restarts the daemon
+    /// if the pings stay unsent.
     ///
     /// # Errors
     /// The [`TaskEnd`] of the first task that ended, as no ping is sent then: the daemon's

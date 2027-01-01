@@ -3,7 +3,7 @@
 
 //! The systemd watchdog (07 §8.1, ADR-192 item 1): a ping every half of the unit's `WatchdogSec=`,
 //! sent only with the proof that every task runs. A ping that cannot be sent is logged and ends
-//! nothing: systemd's watchdog decides (owner decision of 2027-01-01, #840).
+//! nothing (owner decision of 2027-01-01, #840).
 
 use std::time::Duration;
 
@@ -85,9 +85,10 @@ impl<N: Notifier> Watchdog<N> {
 
     /// Pings the watchdog at `now`, every task being [`Healthy`], and schedules the next ping an
     /// interval later. A ping before it is due (before a command, ADR-192 item 1) moves it too.
-    /// A ping that cannot be sent is logged at warn level and scheduled as a sent one: systemd's
-    /// watchdog, which then misses it, decides (ADR-192), so a broken notify socket alone does not
-    /// end the daemon and walk `StartLimitBurst=` towards a reboot (07 §8.1).
+    /// A ping that cannot be sent is logged at warn level and scheduled as a sent one. A transient
+    /// failure costs one of the two pings per `WatchdogSec=`, not a restart; a socket that stays
+    /// broken is left to systemd's watchdog, which restarts the daemon at `WatchdogSec=` as an exit
+    /// would (ADR-192, 07 §8.1).
     pub(crate) fn ping(&mut self, _every_task_runs: Healthy<'_>, now: Instant) -> Pinged {
         let Schedule::Every { interval, .. } = self.schedule else {
             return Pinged::Off;
@@ -104,7 +105,7 @@ impl<N: Notifier> Watchdog<N> {
                 warn!(
                     kind = error.kind(),
                     error = %ErrorChain(&error),
-                    "no WATCHDOG=1: systemd's watchdog decides"
+                    "no WATCHDOG=1: systemd's watchdog decides if it recurs"
                 );
                 Pinged::Unsent { next }
             }
@@ -127,7 +128,7 @@ pub enum Pinged {
         next: Option<Instant>,
     },
     /// It could not be sent, which is logged; the next is due at `next`, as after a sent one. The
-    /// loop goes on: systemd's watchdog decides.
+    /// loop goes on: systemd's watchdog restarts the daemon if the pings stay unsent.
     Unsent {
         /// When the next ping is due.
         next: Option<Instant>,

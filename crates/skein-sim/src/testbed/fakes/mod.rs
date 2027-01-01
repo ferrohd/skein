@@ -25,7 +25,7 @@ use tokio::sync::oneshot;
 use super::events::EventLog;
 use super::lifecycle::Ports;
 use super::ports::PortSet;
-pub(super) use skein_netlink::testing::{logged, logged_from};
+pub(super) use skein_common::testing::{logged, logged_from};
 
 pub(super) use self::call_log::{Call, CallLog, Refused, Rule};
 pub(super) use self::containers::{FakeContainers, FakeLeftoverContainers, FakePrepared};

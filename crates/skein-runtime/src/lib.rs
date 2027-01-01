@@ -11,8 +11,10 @@
 //!   whether it stopped cleanly.
 //! - [`Daemon`]: what the main loop holds of it: its [`Supervisor`], its [`Stop`] and its watchdog,
 //!   which only the loop pings, and only while every task runs ([`Daemon::ping`], ADR-192 item 1).
-//!   A ping that cannot be sent is logged and ends nothing, as systemd's watchdog decides (owner
-//!   decision of 2027-01-01, #840); a task's end stays the daemon's failure.
+//!   A ping that cannot be sent is logged and ends nothing (owner decision of 2027-01-01, #840):
+//!   a transient failure costs one of two pings per `WatchdogSec=`, and a socket that stays broken
+//!   is left to systemd's watchdog, which restarts at `WatchdogSec=` as an exit would. A task's
+//!   end stays the daemon's failure.
 //! - [`Task`]: one supervised work, with its [`Stop`]; its end is kept once seen. A daemon's single
 //!   job, or a work on a runtime of its own ([`Task::spawn_on`], skein-sim's recorders, ADR-157
 //!   item 3).

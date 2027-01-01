@@ -5,7 +5,7 @@
 //! watchdog, and a ping before a command moving the next one.
 
 use rstest::rstest;
-use skein_common::testing::secs;
+use skein_common::testing::{logged, secs};
 use tokio::time::sleep_until;
 
 use super::*;
@@ -98,4 +98,21 @@ async fn a_ping_that_cannot_be_sent_is_scheduled_as_a_sent_one() {
         }
     );
     assert_eq!(watchdog.next_due(), Some(start + secs(5.0)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ping_that_cannot_be_sent_is_logged_at_warn_level() {
+    let mut supervisor = Supervisor::new();
+    let mut watchdog = Watchdog::new(FailingNotifier, Some(secs(10.0)).into(), Instant::now());
+    let log = logged(|| {
+        let healthy = supervisor.healthy().expect("no task ended");
+        let _pinged = watchdog.ping(healthy, Instant::now());
+    });
+    let warned: Vec<&str> = log.lines().filter(|line| line.contains(" WARN ")).collect();
+    assert_eq!(warned.len(), 1, "{log}");
+    assert!(
+        warned[0].contains("no WATCHDOG=1")
+            && warned[0].contains("sending WATCHDOG=1 to the service manager"),
+        "{log}"
+    );
 }

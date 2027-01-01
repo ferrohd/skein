@@ -17,6 +17,9 @@
     "vec1"
     # S2.32, vetted in its PR (ADR-081 item 5): the hex digits of MACs.
     "hex"
+    # The feature `test-util` alone: what a test's work logs (`testing::logged`), for every crate's tests (#842).
+    "tracing"
+    "tracing-subscriber"
   ];
   # ADR-114: the simulator's model, pure and synchronous as skein-common; of the Skein crates, skein-common, the
   # validator and the node settings (ADR-190).
@@ -160,6 +163,5 @@
     # ADR-178 item 6: optional, turned on by `test-util` alone.
     "hex"
     "proptest"
-    "tracing-subscriber"
   ];
 }
