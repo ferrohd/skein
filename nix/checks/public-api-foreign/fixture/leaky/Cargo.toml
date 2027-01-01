@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "leaky"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+outside = { path = "../outside" }
