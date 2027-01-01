@@ -10,8 +10,9 @@
 //! interface and its peers ([`Width`], [`Signal`], [`PeerLink`], [`Throughput`], [`Bitrate`]); and
 //! the multicast groups and ports of 04 §9 ([`groups`]).
 //!
-//! It builds on no module of skein-common but `name` and `units`: the regulatory profiles, the TX
-//! power formula and the node configuration take its types, not it theirs.
+//! It builds on no module of skein-common but `name`, `units` and `error`'s `HasKind`: the
+//! regulatory profiles, the TX power formula and the node configuration take its types, not it
+//! theirs.
 
 use std::fmt;
 use std::num::{NonZeroU32, TryFromIntError};
@@ -30,7 +31,7 @@ mod ifname;
 mod rate;
 
 pub use freq::{Channel5, Channel24, ChannelError, FreqRange, Khz, Pair40, PairError};
-pub use ifname::IfName;
+pub use ifname::{IfName, IfNameError, IfNameErrorKind};
 pub use rate::{Bitrate, Mbps, Throughput};
 
 /// Hundredths of a dBm (mBm) per dBm.
