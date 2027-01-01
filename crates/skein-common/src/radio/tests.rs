@@ -103,7 +103,7 @@ fn a_distance_past_class_255_is_too_long(#[case] metres: u64) {
 proptest! {
     #[test]
     fn a_netlink_index_is_an_interface_unless_it_is_0_and_reads_back(
-        // 0 drawn as often as any other number: `any` alone almost never draws it.
+        // 0 drawn half the time: `any` alone almost never draws it.
         index in prop_oneof![Just(0_u32), any::<u32>()],
     ) {
         let read = IfIndex::try_from(index).map(u32::from).ok();
