@@ -16,10 +16,65 @@ use thiserror::Error;
 
 /// A floating-point value outside the range its quantity allows.
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
-#[error("{value} is not {rule}")]
+#[error("{value} is not {quantity}")]
 pub struct RealError {
     value: f64,
-    rule: &'static str,
+    quantity: Quantity,
+}
+
+/// What a floating-point value was to be: a quantity within its range, which a [`RealError`]
+/// names by its range ([`Self::rule`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Quantity {
+    /// [`Meters`]: a coordinate.
+    Meters,
+    /// [`Height`].
+    Height,
+    /// [`Spacing`].
+    Spacing,
+    /// [`Speed`].
+    Speed,
+    /// [`Distance`].
+    Distance,
+    /// [`Latitude`].
+    Latitude,
+    /// [`Longitude`].
+    Longitude,
+    /// [`PathLossExponent`].
+    PathLossExponent,
+    /// [`Shadowing`]: a standard deviation.
+    Shadowing,
+    /// [`Rate`].
+    Rate,
+    /// [`Percent`]: a share.
+    Percent,
+}
+
+impl Quantity {
+    /// Its range, as a [`RealError`] writes it; `const`, so a constant of the code out of it
+    /// fails the build with it.
+    #[must_use]
+    pub(crate) const fn rule(self) -> &'static str {
+        match self {
+            Self::Meters => "a finite number of metres",
+            Self::Height => "a height of 0 m or more",
+            Self::Spacing => "a spacing above 0 m",
+            Self::Speed => "a speed above 0 km/h",
+            Self::Distance => "a distance of 0 m or more",
+            Self::Latitude => "a latitude of -90° to 90°",
+            Self::Longitude => "a longitude of -180° to 180°",
+            Self::PathLossExponent => "an exponent above 0",
+            Self::Shadowing => "a standard deviation of 0 dB or more",
+            Self::Rate => "a rate above 0 Mb/s",
+            Self::Percent => "a share of 0 % or more",
+        }
+    }
+}
+
+impl fmt::Display for Quantity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.rule())
+    }
 }
 
 /// A coordinate in metres, in the scenario's local frame: x east, y north.
@@ -35,7 +90,7 @@ impl Meters {
         } else {
             Err(RealError {
                 value: m,
-                rule: "a finite number of metres",
+                quantity: Quantity::Meters,
             })
         }
     }
@@ -87,7 +142,7 @@ impl Height {
         } else {
             Err(RealError {
                 value: m,
-                rule: "a height of 0 m or more",
+                quantity: Quantity::Height,
             })
         }
     }
@@ -131,7 +186,7 @@ impl Spacing {
         } else {
             Err(RealError {
                 value: m,
-                rule: "a spacing above 0 m",
+                quantity: Quantity::Spacing,
             })
         }
     }
@@ -170,7 +225,7 @@ impl Speed {
         } else {
             Err(RealError {
                 value: kmh,
-                rule: "a speed above 0 km/h",
+                quantity: Quantity::Speed,
             })
         }
     }
@@ -214,7 +269,7 @@ impl Distance {
         } else {
             Err(RealError {
                 value: m,
-                rule: "a distance of 0 m or more",
+                quantity: Quantity::Distance,
             })
         }
     }
@@ -253,7 +308,7 @@ impl Latitude {
         } else {
             Err(RealError {
                 value: degrees,
-                rule: "a latitude of -90° to 90°",
+                quantity: Quantity::Latitude,
             })
         }
     }
@@ -292,7 +347,7 @@ impl Longitude {
         } else {
             Err(RealError {
                 value: degrees,
-                rule: "a longitude of -180° to 180°",
+                quantity: Quantity::Longitude,
             })
         }
     }
@@ -331,7 +386,7 @@ impl PathLossExponent {
         } else {
             Err(RealError {
                 value: exponent,
-                rule: "an exponent above 0",
+                quantity: Quantity::PathLossExponent,
             })
         }
     }
@@ -346,7 +401,7 @@ impl PathLossExponent {
     pub(crate) const fn constant(exponent: f64) -> Self {
         match Self::new(exponent) {
             Ok(value) => value,
-            Err(error) => panic!("{}", error.rule),
+            Err(error) => panic!("{}", error.quantity.rule()),
         }
     }
 }
@@ -378,7 +433,7 @@ impl Shadowing {
         } else {
             Err(RealError {
                 value: db,
-                rule: "a standard deviation of 0 dB or more",
+                quantity: Quantity::Shadowing,
             })
         }
     }
@@ -393,7 +448,7 @@ impl Shadowing {
     pub(crate) const fn constant(db: f64) -> Self {
         match Self::new(db) {
             Ok(value) => value,
-            Err(error) => panic!("{}", error.rule),
+            Err(error) => panic!("{}", error.quantity.rule()),
         }
     }
 }
@@ -425,7 +480,7 @@ impl Rate {
         } else {
             Err(RealError {
                 value: mbps,
-                rule: "a rate above 0 Mb/s",
+                quantity: Quantity::Rate,
             })
         }
     }
@@ -464,7 +519,7 @@ impl Percent {
         } else {
             Err(RealError {
                 value: pct,
-                rule: "a share of 0 % or more",
+                quantity: Quantity::Percent,
             })
         }
     }
@@ -540,7 +595,7 @@ impl TryFrom<f64> for Seconds {
     type Error = SecondsError;
 
     fn try_from(s: f64) -> Result<Self, Self::Error> {
-        duration(s, false).map(Self).ok_or(SecondsError(s))
+        seconds(s).map(Self).ok_or(SecondsError(s))
     }
 }
 
@@ -550,13 +605,11 @@ impl From<Seconds> for Duration {
     }
 }
 
-/// `s` seconds, the check of [`Seconds`] and [`PositiveSeconds`]: a `Duration` if `s` is finite,
-/// 0 or more and not too large for one, and above 0 if `positive`. `Duration`'s error is dropped:
-/// it says only which bound `s` misses, and the caller's error holds `s` itself.
-fn duration(s: f64, positive: bool) -> Option<Duration> {
-    Duration::try_from_secs_f64(s)
-        .ok()
-        .filter(|d| !(positive && d.is_zero()))
+/// `s` seconds, the check of [`Seconds`] and the first of [`PositiveSeconds`]: a `Duration` if `s`
+/// is finite, 0 or more and not too large for one. `Duration`'s error is dropped: it says only
+/// which bound `s` misses, and the caller's error holds `s` itself.
+fn seconds(s: f64) -> Option<Duration> {
+    Duration::try_from_secs_f64(s).ok()
 }
 
 /// A closed interval: `low` to `high`, `low ≤ high`. TOML: `[low, high]`; a fixed value is
@@ -571,25 +624,22 @@ pub(crate) struct Interval<T> {
     high: T,
 }
 
-/// An interval whose low end is above its high end.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("an interval [low, high] needs low ≤ high, got [{low}, {high}]")]
-pub(crate) struct IntervalError {
-    low: String,
-    high: String,
+/// An interval whose low end is above its high end: its two ends, as given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("an interval [low, high] needs low ≤ high, got [{low:?}, {high:?}]")]
+pub(crate) struct IntervalError<T: fmt::Debug> {
+    low: T,
+    high: T,
 }
 
 impl<T: PartialOrd + fmt::Debug> TryFrom<[T; 2]> for Interval<T> {
-    type Error = IntervalError;
+    type Error = IntervalError<T>;
 
     fn try_from([low, high]: [T; 2]) -> Result<Self, Self::Error> {
         if low <= high {
             Ok(Self { low, high })
         } else {
-            Err(IntervalError {
-                low: format!("{low:?}"),
-                high: format!("{high:?}"),
-            })
+            Err(IntervalError { low, high })
         }
     }
 }
@@ -638,7 +688,9 @@ impl TryFrom<f64> for PositiveSeconds {
     type Error = PositiveSecondsError;
 
     fn try_from(s: f64) -> Result<Self, Self::Error> {
-        duration(s, true).map(Self).ok_or(PositiveSecondsError(s))
+        seconds(s)
+            .and_then(|d| Self::try_from(d).ok())
+            .ok_or(PositiveSecondsError(s))
     }
 }
 

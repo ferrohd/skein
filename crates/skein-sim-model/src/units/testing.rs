@@ -10,7 +10,7 @@ impl Spacing {
     pub(crate) const fn constant(m: f64) -> Self {
         match Self::new(m) {
             Ok(value) => value,
-            Err(error) => panic!("{}", error.rule),
+            Err(error) => panic!("{}", error.quantity.rule()),
         }
     }
 }
