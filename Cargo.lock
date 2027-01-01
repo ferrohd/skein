@@ -2063,7 +2063,6 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "futures",
- "headers",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2076,6 +2075,7 @@ dependencies = [
  "serde_json",
  "skein-api",
  "skein-common",
+ "skein-http",
  "skein-runtime",
  "strum",
  "tempfile",

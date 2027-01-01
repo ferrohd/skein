@@ -10,11 +10,12 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   those itself (skein-api only in its tests: a normal dependency would put the passphrase's code into every client,
   ADR-198 item 5). No daemon's types: the bodies are generic (`Serialize`, `DeserializeOwned`). Its dependencies are
   its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`).
-- No axum or prometheus-client without the feature `server`, no hyper client or `headers` without `client` (ADR-206
+- No axum or prometheus-client without the feature `server`, no hyper client or skein-http without `client` (ADR-206
   item 7): neither is on by default, so a client-only binary compiles no axum. `checks.cargo-features` lints none,
   each alone, and documents both, warnings denied. axum's, hyper's and prometheus-client's types stay inside (hyper's
   errors behind `TransportError`), but the daemon's own routes (`Api::routes`) and their `Router`, which the shells
-  write (ADR-184 item 1), `StatusCode` (http 1.x, re-exported) and `headers`' `ETag` under `StrongETag` (ADR-214).
+  write (ADR-184 item 1), `StatusCode` and `Method` (http 1.x, re-exported), and skein-http's `StrongETag` and
+  `Precondition` (ADR-222), the one strong tag the daemons share; no entity tag of its own.
 - No clock read but tokio's, which paused tests control; no environment read but `sd-notify`'s, behind the
   `Notifier` port and `WatchdogTimeout::from_env`.
 - No detached task (ADR-157 item 4): a `Task` dropped requests its work's stop, and a `Supervisor` dropped aborts its
@@ -56,8 +57,9 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
 - The client opens a connection (`Client::open`, no request sent) and exchanges one request on it (`Opened::exchange`,
   consumed): the split the retries need (ADR-184 item 4, ADR-207). It drives the connection in the same task, joined
   with the exchange, never raced (a race loses the reply), so it spawns no task; each exchange at most
-  `REQUEST_TIMEOUT`, 10 s. A conditional POST carries a `StrongETag`, never `*` or a weak tag. A reply of 2xx is a
-  success whatever its headers: its `ETag` is parsed when asked (`Reply::etag`). A `Body` is opaque (`EMPTY`,
+  `REQUEST_TIMEOUT`, 10 s. A conditional POST (`Request::PostConditional`) carries skein-http's `Precondition`:
+  `If-Match` with a strong tag or `If-None-Match: *`. A reply of 2xx is a success whatever its headers: its `ETag` is
+  parsed when asked (`Reply::etag`, skein-http's `StrongETag::from_reply`). A `Body` is opaque (`EMPTY`,
   `json`, `toml`) and never prints its bytes. Each error has its own kind enum (`OpenErrorKind`,
   `ExchangeErrorKind`); `AttemptErrorKind` is both, flat, built by `From`.
 - Metrics: every name a `MetricName` (checked at compile time, registered once) prefixed `skein_<service>_`, every

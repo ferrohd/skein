@@ -137,8 +137,8 @@
     "prometheus-client"
     "serde"
     "serde_json"
-    # ADR-214: the client's entity tags, typed.
-    "headers"
+    # ADR-222: the client's strong entity tags and preconditions (feature `client`).
+    "skein-http"
   ];
   # ADR-186: systemd over D-Bus, for skein-sim and radiod; no netlink and nothing of the simulator.
   skein-systemd = [

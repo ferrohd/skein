@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use std::os::unix::net::UnixListener as StdListener;
 
 use axum::Router;
-use axum::http::header::{ETAG, IF_MATCH};
+use axum::http::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
 use axum::http::{HeaderMap, Method as AxumMethod, StatusCode as AxumStatus};
 use axum::routing::{get, post, put};
 use rstest::rstest;
 use skein_common::testing::{assert_text_forms, secs};
+use skein_http::testing::tag;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{UnixListener, UnixSocket};
 use tokio::time::Instant;
@@ -24,12 +25,8 @@ use crate::testing::{TempSocket, served};
 
 const STATE: ApiPath = ApiPath::new("/state");
 
-/// The strong tag `"9f86"`.
-fn revision() -> StrongETag {
-    "\"9f86\"".parse().expect("a strong tag")
-}
-
-/// What the server saw of a request: its method, `If-Match`, `Content-Type` and body, on a line.
+/// What the server saw of a request: its method, `If-Match`, `If-None-Match`, `Content-Type` and
+/// body, on a line.
 async fn echo(method: AxumMethod, headers: HeaderMap, body: String) -> String {
     let header = |name| {
         headers
@@ -39,8 +36,9 @@ async fn echo(method: AxumMethod, headers: HeaderMap, body: String) -> String {
             .to_owned()
     };
     format!(
-        "{method} {} {} {body}",
+        "{method} {} {} {} {body}",
         header(IF_MATCH),
+        header(IF_NONE_MATCH),
         header(CONTENT_TYPE)
     )
 }
@@ -58,16 +56,24 @@ where
 }
 
 #[rstest]
-#[case::a_get(Request::Get(STATE), "GET - - ")]
+#[case::a_get(Request::Get(STATE), "GET - - - ")]
 #[case::a_put_of_json(
     Request::Put(STATE, Body::json(&[1]).expect("JSON")),
-    "PUT - application/json [1]"
+    "PUT - - application/json [1]"
 )]
-#[case::a_conditional_post_of_toml(
-    Request::PostIfMatch { path: STATE, if_match: revision(), body: Body::toml("[node]\n") },
-    "POST \"9f86\" application/toml [node]\n"
+#[case::a_post_conditional_on_a_revision(
+    Request::PostConditional {
+        path: STATE,
+        precondition: Precondition::of(Some(tag("9f86"))),
+        body: Body::toml("[node]\n"),
+    },
+    "POST \"9f86\" - application/toml [node]\n"
 )]
-#[case::a_plain_post(Request::Post(STATE, Body::EMPTY), "POST - - ")]
+#[case::a_post_conditional_on_no_file(
+    Request::PostConditional { path: STATE, precondition: Precondition::of(None), body: Body::EMPTY },
+    "POST - * - "
+)]
+#[case::a_plain_post(Request::Post(STATE, Body::EMPTY), "POST - - - ")]
 #[tokio::test(start_paused = true)]
 async fn a_request_reaches_the_server_with_its_method_headers_and_body(
     #[case] request: Request,
@@ -85,13 +91,14 @@ async fn a_request_reaches_the_server_with_its_method_headers_and_body(
 }
 
 #[rstest]
-#[case::none(None, Ok(None))]
-#[case::strong(Some("\"9f86\""), Ok(Some(revision())))]
-#[case::weak(Some("W/\"9f86\""), Err(ETagError::Weak))]
-#[case::malformed(Some("9f86"), Err(ETagError::Malformed))]
+#[case::none(&[], Ok(None))]
+#[case::strong(&["\"9f86\""], Ok(Some(tag("9f86"))))]
+#[case::weak(&["W/\"9f86\""], Err(ETagError::Weak))]
+#[case::malformed(&["9f86"], Err(ETagError::Malformed))]
+#[case::repeated(&["\"9f86\"", "\"9f87\""], Err(ETagError::Repeated))]
 #[tokio::test(start_paused = true)]
-async fn a_replys_etag_is_a_strong_tag_or_an_error(
-    #[case] header: Option<&'static str>,
+async fn a_replys_etag_is_read_when_asked_a_strong_tag_or_an_error(
+    #[case] fields: &'static [&'static str],
     #[case] etag: Result<Option<StrongETag>, ETagError>,
 ) {
     let socket = TempSocket::new();
@@ -99,8 +106,8 @@ async fn a_replys_etag_is_a_strong_tag_or_an_error(
         STATE.as_str(),
         get(move || async move {
             let mut headers = HeaderMap::new();
-            if let Some(tag) = header {
-                headers.insert(ETAG, HeaderValue::from_static(tag));
+            for &field in fields {
+                headers.append(ETAG, HeaderValue::from_static(field));
             }
             (headers, "{}")
         }),

@@ -13,10 +13,10 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use headers::{ETag, Header as _, HeaderMapExt as _};
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
+use hyper::HeaderMap;
 use hyper::body::Bytes;
-use hyper::header::{CONTENT_TYPE, ETAG, HOST, HeaderValue};
+use hyper::header::{CONTENT_TYPE, HOST, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
@@ -24,12 +24,12 @@ use serde::de::DeserializeOwned;
 use skein_common::api_path::ApiPath;
 use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
+use skein_http::{ETagError, Precondition, StrongETag};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::net::UnixStream;
 
 use crate::SocketPath;
-use crate::entity_tag::{ETagError, StrongETag};
 use crate::http::BODY_LIMIT;
 
 /// How long an exchange waits for its reply: the peer's `WatchdogSec=10s`, after which it is being
@@ -107,15 +107,16 @@ pub enum Request {
     Get(ApiPath),
     /// PUT: repeatable.
     Put(ApiPath, Body),
-    /// POST with `If-Match` (radiod's `/apply`, ADR-182 item 4), retried as a GET is. Safe only on
-    /// a route whose server checks the tag and writes atomically against concurrent requests, so
-    /// that a repeat after a lost or late reply gets 412 instead of running again (ADR-207: the
-    /// first may still run when a timed-out one is sent again).
-    PostIfMatch {
+    /// POST with a precondition, `If-Match` with a strong tag or `If-None-Match: *` (radiod's
+    /// `/apply`, ADR-182 item 4, ADR-222), retried as a GET is (ADR-207). Safe only on a route
+    /// whose server checks the precondition and writes atomically against concurrent requests, so
+    /// that a repeat after a lost or late reply gets 412 instead of running again: the first may
+    /// still run when a timed-out one is sent again.
+    PostConditional {
         /// The route.
         path: ApiPath,
-        /// The revision the request is conditional on.
-        if_match: StrongETag,
+        /// The state the request is conditional on.
+        precondition: Precondition,
         /// The body.
         body: Body,
     },
@@ -130,7 +131,7 @@ impl Request {
         match self {
             Self::Get(path)
             | Self::Put(path, _)
-            | Self::PostIfMatch { path, .. }
+            | Self::PostConditional { path, .. }
             | Self::Post(path, _) => *path,
         }
     }
@@ -141,7 +142,7 @@ impl Request {
         match self {
             Self::Get(_) => Method::GET,
             Self::Put(..) => Method::PUT,
-            Self::PostIfMatch { .. } | Self::Post(..) => Method::POST,
+            Self::PostConditional { .. } | Self::Post(..) => Method::POST,
         }
     }
 
@@ -151,11 +152,11 @@ impl Request {
         static NONE: Body = Body::EMPTY;
         match self {
             Self::Get(_) => &NONE,
-            Self::Put(_, body) | Self::PostIfMatch { body, .. } | Self::Post(_, body) => body,
+            Self::Put(_, body) | Self::PostConditional { body, .. } | Self::Post(_, body) => body,
         }
     }
 
-    /// It as hyper's, with `Host`, its content type and its `If-Match`. Nothing here can fail: the
+    /// It as hyper's, with `Host`, its content type and its precondition. Nothing here can fail: the
     /// route is a path hyper reads whole (`ApiPath`, a property test in `http`), and every header
     /// value is a literal or a typed header.
     fn to_http(&self) -> hyper::Request<Full<Bytes>> {
@@ -168,8 +169,8 @@ impl Request {
         if let Some(content_type) = content_type {
             headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
         }
-        if let Self::PostIfMatch { if_match, .. } = self {
-            headers.typed_insert(if_match.if_match());
+        if let Self::PostConditional { precondition, .. } = self {
+            precondition.insert_into(headers);
         }
         request
     }
@@ -178,25 +179,19 @@ impl Request {
 /// A reply with a status of 2xx: a success, whatever its headers say.
 #[derive(Debug, Clone)]
 pub struct Reply {
-    etag: Option<HeaderValue>,
+    headers: HeaderMap,
     body: Bytes,
 }
 
 impl Reply {
-    /// Its `ETag` as a strong tag, the revision a conditional request names next, read when asked:
-    /// a malformed one is the caller's to judge, not a failed request.
+    /// Its `ETag` as a strong tag, the revision a conditional request names next, read when asked
+    /// (skein-http's `StrongETag::from_reply`): a malformed one is the caller's to judge, not a
+    /// failed request.
     ///
     /// # Errors
-    /// [`ETagError`] if the header is no strong entity tag.
+    /// skein-http's `ETagError` if the field is no strong entity tag, or is there twice.
     pub fn etag(&self) -> Result<Option<StrongETag>, ETagError> {
-        self.etag
-            .as_ref()
-            .map(|value| {
-                ETag::decode(&mut std::iter::once(value))
-                    .map_err(|_invalid| ETagError::Malformed)
-                    .and_then(StrongETag::try_from)
-            })
-            .transpose()
+        StrongETag::from_reply(&self.headers)
     }
 
     /// Its body's bytes.
@@ -326,7 +321,7 @@ impl Opened {
         let (parts, body) = exchanged?;
         match parts.status {
             status if status.is_success() => Ok(Reply {
-                etag: parts.headers.get(ETAG).cloned(),
+                headers: parts.headers,
                 body,
             }),
             StatusCode::SERVICE_UNAVAILABLE => Err(ExchangeError::Unavailable {

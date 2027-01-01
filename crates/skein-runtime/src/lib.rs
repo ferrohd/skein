@@ -37,8 +37,6 @@
 #[cfg(feature = "client")]
 mod client;
 mod daemon;
-#[cfg(feature = "client")]
-mod entity_tag;
 mod http;
 mod log;
 #[cfg(feature = "server")]
@@ -62,8 +60,6 @@ pub use client::{
     EncodeErrorKind, ExchangeError, ExchangeErrorKind, OpenError, OpenErrorKind, Opened,
     REQUEST_TIMEOUT, Reply, Request, TransportError,
 };
-#[cfg(feature = "client")]
-pub use entity_tag::{ETagError, ETagErrorKind, StrongETag};
 pub use http::{BODY_LIMIT, EVENTS, METRICS, STATUS};
 #[cfg(feature = "client")]
 pub use hyper::{Method, StatusCode};
