@@ -349,9 +349,10 @@ with subtest("the metrics: the radar moves node 4's mesh5 off 5660 MHz"):
 
 with subtest("stopping the run removes the testbed, and judges its asserts: the one built to fail makes it exit 1"):
     machine.succeed(f"systemctl stop {UNIT}")
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
-    assert "stopped; testbed removed" in journal, journal
-    assert "4 of 5 asserts held" in journal, journal
+    # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
+    # returns (#997): wait for each line in the guest. The unit runs once in this script, so its journal is this run's.
+    logged(r"stopped; testbed removed")
+    logged(r"^4 of 5 asserts held$")
     status = machine.succeed(f"systemctl show -p ExecMainStatus --value {UNIT}").strip()
     assert status == str(BROKEN), status
     report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}
