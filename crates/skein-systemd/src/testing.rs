@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Constructors of this crate's values for tests (feature `test-util`): a unit name or a bound
-//! that is not one panics at the test's line (`#[track_caller]`).
+//! Constructors of this crate's values for tests (feature `test-util`): a unit name, a limit or a
+//! bound that is not one panics at the test's line (`#[track_caller]`).
 
 use std::time::Duration;
 
@@ -21,6 +21,19 @@ pub fn unit_name(text: &str) -> UnitName {
     }
 }
 
+/// The limit `limit`.
+///
+/// # Panics
+/// If `limit` is zero, at the caller's line.
+#[track_caller]
+#[must_use]
+pub const fn limit(limit: Duration) -> Limit {
+    match Limit::new(limit) {
+        Some(limit) => limit,
+        None => panic!("a limit of zero"),
+    }
+}
+
 /// The bound of at most `limit` for each command.
 ///
 /// # Panics
@@ -28,8 +41,5 @@ pub fn unit_name(text: &str) -> UnitName {
 #[track_caller]
 #[must_use]
 pub const fn within(limit: Duration) -> Bound {
-    match Limit::new(limit) {
-        Some(limit) => Bound::Within(limit),
-        None => panic!("a bound of zero"),
-    }
+    Bound::Within(self::limit(limit))
 }

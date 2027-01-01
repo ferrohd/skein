@@ -2200,9 +2200,15 @@ dependencies = [
 name = "skein-systemd"
 version = "0.0.0"
 dependencies = [
+ "clap",
  "futures",
+ "jiff",
+ "proptest",
  "rstest",
+ "serde",
+ "serde_json",
  "skein-common",
+ "skein-systemd",
  "strum",
  "thiserror",
  "tokio",

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
-use skein_systemd::{ActiveState, Job, JobResult, SystemdError};
+use skein_systemd::{ActiveState, Job, JobResult, ServiceResult, SystemdError};
 
 use super::{Call, CallLog, Refused};
 use crate::testbed::lock;
@@ -68,7 +68,7 @@ fn failed(job: Job, unit: Unit) -> SystemdError {
         job,
         unit: unit.into(),
         result: JobResult::Failed,
-        unit_result: Some("exit-code".to_owned()),
+        unit_result: Some(ServiceResult::ExitCode),
     }
 }
 

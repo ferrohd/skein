@@ -8,7 +8,7 @@ use rstest::rstest;
 use skein_common::radio::Band;
 use skein_common::testing::node_id;
 use skein_sim_model::scenario::EudLink;
-use skein_systemd::{Job, JobResult};
+use skein_systemd::{Job, JobResult, ServiceResult};
 use strum::VariantArray as _;
 
 use super::*;
@@ -215,7 +215,7 @@ fn chain(error: &dyn std::error::Error) -> Vec<String> {
         job: Job::Start,
         unit: Unit::Wmediumd.into(),
         result: JobResult::Failed,
-        unit_result: Some("exit-code".to_owned()),
+        unit_result: Some(ServiceResult::ExitCode),
     })
     .into(),
     &[

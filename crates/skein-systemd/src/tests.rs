@@ -9,11 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::SinkExt as _;
 use futures::channel::{mpsc, oneshot};
+use proptest::prelude::*;
 use rstest::rstest;
+use serde::Deserialize;
 use skein_common::testing::{ms, secs};
 use tokio::time::Instant;
 
-use super::testing::{unit_name, within};
+use super::fixtures::WPA_SUPPLICANT_UNIT_JSON;
+use super::testing::{limit, unit_name, within};
 use super::*;
 
 fn job_path(id: u32) -> OwnedObjectPath {
@@ -164,7 +167,7 @@ async fn a_failed_job_is_explained_only_once_its_signals_are_dropped() {
                 dropped.load(Ordering::SeqCst),
                 "signals held while explaining"
             );
-            Some("timeout".to_owned())
+            Some(ServiceResult::Timeout)
         },
     )
     .await;
@@ -178,12 +181,12 @@ async fn a_failed_job_is_explained_only_once_its_signals_are_dropped() {
         panic!("a timeout is not done: {outcome:?}");
     };
     assert_eq!(
-        (job, unit, result, unit_result.as_deref()),
+        (job, unit, result, unit_result),
         (
             Job::Stop,
             unit_name("container@skein-3.service"),
             JobResult::Timeout,
-            Some("timeout")
+            Some(ServiceResult::Timeout)
         )
     );
 }
@@ -195,7 +198,7 @@ async fn a_job_result_skein_systemd_does_not_know_is_a_failure_that_says_what_sy
         &unit_name("wmediumd.service"),
         reply(9),
         signals(&[(9, "hibernated")], &Arc::new(AtomicBool::new(false))),
-        async || Some("exit-code".to_owned()),
+        async || Some(ServiceResult::ExitCode),
     )
     .await;
     let Err(error @ SystemdError::UnknownJobResult { .. }) = outcome else {
@@ -238,7 +241,7 @@ async fn start_with(
     bound: Bound,
     call: impl Future<Output = Result<OwnedObjectPath, SystemdError>>,
     signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
-    explanation: impl Future<Output = Result<String, SystemdError>>,
+    explanation: impl Future<Output = Result<ServiceResult, SystemdError>>,
 ) -> Result<(), SystemdError> {
     let unit = unit_name("wmediumd.service");
     bounded(bound, Command::Start, &unit, |deadline| {
@@ -255,7 +258,7 @@ async fn start_explained(
     bound: Bound,
     id: u32,
     signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
-    explanation: impl Future<Output = Result<String, SystemdError>>,
+    explanation: impl Future<Output = Result<ServiceResult, SystemdError>>,
 ) -> Result<(), SystemdError> {
     start_with(bound, reply(id), signals, explanation).await
 }
@@ -267,7 +270,7 @@ async fn start_within(
     id: u32,
     signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
 ) -> Result<(), SystemdError> {
-    let explanation = std::future::ready(Ok("exit-code".to_owned()));
+    let explanation = std::future::ready(Ok(ServiceResult::ExitCode));
     start_explained(bound, id, signals, explanation).await
 }
 
@@ -374,7 +377,7 @@ async fn a_burst_of_signals_beyond_the_queue_during_the_call_lets_its_reply_thro
             within(secs(3.0)),
             Subscription::reply(call),
             signals,
-            std::future::ready(Ok("exit-code".to_owned())),
+            std::future::ready(Ok(ServiceResult::ExitCode)),
         )
     );
     assert_eq!(ended(outcome), Ok(None));
@@ -399,7 +402,7 @@ async fn commands_whose_calls_wait_behind_a_burst_each_end_with_their_own_jobs_r
             within(secs(3.0)),
             Subscription::reply(call),
             signals,
-            std::future::ready(Ok("exit-code".to_owned())),
+            std::future::ready(Ok(ServiceResult::ExitCode)),
         )
     };
     let ((), first, second) = futures::join!(reader, start_one(first), start_one(second));
@@ -427,7 +430,7 @@ async fn a_stream_that_ends_while_the_call_is_pending_leaves_the_call_to_finish(
         within(secs(3.0)),
         late_reply,
         signals(&ended_before, &Arc::new(AtomicBool::new(false))),
-        std::future::ready(Ok("exit-code".to_owned())),
+        std::future::ready(Ok(ServiceResult::ExitCode)),
     )
     .await;
     assert_eq!(ended(outcome), expected);
@@ -444,7 +447,7 @@ async fn a_call_that_never_replies_is_given_up_at_the_bound_with_its_signals() {
         within(secs(3.0)),
         futures::future::pending(),
         timed_signals(&others, &dropped),
-        std::future::ready(Ok("exit-code".to_owned())),
+        std::future::ready(Ok(ServiceResult::ExitCode)),
     )
     .await;
     assert_eq!(ended(outcome), Err("command-timeout"));
@@ -508,12 +511,12 @@ async fn each_job_of_a_recorded_transcript_ends_with_its_own_signal_or_at_the_bo
 }
 
 #[rstest]
-#[case::in_time(secs(1.5), Some("exit-code"), secs(2.5))]
+#[case::in_time(secs(1.5), Some(ServiceResult::ExitCode), secs(2.5))]
 #[case::never(secs(3600.0), None, secs(3.0))]
 #[tokio::test(start_paused = true)]
 async fn a_failed_job_stays_failed_when_its_explanation_outlasts_the_bound(
     #[case] explained_after: Duration,
-    #[case] expected: Option<&str>,
+    #[case] expected: Option<ServiceResult>,
     #[case] elapsed: Duration,
 ) {
     let start = Instant::now();
@@ -526,7 +529,7 @@ async fn a_failed_job_stays_failed_when_its_explanation_outlasts_the_bound(
         ),
         async move {
             tokio::time::sleep(explained_after).await;
-            Ok("exit-code".to_owned())
+            Ok(ServiceResult::ExitCode)
         },
     )
     .await;
@@ -538,10 +541,7 @@ async fn a_failed_job_stays_failed_when_its_explanation_outlasts_the_bound(
     else {
         panic!("systemd reported it failed: {outcome:?}");
     };
-    assert_eq!(
-        (result, unit_result.as_deref()),
-        (JobResult::Failed, expected)
-    );
+    assert_eq!((result, unit_result), (JobResult::Failed, expected));
     assert_eq!(start.elapsed(), elapsed);
 }
 
@@ -829,7 +829,7 @@ fn a_failed_job_says_what_failed_and_why_the_service_stopped() {
         job: Job::Start,
         unit: unit_name("wmediumd.service"),
         result: JobResult::Failed,
-        unit_result: Some("exit-code".to_owned()),
+        unit_result: Some(ServiceResult::ExitCode),
     };
     assert_eq!(
         error.to_string(),
@@ -858,4 +858,301 @@ fn a_job_without_a_result_says_what_it_was_doing_to_which_unit() {
             );
         }
     }
+}
+
+#[test]
+fn every_service_result_reads_back_from_systemds_name() {
+    skein_common::testing::assert_text_forms::<ServiceResult>(&[
+        "success",
+        "resources",
+        "protocol",
+        "timeout",
+        "exit-code",
+        "signal",
+        "core-dump",
+        "watchdog",
+        "start-limit-hit",
+        "oom-kill",
+        "exec-condition",
+    ]);
+}
+
+#[rstest]
+#[case::it_exited_when_asked(ServiceResult::Success)]
+#[case::its_exec_condition_skipped_it(ServiceResult::ExecCondition)]
+fn a_dead_service_stopped_cleanly(#[case] result: ServiceResult) {
+    assert_eq!(Stopped::from(result), Stopped::Clean);
+}
+
+#[rstest]
+#[case::killed_at_its_stop_timeout(ServiceResult::Timeout)]
+#[case::its_exit_status(ServiceResult::ExitCode)]
+#[case::a_signal_other_than_its_stop_signal(ServiceResult::Signal)]
+#[case::the_oom_killer(ServiceResult::OomKill)]
+fn a_failed_service_did_not_stop_cleanly(#[case] result: ServiceResult) {
+    let Stopped::Unclean(failure) = Stopped::from(result) else {
+        panic!("{result} leaves the service failed");
+    };
+    assert_eq!(failure.result(), result);
+}
+
+#[rstest]
+#[case::a_service("wpa_supplicant@mesh24.service", UnitType::Service)]
+#[case::a_scope("session-1.scope", UnitType::Scope)]
+fn a_unit_name_keeps_the_type_its_check_read(#[case] name: &str, #[case] unit_type: UnitType) {
+    assert_eq!(unit_name(name).unit_type, unit_type);
+}
+
+#[test]
+fn a_limit_is_longer_than_zero_and_ordered_by_its_time() {
+    assert_eq!(Limit::try_from(Duration::ZERO), Err(ZeroLimit));
+    assert_eq!(Limit::try_from(ms(200)), Ok(limit(ms(200))));
+    assert!(limit(ms(100)) < limit(ms(200)));
+}
+
+#[rstest]
+#[case::the_measured_stop_pinned_for_its_result(
+    Duration::from_micros(76_700),
+    Some(limit(ms(200)))
+)]
+#[case::the_stop_that_read_a_reloaded_unit(Duration::from_micros(78_900), Some(limit(ms(200))))]
+#[case::the_stop_before_it_read_its_result(Duration::from_micros(55_200), Some(limit(ms(200))))]
+#[case::the_first_measurement(Duration::from_micros(54_400), Some(limit(ms(200))))]
+#[case::a_millisecond(ms(1), Some(limit(ms(100))))]
+#[case::an_exact_multiple_stays(ms(50), Some(limit(ms(100))))]
+#[case::a_nanosecond_past_it(Duration::from_nanos(50_000_001), Some(limit(ms(200))))]
+#[case::the_longest_below_the_ping_interval(ms(2_450), Some(limit(ms(4_900))))]
+#[case::one_that_reaches_it(ms(2_451), None)]
+#[case::the_longest_duration_there_is(Duration::MAX, None)]
+#[case::nothing_measured(Duration::ZERO, None)]
+fn the_bound_is_twice_the_longest_job_rounded_up_to_the_next_100_ms(
+    #[case] longest: Duration,
+    #[case] bound: Option<Limit>,
+) {
+    assert_eq!(bound_from(longest), bound);
+}
+
+#[test]
+fn radiods_command_bound_is_200_ms_as_07_section_8_1_says() {
+    assert_eq!(COMMAND_BOUND, limit(ms(200)));
+}
+
+proptest! {
+    #[test]
+    fn a_bound_covers_twice_the_longest_job_by_less_than_one_step(
+        nanos in 1..=2_450_000_000_u64,
+    ) {
+        let longest = Duration::from_nanos(nanos);
+        let twice = longest.checked_mul(2).expect("at most 4.9 s");
+        let Some(bound) = bound_from(longest).map(Limit::get) else {
+            panic!("{longest:?}: twice it, rounded up, is below 5 s")
+        };
+        prop_assert!(bound >= twice, "{bound:?} < {twice:?}");
+        let next_step = twice.checked_add(BOUND_STEP).expect("at most 5 s");
+        prop_assert!(bound < next_step, "{bound:?} >= {twice:?} + 100 ms");
+        prop_assert!(bound.as_nanos().is_multiple_of(BOUND_STEP.as_nanos()), "{bound:?}");
+    }
+
+    #[test]
+    fn no_bound_reaches_the_watchdogs_ping_interval(nanos in 2_450_000_001..=u64::MAX / 2) {
+        prop_assert_eq!(bound_from(Duration::from_nanos(nanos)), None);
+    }
+}
+
+/// `radios.nix`'s timeouts of the `wpa_supplicant@` units, as
+/// `nix/checks/rust-fixtures/fixtures.nix` copies them from the reference node; a field it adds or
+/// renames fails the test instead of going unchecked.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "PascalCase")]
+struct UnitTimeouts {
+    timeout_stop_sec: String,
+    job_timeout_sec: String,
+}
+
+/// Why [`whole_milliseconds`] refuses a timeout.
+#[derive(Debug, PartialEq, Eq)]
+enum TimeoutRefused {
+    /// Not the form `radios.nix` writes.
+    NotWholeMilliseconds,
+    /// Zero, which turns the timeout off (systemd.service(5), systemd.unit(5)).
+    Zero(ZeroLimit),
+}
+
+/// A timeout in the one form `radios.nix` writes, whole milliseconds (`200ms`), as a [`Limit`].
+/// systemd.time(7) reads more (`1.5s`, `1min 30s`, a bare number of seconds), and jiff's friendly
+/// format reads forms systemd does not (`1 hour ago`), so the test refuses every other form rather
+/// than reading one as systemd would not.
+fn whole_milliseconds(text: &str) -> Result<Limit, TimeoutRefused> {
+    let Some(digits) = text.strip_suffix("ms") else {
+        return Err(TimeoutRefused::NotWholeMilliseconds);
+    };
+    // `u64::from_str` takes a leading `+`, which radios.nix does not write.
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(TimeoutRefused::NotWholeMilliseconds);
+    }
+    let Ok(ms) = digits.parse() else {
+        return Err(TimeoutRefused::NotWholeMilliseconds);
+    };
+    Limit::try_from(Duration::from_millis(ms)).map_err(TimeoutRefused::Zero)
+}
+
+#[rstest]
+#[case::whole_milliseconds("200ms", Ok(limit(ms(200))))]
+#[case::zero("0ms", Err(TimeoutRefused::Zero(ZeroLimit)))]
+#[case::seconds("1s", Err(TimeoutRefused::NotWholeMilliseconds))]
+#[case::a_bare_number_of_seconds("200", Err(TimeoutRefused::NotWholeMilliseconds))]
+#[case::a_fraction("1.5ms", Err(TimeoutRefused::NotWholeMilliseconds))]
+#[case::a_sign("+5ms", Err(TimeoutRefused::NotWholeMilliseconds))]
+#[case::no_number("ms", Err(TimeoutRefused::NotWholeMilliseconds))]
+fn the_fixtures_timeouts_are_read_in_whole_milliseconds_alone(
+    #[case] text: &str,
+    #[case] read: Result<Limit, TimeoutRefused>,
+) {
+    assert_eq!(whole_milliseconds(text), read);
+}
+
+fn stop_timeout(unit: &UnitTimeouts) -> &str {
+    &unit.timeout_stop_sec
+}
+
+fn job_timeout(unit: &UnitTimeouts) -> &str {
+    &unit.job_timeout_sec
+}
+
+#[rstest]
+#[case::the_stop_timeout(stop_timeout)]
+#[case::the_job_timeout(job_timeout)]
+fn the_wpa_supplicant_units_end_what_radiod_stopped_waiting_for_within_its_bound(
+    #[case] setting: fn(&UnitTimeouts) -> &str,
+) {
+    let unit: UnitTimeouts =
+        serde_json::from_str(WPA_SUPPLICANT_UNIT_JSON).expect("the fixture's two timeouts");
+    let text = setting(&unit);
+    let timeout = whole_milliseconds(text).unwrap_or_else(|refused| panic!("{text}: {refused:?}"));
+    assert!(
+        timeout <= COMMAND_BOUND,
+        "{text}, above radiod's command bound {:?}",
+        COMMAND_BOUND.get()
+    );
+}
+
+/// Calls of a pinned command, in their order.
+type Calls = std::cell::RefCell<Vec<&'static str>>;
+
+/// A command's step that, once polled, records `name` and comes to `outcome`.
+#[expect(
+    clippy::unused_async,
+    reason = "a future, so it records when the command reaches it, not when the command is built"
+)]
+async fn step<T>(
+    calls: &Calls,
+    name: &'static str,
+    outcome: Result<T, SystemdError>,
+) -> Result<T, SystemdError> {
+    calls.borrow_mut().push(name);
+    outcome
+}
+
+/// A command's failure of its own, with its kind.
+fn failed() -> SystemdError {
+    SystemdError::NoJobResult {
+        job: Job::Stop,
+        unit: unit_name("wpa_supplicant@mesh24.service"),
+    }
+}
+
+#[tokio::test]
+async fn a_pinned_stop_drops_its_reference_after_its_read() {
+    let calls = Calls::default();
+    let outcome = pinned(
+        step(&calls, "ref", Ok(())),
+        step(&calls, "stop and read", Ok(Stopped::Clean)),
+        async || step(&calls, "unref", Ok(())).await,
+    )
+    .await;
+    assert!(matches!(outcome, Ok(Stopped::Clean)), "{outcome:?}");
+    assert_eq!(*calls.borrow(), ["ref", "stop and read", "unref"]);
+}
+
+#[rstest]
+#[case::the_unref_succeeds(Ok(()))]
+#[case::the_unref_fails_too(Err(failed()))]
+#[tokio::test]
+async fn a_failed_stop_drops_its_reference_and_reports_its_own_error(
+    #[case] unref: Result<(), SystemdError>,
+) {
+    let calls = Calls::default();
+    let outcome: Result<Stopped, SystemdError> = pinned(
+        step(&calls, "ref", Ok(())),
+        step(
+            &calls,
+            "stop and read",
+            Err(SystemdError::UnknownServiceResult {
+                unit: unit_name("wpa_supplicant@mesh24.service"),
+                source: UnknownName::of::<ServiceResult>("hibernated"),
+            }),
+        ),
+        async || step(&calls, "unref", unref).await,
+    )
+    .await;
+    assert!(
+        matches!(outcome, Err(SystemdError::UnknownServiceResult { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(*calls.borrow(), ["ref", "stop and read", "unref"]);
+}
+
+#[tokio::test]
+async fn a_reference_that_is_not_dropped_fails_a_stop_that_succeeded() {
+    let calls = Calls::default();
+    let outcome = pinned(
+        step(&calls, "ref", Ok(())),
+        step(&calls, "stop and read", Ok(Stopped::Clean)),
+        async || step(&calls, "unref", Err(failed())).await,
+    )
+    .await;
+    assert!(
+        matches!(outcome, Err(SystemdError::NoJobResult { .. })),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_reference_stops_nothing() {
+    let calls = Calls::default();
+    let outcome: Result<Stopped, SystemdError> = pinned(
+        step(&calls, "ref", Err(failed())),
+        step(&calls, "stop and read", Ok(Stopped::Clean)),
+        async || step(&calls, "unref", Ok(())).await,
+    )
+    .await;
+    assert!(
+        matches!(outcome, Err(SystemdError::NoJobResult { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(*calls.borrow(), ["ref"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_outlasts_its_bound_keeps_its_reference_until_the_client_leaves() {
+    let calls = Calls::default();
+    let unit = unit_name("wpa_supplicant@mesh24.service");
+    let outcome = bounded(within(ms(200)), Command::Stop, &unit, |_| {
+        pinned(
+            step(&calls, "ref", Ok(())),
+            async {
+                tokio::time::sleep(secs(1.0)).await;
+                step(&calls, "stop and read", Ok(Stopped::Clean)).await
+            },
+            async || step(&calls, "unref", Ok(())).await,
+        )
+    })
+    .await;
+    assert!(
+        matches!(outcome, Err(SystemdError::Timeout { .. })),
+        "{outcome:?}"
+    );
+    // The command was dropped at its deadline, the reference held: systemd drops it when the
+    // client leaves the bus (`Systemd::stop`).
+    assert_eq!(*calls.borrow(), ["ref"]);
 }
