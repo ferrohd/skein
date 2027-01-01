@@ -4,17 +4,24 @@
 use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::error::HasKind as _;
+use skein_common::name::{TextForm, UnknownName};
 
 use super::*;
 use crate::{TaskEnd, TaskEndKind, TaskName};
 
 /// A test daemon's outcomes.
-#[derive(strum::IntoStaticStr, strum::VariantArray, Debug, Clone, Copy)]
+#[derive(strum::Display, strum::EnumString, strum::IntoStaticStr, strum::VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Outcome {
     #[strum(to_string = "settled")]
     Settled,
     #[strum(to_string = "acted")]
     Acted,
+}
+
+impl TextForm for Outcome {
+    const WHAT: &'static str = "outcome";
 }
 
 const PLANS: MetricName = MetricName::new("plans");

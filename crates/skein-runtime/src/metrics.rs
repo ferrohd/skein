@@ -17,7 +17,7 @@ use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
-use strum::VariantArray;
+use skein_common::error::Kind;
 
 use crate::Service;
 
@@ -100,14 +100,15 @@ impl MetricsBuilder {
     }
 
     /// A counter with a series per kind `K`, labelled `kind` with its text form, each at zero from
-    /// the start: an outcome's reasons, or an error's kinds (`HasKind::Kind`). The page lists a
-    /// family's series in no set order.
+    /// the start: an outcome's reasons, or an error's kinds (`HasKind::Kind`). `K` is a [`Kind`],
+    /// so no enum becomes a series without ADR-216's contract. The page lists a family's series in
+    /// no set order.
     ///
     /// # Panics
     /// If `name` is registered already.
     pub fn counter_by_kind<K>(&mut self, name: MetricName, help: Help) -> KindCounter<K>
     where
-        K: VariantArray + Copy + Into<&'static str>,
+        K: Kind,
     {
         KindCounter {
             family: self.family_by_kind::<K, Counter>(name, help),
@@ -122,7 +123,7 @@ impl MetricsBuilder {
     /// If `name` is registered already.
     pub fn gauge_by_kind<K>(&mut self, name: MetricName, help: Help) -> KindGauge<K>
     where
-        K: VariantArray + Copy + Into<&'static str>,
+        K: Kind,
     {
         KindGauge {
             family: self.family_by_kind::<K, Gauge>(name, help),
@@ -133,7 +134,7 @@ impl MetricsBuilder {
     /// A family of metrics `M` of `name`, with a series per kind `K` from the start.
     fn family_by_kind<K, M>(&mut self, name: MetricName, help: Help) -> Family<KindLabel, M>
     where
-        K: VariantArray + Copy + Into<&'static str>,
+        K: Kind,
         M: EncodeMetric + TypedMetric + Default + Clone + fmt::Debug + Send + Sync + 'static,
     {
         assert!(
@@ -177,7 +178,7 @@ pub struct KindCounter<K> {
     kinds: PhantomData<fn(K)>,
 }
 
-impl<K: Into<&'static str>> KindCounter<K> {
+impl<K: Kind> KindCounter<K> {
     /// Counts one of `kind`: for an error, `counter.inc(error.kind())`.
     pub fn inc(&self, kind: K) {
         self.family
@@ -194,7 +195,7 @@ pub struct KindGauge<K> {
     kinds: PhantomData<fn(K)>,
 }
 
-impl<K: Into<&'static str>> KindGauge<K> {
+impl<K: Kind> KindGauge<K> {
     /// Sets `kind`'s value to `value`.
     pub fn set(&self, kind: K, value: i64) {
         self.family
