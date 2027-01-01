@@ -82,5 +82,5 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   test. Every label enum (each with a `TextForm` impl: the reasons' and the actions' kinds, `PlanChange`,
   `OutcomeKind`, the wake-ups, the unit readings, `Adoption`, `LevelUnknown`) meets skein-common's `Kind` contract,
   pinned beside its impl with `const _: () = is_kind::<…>();` (ADR-216): none is an error's kind, so no `HasKind`
-  names it.
+  names it. The crate's one error, `NoSuchAction`, keeps its string `kind()` until #1002 moves it to `HasKind`.
 - The periodic full observe (`PERIODIC_OBSERVE`, ADR-183 item 4) is the core's one deadline until DFS (S3.06).
