@@ -73,8 +73,11 @@ pub fn changed(bytes: Vec<u8>) -> impl proptest::strategy::Strategy<Value = Vec<
     )
         .prop_map(move |(changes, cut)| {
             let mut changed = bytes.clone();
+            // Every `at` is below `length`, so each change finds its byte.
             for (at, byte) in changes {
-                changed[at] = byte;
+                if let Some(slot) = changed.get_mut(at) {
+                    *slot = byte;
+                }
             }
             changed.truncate(cut.unwrap_or(length));
             changed

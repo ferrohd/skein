@@ -11,10 +11,6 @@
 //! names its mesh interfaces (07, ADR-085). The simulator's metrics read it now; linkd (S4.07) and
 //! radiod's batman-adv requests (S3.07) join it here.
 
-// Production code reads the kernel's replies with checked access; a test's out-of-range index is
-// its failure report.
-#![cfg_attr(not(test), warn(clippy::indexing_slicing))]
-
 use std::time::Duration;
 
 use nix::errno::Errno;

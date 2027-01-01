@@ -365,7 +365,7 @@ pub async fn dump<D: Dump>(handle: &GenericHandle, dump: &D) -> Result<Replies<D
     clippy::wildcard_enum_match_arm,
     reason = "netlink-packet-core's payload grows with the protocol: any other is no reply"
 )]
-fn dumped<F>(
+pub(crate) fn dumped<F>(
     payload: NetlinkPayload<GenlMessage<Payload<F>>>,
 ) -> Result<Option<Message<F>>, NetlinkError> {
     match payload {

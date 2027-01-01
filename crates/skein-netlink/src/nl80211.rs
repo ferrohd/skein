@@ -13,10 +13,6 @@
 //!   reads `NL80211_STA_INFO_AIRTIME_LINK_METRIC` as the u32 the kernel puts (ADR-168, ADR-111
 //!   item 2).
 
-// Production code reads the kernel's replies with checked access; a test's out-of-range index is
-// its failure report.
-#![cfg_attr(not(test), warn(clippy::indexing_slicing))]
-
 use std::time::Duration;
 
 use futures::TryStreamExt as _;

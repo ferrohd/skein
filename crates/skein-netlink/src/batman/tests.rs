@@ -4,13 +4,14 @@
 //! Tests of batman-adv's replies: the kernel's own, recorded, and made-up ones for what it does not
 //! send every run.
 
-use netlink_packet_core::{DecodeError, DefaultNla, Nla as _};
+use netlink_packet_core::{DecodeError, DefaultNla, DoneMessage, NetlinkPayload, Nla as _};
 use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::testing::{assert_text_forms, if_index, mac};
 
 use super::*;
-use crate::genl::ReplyErrorKind;
+use crate::NetlinkError;
+use crate::genl::{ReplyErrorKind, dumped};
 use crate::testing::{changed, recorded, recorded_bytes, reply_of};
 
 /// Node 1's originators dump in the VM test `sim-events` (2026-12-22, batman-adv 2026.4, captured
@@ -145,16 +146,26 @@ fn the_requests_ask_for_one_mesh_interface(
 }
 
 #[rstest]
-// Each a dump's end as `netlink_dump_done` puts it, the error its dump callback returned.
+// Each a dump's end as `netlink_dump_done` puts it, the error its dump callback returned, negated.
 #[case::no_active_primary_interface(nix::libc::ENOENT, true)]
 #[case::no_such_mesh_interface(nix::libc::ENODEV, false)]
 #[case::not_permitted(nix::libc::EPERM, false)]
 #[case::interrupted(nix::libc::EINTR, false)]
-fn only_enoent_says_the_mesh_interface_has_no_active_interface(
+fn only_a_dump_ended_with_enoent_says_the_mesh_interface_has_no_active_interface(
     #[case] errno: i32,
-    #[case] expected: bool,
+    #[case] inactive: bool,
 ) {
-    assert_eq!(matches!(Errno::from_raw(errno), INACTIVE), expected);
+    let code = errno.checked_neg().expect("an errno");
+    let end = NetlinkPayload::Done(DoneMessage::new(code));
+    let read = dumped::<Batadv>(end);
+    assert!(
+        matches!(read, Err(NetlinkError::Refused(refused)) if refused == Errno::from_raw(errno)),
+        "{read:?}"
+    );
+    assert_eq!(
+        matches!(read, Err(NetlinkError::Refused(INACTIVE))),
+        inactive
+    );
 }
 
 /// The recorded best route with the attribute `kind`'s value replaced by `value`, as it is, or the

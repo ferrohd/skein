@@ -28,6 +28,12 @@
 //! test logs, an interface and a socket's error, and `Connection::stand_in` a connection's stand-in.
 //! An interface's index is skein-common's `radio::IfIndex`, the one the daemons' cores take.
 
+// Production code reads the kernel's replies and builds its requests with checked access, in every
+// module; a test's out-of-range index is its failure report (`allow-indexing-slicing-in-tests`,
+// clippy.toml). An attribute, not `[lints]`, which a crate that inherits the workspace's cannot
+// add to.
+#![warn(clippy::indexing_slicing)]
+
 pub mod batman;
 mod connection;
 mod error;
@@ -44,3 +50,6 @@ pub(crate) use self::error::errno;
 pub use self::error::{
     ConnectionPanic, ExchangeError, GONE, NetlinkError, NetlinkErrorKind, SocketError,
 };
+
+#[cfg(test)]
+mod tests;
