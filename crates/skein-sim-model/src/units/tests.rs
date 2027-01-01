@@ -307,17 +307,35 @@ impl Meters {
     }
 }
 
-/// A finite `f64`, of either sign: normal, subnormal or zero.
+/// A finite `f64` of either sign: normal, subnormal or zero, `-0.0` too. So two ends may be of
+/// opposite signs, or `-f64::MAX` and `f64::MAX`.
 fn finite_f64() -> impl Strategy<Value = f64> {
-    prop::num::f64::NORMAL | prop::num::f64::SUBNORMAL | prop::num::f64::ZERO
+    use prop::num::f64::{NEGATIVE, NORMAL, POSITIVE, SUBNORMAL, ZERO};
+    POSITIVE | NEGATIVE | NORMAL | SUBNORMAL | ZERO
+}
+
+/// Two finite ends: any two, or the same twice, or neighbours. Of equal ends, the sum of their
+/// shares rounds past them for about 6% of the fractions within 0–1 (measured 2027-01-01), so a
+/// missing clamp fails under any seed.
+fn two_ends() -> impl Strategy<Value = (f64, f64)> {
+    prop_oneof![
+        (finite_f64(), finite_f64()),
+        finite_f64().prop_map(|a| (a, a)),
+        finite_f64().prop_map(|a| (a, a.next_up().min(f64::MAX))),
+    ]
+}
+
+/// A fraction: any `f64`, NaN and the infinities included, or as often one within 0–1, where
+/// `any` draws few but tiny ones.
+fn any_fraction() -> impl Strategy<Value = f64> {
+    prop_oneof![any::<f64>(), 0.0..=1.0_f64]
 }
 
 proptest! {
     #[test]
     fn a_value_between_two_finite_ends_is_finite_and_between_them_for_any_fraction(
-        a in finite_f64(),
-        b in finite_f64(),
-        fraction in any::<f64>(),
+        (a, b) in two_ends(),
+        fraction in any_fraction(),
     ) {
         let value = lerp(a, b, fraction);
         prop_assert!(value.is_finite(), "{}", value);
@@ -329,7 +347,7 @@ proptest! {
         clippy::float_cmp,
         reason = "the end itself: 0 of the way is a · 1 + b · 0, exactly a (a sign of 0 aside)"
     )]
-    fn a_value_none_or_all_of_the_way_is_an_end(a in finite_f64(), b in finite_f64()) {
+    fn a_value_none_or_all_of_the_way_is_an_end((a, b) in two_ends()) {
         prop_assert_eq!(lerp(a, b, 0.0), a);
         prop_assert_eq!(lerp(a, b, 1.0), b);
     }

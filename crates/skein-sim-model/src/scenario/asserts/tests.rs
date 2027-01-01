@@ -658,11 +658,13 @@ fn the_longest_assert_names_plot_file_is_a_whole_path_component() {
 }
 
 proptest! {
+    // The longest name is a literal here, not the crate's constant, so a changed constant fails:
+    // 251 bytes, a file name's longest less the plot's `.svg`.
     #[test]
     fn an_assert_name_of_words_is_taken_up_to_its_longest_and_written_as_it_reads(
         name in word_list(),
     ) {
-        let fits = name.len() <= ASSERT_NAME_MAX_BYTES;
+        let fits = name.len() <= 251;
         let taken = AssertName::try_from(name.clone()).map(|n| n.to_string());
         prop_assert_eq!(taken.ok(), fits.then_some(name));
     }

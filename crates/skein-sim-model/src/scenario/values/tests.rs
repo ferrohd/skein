@@ -3,6 +3,8 @@
 
 //! Tests of the scenario's own values, each checked as it is deserialized.
 
+use std::iter;
+
 use proptest::prelude::*;
 use proptest::sample::Index;
 use rstest::rstest;
@@ -271,19 +273,37 @@ fn deserializing_a_value_runs_its_check(
     assert_eq!(result, Err(message.to_owned()));
 }
 
-/// A relative route file's components: names, some of them `.`.
+/// A component of a route file that names something: some start with dots (`.hidden`, `..x`,
+/// `...`), the names closest to `.` and `..`, which name nothing.
+fn route_name() -> impl Strategy<Value = String> {
+    prop_oneof![
+        3 => "[a-z0-9_][a-z0-9_.-]{0,8}",
+        1 => "[.]{1,3}[a-z0-9_.-]{0,6}",
+    ]
+    .prop_filter("a name, not `.` or `..`", |c| c != "." && c != "..")
+}
+
+/// A relative route file's components, joined by `/`: names and `.`, and after the first some
+/// empty ones, so the file may hold `//` or end in `/`.
 fn route_components() -> impl Strategy<Value = Vec<String>> {
-    let name = "[a-z0-9_][a-z0-9_.-]{0,8}".prop_filter("not `..`", |c| c != "..");
-    let component = prop_oneof![3 => name, 1 => Just(".".to_owned())];
-    prop::collection::vec(component, 1..6)
+    let first = prop_oneof![3 => route_name(), 1 => Just(".".to_owned())];
+    let then = prop_oneof![
+        6 => route_name(),
+        2 => Just(".".to_owned()),
+        1 => Just(String::new()),
+    ];
+    (first, prop::collection::vec(then, 0..5))
+        .prop_map(|(first, then)| iter::once(first).chain(then).collect())
 }
 
 proptest! {
+    // The longest names are literals here, not the crate's constants, so a changed constant fails:
+    // 255 bytes, a file name's longest; 251 for a flow's, whose file adds `.csv`.
     #[test]
     fn a_scenario_name_of_words_is_taken_up_to_its_longest_and_written_as_it_reads(
         name in word_list(),
     ) {
-        let fits = name.len() <= NAME_MAX_BYTES;
+        let fits = name.len() <= 255;
         let taken = ScenarioName::try_from(name.clone()).map(|n| n.to_string());
         prop_assert_eq!(taken.ok(), fits.then_some(name));
     }
@@ -292,7 +312,7 @@ proptest! {
     fn a_flow_name_of_words_is_taken_up_to_its_longest_and_written_as_it_reads(
         name in word_list(),
     ) {
-        let fits = name.len() <= FLOW_NAME_MAX_BYTES;
+        let fits = name.len() <= 251;
         let taken = FlowName::try_from(name.clone()).map(|n| n.to_string());
         prop_assert_eq!(taken.ok(), fits.then_some(name));
     }
@@ -304,8 +324,10 @@ proptest! {
     }
 
     #[test]
-    fn a_relative_route_file_is_its_path_without_its_dots(components in route_components()) {
-        let expected: PathBuf = components.iter().filter(|c| *c != ".").collect();
+    fn a_relative_route_file_is_its_path_without_its_dots_and_empty_components(
+        components in route_components(),
+    ) {
+        let expected: PathBuf = components.iter().filter(|c| !matches!(c.as_str(), "." | "")).collect();
         let route = RouteFile::try_from(components.join("/"));
         let path = route.ok().map(|route| route.as_path().to_owned());
         prop_assert_eq!(path, (!expected.as_os_str().is_empty()).then_some(expected));
