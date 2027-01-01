@@ -1,4 +1,4 @@
-# ADR-133 Routing metrics for asserts: formation, route switches, route changes and loops from the nodes' best routes **[Amended by ADR-134: item 1, S2.13d's metrics; ADR-205: item 4, `looped`]**
+# ADR-133 Routing metrics for asserts: formation, route switches, route changes and loops from the nodes' best routes **[Amended by ADR-134: item 1, S2.13d's metrics; ADR-205: item 4, `looped`; ADR-213: item 4, `route_switch_s` follows `link_gray`]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24

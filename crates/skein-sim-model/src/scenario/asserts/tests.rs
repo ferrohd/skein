@@ -102,6 +102,7 @@ fn a_route_switch_follows_the_events_that_take_a_link_or_a_node_off_routes() {
             kind,
             EventKind::LinkCut
                 | EventKind::LinkDegrade
+                | EventKind::LinkGray
                 | EventKind::Crash
                 | EventKind::NodeDown
                 | EventKind::Reboot
@@ -384,14 +385,11 @@ fn each_metric_is_built_of_the_kind_its_table_names() {
         "metric = \"route_switch_s\"\nthresholds = [\"max < 30\"]",
         "metric = \"route_switch_s\"\nevent = \"link_restore\"\nthresholds = [\"max < 30\"]",
         "metric = \"route_switch_s\"\nevent = \"radar\"\nthresholds = [\"max < 30\"]",
-        // S2.14g decides whether a gray link's routes count as taken off (#810).
-        "metric = \"route_switch_s\"\nevent = \"link_gray\"\nthresholds = [\"max < 30\"]",
     ],
     vec![
         ("no-event", 0),
         ("event-not-taken", 1),
         ("event-not-taken", 2),
-        ("event-not-taken", 3),
     ]
 )]
 #[case::routing_metrics_with_selectors_they_do_not_take(

@@ -9,7 +9,8 @@ Kept in $out/sim-library/:
 - summary.md: each run's verdicts, and what each scenario measures without judging it (ADR-187): when `mesh5` joined
   (cold-start), node 1's route to node 5 and the probe's longest silences (the diamonds), every node's `mesh5` channel
   around the radar (dfs-radar), the CoT each EUD got (grid-walk), each node's next hop to the chain's last at the
-  flow's middle (the chains, ADR-195), each restart's reroute and what became of each restarted node's broadcasts
+  flow's middle (the chains, ADR-195), what the gray link did to node 1's route, the probe and batman-adv's estimate
+  (the gray zones, ADR-213), each restart's reroute and what became of each restarted node's broadcasts
   (node-churn, ADR-201), the CoT delivered (dense, T7), and the split and the merge in RFC 6412's terms
   (partition-merge, ADR-203).
 
@@ -34,7 +35,11 @@ SIZE: int = params["size"]
 # skein-sim's exit statuses (ADR-127): every assert held, one did not; anything else is the run's own failure.
 HELD, BROKEN = 0, 1
 # The diamonds: node 1's route to node 5 is what they move.
-DIAMONDS = ("degraded-not-dead", "degraded-not-dead-mesh24", "marginal-link")
+DIAMONDS = ("degraded-not-dead", "degraded-not-dead-mesh24", "marginal-link", "gray-zone", "gray-zone-mesh24")
+# The gray zones (ADR-213): the diamond's 1–2 gray; batman-adv's estimate of a link settles in about 8.5 s (ADR-203),
+# so its floor is read from this long after the link turned gray.
+GRAY_ZONES = ("gray-zone", "gray-zone-mesh24")
+GRAY_SETTLED_S = 10.0
 # The chains (ADR-195): their bulk flow runs from 90 s to 150 s, the chain's last its receiver.
 CHAINS = ("chain-k", "chain-k-mesh24")
 CHAIN_MIDDLE_S = 120.0
@@ -337,6 +342,70 @@ def merge(run: str) -> list[str]:
     return lines
 
 
+def gray(run: str) -> list[str]:
+    """A gray zone's gray link (ADR-213), from the instants of its link_gray and link_restore: when node 1's route to 5
+    left relay 2 (`route_switch_s`) and came back, its changes per minute through the gray link (T15), the probe's
+    delivered share and longest silence then, node 1's failed frames to 2, and batman-adv's estimate of neighbour 2 at
+    node 1 before and once settled."""
+    instants = {
+        e["kind"]: float(e["t_s"]) + float(e["late_ms"]) / 1000
+        for e in rows(f"{run}/events.csv")
+        if e["kind"] in ("link_gray", "link_restore") and {e["node"], e["peer"]} == {"1", "2"}
+    }
+    start, end = instants["link_gray"], instants["link_restore"]
+    route = [
+        (float(r["t_s"]), r["next_hop_node"], r["band"])
+        for r in rows(f"{run}/metrics/originators.csv")
+        if r["node"] == "1" and r["originator_node"] == "5"
+    ]
+    left = next((t - start for t, hop, _ in route if start < t < end and hop != "2"), None)
+    back = next((t - end for t, hop, _ in route if t >= end and hop == "2"), None)
+    inside = [(hop, band) for t, hop, band in route if start <= t < end]
+    changes = sum(a != b for a, b in itertools.pairwise(inside))
+    minutes = (end - start) / 60
+    probe = rows(f"{run}/flows/{next(Path(path).name for path in machine.succeed(f'ls {run}/flows').split())}")
+    sent = {r["seq"] for r in probe if r["event"] == "sent" and start <= float(r["t_s"]) < end}
+    got = {r["seq"] for r in probe if r["event"] == "received"}
+    # The silences that overlap the gray link: the one its start opened included.
+    arrivals = sorted(float(r["t_s"]) for r in probe if r["event"] == "received")
+    gaps = sorted(((b - a, a) for a, b in itertools.pairwise(arrivals) if b > start and a < end), reverse=True)
+    quiet = "; ".join(f"{gap:.2f} s from {since:.1f} s" for gap, since in gaps[:3])
+    failed: dict[str, list[int]] = defaultdict(list)
+    for r in rows(f"{run}/metrics/stations.csv"):
+        if r["node"] == "1" and r["station_node"] == "2" and start <= float(r["t_s"]) < end:
+            failed[r["band"]].append(int(r["tx_failed"]))
+    estimate: dict[tuple[str, bool], list[float]] = defaultdict(list)
+    for r in rows(f"{run}/metrics/neighbours.csv"):
+        t = float(r["t_s"])
+        if r["node"] == "1" and r["neighbour_node"] == "2" and (t < start or start + GRAY_SETTLED_S <= t < end):
+            estimate[(r["band"], t >= start)].append(float(r["throughput_mbps"]))
+    estimates = []
+    for band in sorted({band for band, _ in estimate}):
+        before, then = estimate[(band, False)], estimate[(band, True)] or [float("nan")]
+        estimates.append(
+            f"{band} {median(before):.1f} Mb/s before, then median {median(then):.1f}, {min(then):.1f}–{max(then):.1f}"
+        )
+    switch = f"after {left:.1f} s" if left is not None else "never"
+    again = f"{back:.1f} s after the restore" if back is not None else "never"
+    delivered = len(sent & got)
+    frames = ", ".join(f"{band} {max(v) - min(v)}" for band, v in sorted(failed.items()))
+    return [
+        (
+            f"- the gray link {start:.1f}–{end:.1f} s: node 1's route to 5 left relay 2 {switch}; {changes} changes "
+            f"through it ({changes / minutes:.2f} a minute, T15); back on relay 2 {again}"
+        ),
+        (
+            f"- the probe through it: {delivered} of {len(sent)} delivered ({delivered / len(sent):.3f}); its longest "
+            f"silences: {quiet}"
+        ),
+        f"- node 1's failed frames to 2 through it: {frames}",
+        (
+            f"- batman-adv's estimate of neighbour 2 at node 1 (from {GRAY_SETTLED_S:.0f} s into the gray link): "
+            f"{'; '.join(estimates)}"
+        ),
+    ]
+
+
 def measured(name: str, run: str) -> list[str]:
     """What the scenario measures without judging it (ADR-187)."""
     lines = []
@@ -357,6 +426,8 @@ def measured(name: str, run: str) -> list[str]:
         lines.append(f"- its changes: {changes}")
         flow = next(Path(path).name for path in machine.succeed(f"ls {run}/flows").split())
         lines.append(f"- the probe's longest silences: {'; '.join(silences(rows(f'{run}/flows/{flow}'), 5))}")
+    if name in GRAY_ZONES:
+        lines += gray(run)
     if name == "dfs-radar":
         channels: dict[str, list[tuple[float, str]]] = defaultdict(list)
         for row in rows(f"{run}/metrics/interfaces.csv"):
