@@ -259,7 +259,7 @@ fn a_state_is_its_golden_file(#[case] state: State, #[case] file: &str) {
 }
 
 /// Each golden `/state` of the `ground` node carries the revision radiod gives that node's
-/// `node.toml`, as skein-config's `load` takes it (ADR-182 item 4).
+/// `node.toml`, as skein-config's `Revision::of` takes it (ADR-182 item 4).
 #[rstest]
 #[case::a_first_plan(golden::STATE_PLAN)]
 #[case::a_run_that_left_the_starts_to_the_next_trigger(golden::STATE_UNCONVERGED)]
