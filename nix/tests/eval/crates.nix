@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Eval test (S3.01e, ADR-176): the rules of nix/pkgs/rust/crates.nix on a seeded workspace shaped like
-# Skein's, two of its crates executables.
+# Eval test (S3.01e, ADR-176), a nix-unit suite (ADR-221 item 4): the rules of nix/pkgs/rust/crates.nix on a seeded
+# workspace shaped like Skein's, two of its crates executables.
 # - As seeded, it keeps every rule: its dev-dependencies turn on test-util, skein-sim-model's on
 #   itself included, and skein-sim-model's test-util turns on skein-common's.
 # - Each case changes it once and must fail exactly the rules it names, on the crates it names:
@@ -12,7 +12,7 @@
 #   and five binaries: as seeded, skein-passphrase reaches only listed binaries; each case changes it
 #   once and must fail with exactly the binaries it names, each with its shortest chain to the
 #   passphrase (passphrase-binary), or the list's entries that no binary needs (passphrase-list).
-{ pkgs, lib }:
+{ lib }:
 let
   crates = import ../../pkgs/rust/crates.nix { inherit lib; };
 
@@ -343,60 +343,24 @@ let
 
   failuresOf =
     workspace: crates.testUtilFailures { inherit (workspace) manifests workspaceDependencies; };
-  results =
-    map (
-      c:
-      let
-        failures = failuresOf c.workspace;
-        got = lib.sort lib.lessThan (map (failure: "${failure.crate}: ${failure.rule}") failures);
-      in
-      {
-        inherit (c) name;
-        ok = got == lib.sort lib.lessThan c.want;
-        detail = "got ${builtins.toJSON got}, want ${builtins.toJSON c.want}";
-        messages = map (failure: failure.message) failures;
-      }
-    ) cases
-    ++ map (
-      c:
-      let
-        got = crates.closure { inherit (seeded) manifests workspaceDependencies; } c.crate;
-      in
-      {
-        name = "the closure of ${c.crate}";
-        ok = got == c.want;
-        detail = "got ${builtins.toJSON got}, want ${builtins.toJSON c.want}";
-        messages = [ (toString got) ];
-      }
-    ) closures
-    ++ map (
-      c:
-      let
-        failures = crates.passphraseFailures c.workspace;
-        got = lib.sort lib.lessThan (map (failure: "${failure.rule}: ${failure.message}") failures);
-      in
-      {
-        inherit (c) name;
-        ok = got == lib.sort lib.lessThan c.want;
-        detail = "got ${builtins.toJSON got}, want ${builtins.toJSON c.want}";
-        messages = got;
-      }
-    ) linkCases;
-
-  report = lib.concatMapStrings (
-    r:
-    (if r.ok then "ok   ${r.name}\n" else "FAIL ${r.name}: ${r.detail}\n")
-    + lib.concatMapStrings (message: "       ${message}\n") r.messages
-  ) results;
-  failed = builtins.any (r: !r.ok) results;
+  sorted = lib.sort lib.lessThan;
 in
-pkgs.runCommand "eval-crates"
-  {
-    inherit report;
-    passAsFile = [ "report" ];
-  }
-  ''
-    cat "$reportPath"
-    ${lib.optionalString failed "exit 1"}
-    touch $out
-  ''
+import ./lib/suite.nix { inherit lib; } (
+  map (c: {
+    inherit (c) name;
+    expr = sorted (map (failure: "${failure.crate}: ${failure.rule}") (failuresOf c.workspace));
+    expected = sorted c.want;
+  }) cases
+  ++ map (c: {
+    name = "the closure of ${c.crate}";
+    expr = crates.closure { inherit (seeded) manifests workspaceDependencies; } c.crate;
+    expected = c.want;
+  }) closures
+  ++ map (c: {
+    inherit (c) name;
+    expr = sorted (
+      map (failure: "${failure.rule}: ${failure.message}") (crates.passphraseFailures c.workspace)
+    );
+    expected = sorted c.want;
+  }) linkCases
+)

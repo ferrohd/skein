@@ -71,9 +71,6 @@ in
             reuse lint
             touch $out
           '';
-          # The rules of checks.test-util-dev-only and checks.passphrase-binaries, and the binaries'
-          # closures, on seeded manifests (ADR-176, ADR-190, ADR-198).
-          eval-crates = callTest ../tests/eval/crates.nix { };
         }
         # VM tests need KVM; the eval tests read the x86_64 reference node.
         // lib.optionalAttrs (system == "x86_64-linux") (
@@ -110,11 +107,8 @@ in
                 };
               };
             };
-            eval-disabled = callTest ../tests/eval/disabled.nix { };
             eval-defaults = callTest ../tests/eval/defaults.nix { };
             eval-profiles = callTest ../tests/eval/profiles.nix { };
-            eval-pending = callTest ../tests/eval/pending.nix { };
-            eval-platforms = callTest ../tests/eval/platforms.nix { };
             eval-profiles-readonly = callTest ../tests/eval/profiles-readonly.nix { };
             regulatory-checks = callTest ../tests/regulatory { };
             rust-fixtures =

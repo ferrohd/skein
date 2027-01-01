@@ -83,7 +83,6 @@ in
         "crate-deps"
         "test-util-dev-only"
         "passphrase-binaries"
-        "eval-crates"
         "devshell"
         "docs-links"
         "reuse"
@@ -184,7 +183,6 @@ in
         # which nix-unit's build now evaluates: 12.5 s locally, 2027-01-01).
         slowFirst = [
           "regulatory-checks"
-          "eval-pending"
           "flake-outputs"
           "eval-profiles-readonly"
           "nix-unit"
