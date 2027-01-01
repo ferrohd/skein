@@ -13,7 +13,7 @@ use skein_config::{DownReason, DownReasonKind, VerdictKind};
 use strum::VariantArray;
 
 use super::*;
-use crate::observed::{Adopted, Adoption, MeshLink, Observation, Reading, UnitState};
+use crate::observed::{Adopted, Adoption, MeshLink, MeshNolearn, Observation, Reading, UnitState};
 use crate::plan::{BandAction, BandActionKind};
 use crate::ran::BandResult;
 use crate::testing::{
@@ -643,7 +643,10 @@ fn mesh24_lines(step: Step) -> Vec<String> {
 )]
 #[case::its_tx_power_unread(
     Found::Adopted,
-    Readings { link: Reading::Known(testing::JOINED_LINK), ..joined_at(15) },
+    Readings {
+        link: Reading::Known(testing::joined(Reading::Unknown, Reading::Known(MeshNolearn::On))),
+        ..joined_at(15)
+    },
     Some(Adoption::Recorded),
     &["set-tx-power 15 dBm: not-set"]
 )]

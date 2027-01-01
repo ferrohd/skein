@@ -34,11 +34,7 @@ pub const IPV6_ON: Reading<Ipv6> = Reading::Known(Ipv6::On(INTERFACE));
 pub const FRESH: Readings = link_and_unit(Reading::Known(MeshLink::NoInterface), Reading::Unknown);
 
 /// [`INTERFACE`] joined, its TX power and `mesh_nolearn` unread.
-pub const JOINED_LINK: MeshLink = MeshLink::Joined(Joined {
-    interface: INTERFACE,
-    tx_power: Reading::Unknown,
-    nolearn: Reading::Unknown,
-});
+pub const JOINED_LINK: MeshLink = joined(Reading::Unknown, Reading::Unknown);
 
 /// What the shell reads of a band that joined: its link, [`JOINED_LINK`], and nothing else.
 pub const JOINED: Readings = link_and_unit(Reading::Known(JOINED_LINK), Reading::Unknown);
@@ -154,18 +150,14 @@ pub fn lines<P>(steps: &BandSteps<P>) -> Vec<String> {
     }
 }
 
-/// A link read [`INTERFACE`] joined, with its TX power `tx_power` and its `mesh_nolearn`
-/// `nolearn`.
+/// [`INTERFACE`] joined, with its TX power read `tx_power` and its `mesh_nolearn` `nolearn`.
 #[must_use]
-pub const fn joined(
-    tx_power: Reading<TxLevel>,
-    nolearn: Reading<MeshNolearn>,
-) -> Reading<MeshLink> {
-    Reading::Known(MeshLink::Joined(Joined {
+pub const fn joined(tx_power: Reading<TxLevel>, nolearn: Reading<MeshNolearn>) -> MeshLink {
+    MeshLink::Joined(Joined {
         interface: INTERFACE,
         tx_power,
         nolearn,
-    }))
+    })
 }
 
 /// Readings of a band's link and unit, nothing else read.
@@ -184,10 +176,10 @@ pub const fn link_and_unit(link: Reading<MeshLink>, unit: Reading<UnitState>) ->
 #[must_use]
 pub fn joined_at(level: u8) -> Readings {
     Readings {
-        link: joined(
+        link: Reading::Known(joined(
             Reading::Known(TxLevel::from_dbm(level)),
             Reading::Known(MeshNolearn::On),
-        ),
+        )),
         card_max: Reading::Known(TxLevel::from_dbm(23)),
         regdomain: Reading::Known(regdomain("IT")),
         unit: Reading::Known(UnitState::Running),

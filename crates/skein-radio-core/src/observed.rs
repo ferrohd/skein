@@ -46,7 +46,8 @@ impl MeshLink {
 /// A band's mesh interface that has joined its mesh, and the readings that mean something only
 /// after the join: mac80211 reports no TX level before it (ADR-193 item 1), and the kernel reads
 /// `mesh_nolearn`'s defaults before it ([`MeshNolearn`]). So a reading of either on a link that
-/// has not joined cannot be made: [`Readings`] holds them only in its link's `Joined`.
+/// has not joined cannot be made: [`Readings`] holds them only in its link's `Joined`, neither a
+/// TX power:
 ///
 /// ```compile_fail,E0560
 /// use skein_common::radio::TxLevel;
@@ -57,11 +58,23 @@ impl MeshLink {
 ///     ..Readings::UNKNOWN
 /// };
 /// ```
+///
+/// nor `mesh_nolearn`:
+///
+/// ```compile_fail,E0560
+/// use skein_radio_core::{MeshNolearn, Reading, Readings};
+///
+/// let before_the_join = Readings {
+///     nolearn: Reading::Known(MeshNolearn::Off),
+///     ..Readings::UNKNOWN
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Joined {
     /// The interface's index.
     pub interface: IfIndex,
-    /// The TX power the driver reads back (05 §5.2 step 6).
+    /// The TX power the driver reads back (05 §5.2 step 6): in mBm, the [`TxLevel`] at or below
+    /// it ([`TxLevel::from_mbm_floor`]), the whole dBm mac80211 sets.
     pub tx_power: Reading<TxLevel>,
     /// The band's `mesh_nolearn` (04 §4.2).
     pub nolearn: Reading<MeshNolearn>,
@@ -184,8 +197,7 @@ impl TextForm for MayRun {
 }
 
 /// What the shell read of one band. Values are in their units' own rounding, so the core compares
-/// them exactly (ADR-183 item 5, ADR-116): a TX power the driver reads back in mBm is the
-/// [`TxLevel`] at or below it ([`TxLevel::from_mbm_floor`]), the whole dBm mac80211 sets.
+/// them exactly (ADR-183 item 5, ADR-116), as [`Joined::tx_power`] says of a TX power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Readings {
     /// The band's mesh interface; once it has joined, with its TX power and `mesh_nolearn`

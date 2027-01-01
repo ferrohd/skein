@@ -19,9 +19,10 @@ use crate::testing::{
     joined, joined_at, lines, link_and_unit,
 };
 
-/// The test node's `mesh24` link, joined at its 15 dBm, with its `mesh_nolearn` read `nolearn`.
+/// The test node's `mesh24` link, read joined at its 15 dBm, with its `mesh_nolearn` read
+/// `nolearn`.
 const fn at_15_dbm(nolearn: Reading<MeshNolearn>) -> Reading<MeshLink> {
-    joined(Reading::Known(TxLevel::from_dbm(15)), nolearn)
+    Reading::Known(joined(Reading::Known(TxLevel::from_dbm(15)), nolearn))
 }
 
 /// The plan of `desired` over what the core knows.
@@ -307,10 +308,10 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
 )]
 #[case::a_read_back_in_mbm_compares_in_whole_dbm(
     Readings {
-        link: joined(
+        link: Reading::Known(joined(
             Reading::Known(TxLevel::from_mbm_floor(1599)),
             Reading::Known(MeshNolearn::On)
-        ),
+        )),
         card_max: Reading::Known(TxLevel::from_mbm_floor(2350)),
         ..joined_at(15)
     },
@@ -383,7 +384,10 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
 )]
 #[case::every_setting_of_the_card_and_the_interface_differs(
     Readings {
-        link: joined(Reading::Known(TxLevel::from_dbm(18)), Reading::Known(MeshNolearn::Off)),
+        link: Reading::Known(joined(
+            Reading::Known(TxLevel::from_dbm(18)),
+            Reading::Known(MeshNolearn::Off),
+        )),
         regdomain: Reading::Known(testing::regdomain("DE")),
         coverage: Reading::Known(Coverage::Class(CoverageClass::new(0))),
         ipv6: IPV6_ON,
@@ -898,7 +902,7 @@ fn every_reading() -> Vec<Readings> {
     ];
     let joined = levels
         .into_iter()
-        .flat_map(|tx_power| nolearn.map(|nolearn| joined(tx_power, nolearn)));
+        .flat_map(|tx_power| nolearn.map(|nolearn| Reading::Known(joined(tx_power, nolearn))));
     let links: Vec<_> = [
         Reading::Unknown,
         NO_INTERFACE,
@@ -1018,6 +1022,7 @@ fn assert_invariants(
             if link_unread {
                 assert_link_unread(observed, desired, level, plan.mesh5(), &case);
             }
+            assert_joined_readings(before, readings, level, actions, &case);
         }
     }
     assert!(
@@ -1038,6 +1043,80 @@ fn assert_invariants(
         );
     }
     assert_each_action(actions, readings, gives_level, &case);
+}
+
+/// The invariants of the generated test on the readings only a joined link holds (ADR-193 item 1,
+/// ADR-210), both ways, on a band that should run, its record `before` and the formula's `level`:
+/// a TX power is set for its read-back only where the link is joined with the card's maximum
+/// read, and the level read differs from the formula's; where a band that runs reads such a
+/// level, it is set; and `mesh_nolearn` is set where, and only where, a joined band that runs
+/// reads it off. A band radiod started, or the shell adopted, with the desired plan runs where its
+/// unit is not read stopped and its link is read joined, which every use of `runs` here requires.
+#[track_caller]
+fn assert_joined_readings<P>(
+    before: Before,
+    readings: Readings,
+    level: Option<TxLevel>,
+    actions: &[BandAction<P>],
+    case: &str,
+) {
+    let joined = match readings.link {
+        Reading::Known(MeshLink::Joined(joined)) => Some(joined),
+        Reading::Known(MeshLink::NoInterface | MeshLink::NotJoined(_)) | Reading::Unknown => None,
+    };
+    let read_back = match (readings.card_max, joined) {
+        (
+            Reading::Known(_),
+            Some(Joined {
+                tx_power: Reading::Known(read),
+                ..
+            }),
+        ) => Some(read),
+        (Reading::Known(_) | Reading::Unknown, Some(_) | None) => None,
+    };
+    for action in actions {
+        if let BandAction::SetTxPower {
+            reason: TxPowerReason::ReadBack(read),
+            ..
+        } = action
+        {
+            assert!(
+                read_back == Some(*read) && level != Some(*read),
+                "a read-back reason only for a joined level that differs, the card's maximum \
+                 read: {case}"
+            );
+        }
+    }
+    let runs = matches!(before, Before::Started | Before::Adopted) && !readings.unit_is_stopped();
+    if runs
+        && let Some(read) = read_back
+        && level != Some(read)
+    {
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                BandAction::SetTxPower {
+                    reason: TxPowerReason::ReadBack(set),
+                    ..
+                } if *set == read
+            )),
+            "a joined level that differs is set again: {case}"
+        );
+    }
+    let nolearn_off = matches!(
+        joined,
+        Some(Joined {
+            nolearn: Reading::Known(MeshNolearn::Off),
+            ..
+        })
+    );
+    assert_eq!(
+        actions
+            .iter()
+            .any(|action| action.kind() == BandActionKind::SetMeshNolearn),
+        runs && nolearn_off,
+        "mesh_nolearn set where, and only where, a joined band that runs reads it off: {case}"
+    );
 }
 
 /// The kinds of a band's `actions` that set its card, in their order.
