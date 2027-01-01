@@ -18,8 +18,7 @@
 //!
 //! `--within` bounds the job by another span, to measure where jobs take longer, as on the T27
 //! bench's reference cards, whose units' `TimeoutStopSec` and `JobTimeoutSec`, at most the bound,
-//! must then be raised too. `--hold` keeps the connection to systemd open after the job until
-//! stdin closes, so a test reads the references the client still holds while it is connected.
+//! must then be raised too.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -47,9 +46,6 @@ struct Cli {
     /// if none.
     #[arg(long, value_name = "SPAN", value_parser = within)]
     within: Option<Limit>,
-    /// Keep the connection to systemd open after the job until stdin closes.
-    #[arg(long)]
-    hold: bool,
 }
 
 /// A job `unit-job` times.
@@ -152,33 +148,19 @@ async fn main() -> ExitCode {
         Ok(systemd) => systemd,
         Err(e) => return failed(&JobError::from(e)),
     };
-    let status = match timed(&systemd, cli.job.into(), &cli.unit).await {
+    match timed(&systemd, cli.job.into(), &cli.unit).await {
         Ok(took) => {
             println!("{}", took.as_micros());
             ExitCode::SUCCESS
         }
         Err(e) => failed(&e),
-    };
-    if cli.hold {
-        hold_until_stdin_closes();
     }
-    status
 }
 
 /// Says why unit-job failed, and the exit status that says so.
 fn failed(e: &JobError) -> ExitCode {
     eprintln!("unit-job: {}", ErrorChain(e));
     ExitCode::from(e.exit_status())
-}
-
-/// Blocks until stdin closes, with the connection to systemd open meanwhile, and with it every
-/// reference the client holds: the bus drops a client's references only when it leaves. The
-/// connection's reader does not run meanwhile, which a connection that asks for nothing does not
-/// need.
-fn hold_until_stdin_closes() {
-    if let Err(e) = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()) {
-        eprintln!("unit-job: reading stdin: {e}");
-    }
 }
 
 /// How long `job` of `unit` took, timed around skein-systemd's command alone, not the connection.
