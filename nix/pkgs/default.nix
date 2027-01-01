@@ -6,8 +6,9 @@
 # untouched for every other consumer.
 #
 # The crates need two flake inputs, crane and rust-overlay's `mkRustBin` (`rustInputs`): the flake
-# passes them to its own scope and, through `lib.modules.importApply`, to `nixosModules.skein`, which
-# builds the crates from the configuration's nixpkgs (ADR-099). Without them the scope has no `rust`.
+# passes them to its own scope and, through `lib.modules.importApply`, to nix/modules/packages.nix,
+# which builds the scope, crates included, from a configuration's nixpkgs for every Skein module
+# (ADR-099, ADR-221). Without them the scope has no `rust`.
 {
   pkgs,
   rustInputs ? null,

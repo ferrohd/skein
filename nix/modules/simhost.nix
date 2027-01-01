@@ -5,17 +5,18 @@
 # regulatory domain, and provides the wmediumd unit and container support. It knows nothing of a
 # scenario: skein-sim creates each scenario's radios, writes wmediumd's configuration and starts the
 # unit, and starts the node containers from the node system linked at /etc/skein-sim/node-system
-# (ADR-098). Importing the module alone changes nothing (ADR-085).
+# (ADR-098). Importing the module alone changes nothing (ADR-085). Packages come from Skein's package scope
+# (`skeinPkgs`, nix/modules/packages.nix).
 {
   config,
   lib,
   pkgs,
+  skeinPkgs,
   ...
 }:
 let
   inherit (lib) mkOption types;
   cfg = config.skein.simhost;
-  skeinPkgs = import ../pkgs { inherit pkgs; };
   # skein-sim writes the scenario's configuration here before it starts wmediumd (ADR-090).
   wmediumdConfig = "/run/wmediumd/wmediumd.cfg";
   # The wserver socket, fixed when the fork is built (08 §2.3).
@@ -53,13 +54,12 @@ in
 
     wmediumd.package = lib.mkPackageOption skeinPkgs "wmediumd" { pkgsText = "skeinPkgs"; };
 
-    package = mkOption {
-      type = types.nullOr types.package;
-      default = null;
-      description = ''
-        skein-sim, put on simhost's PATH. The module cannot build it (the crates need the flake's
-        crane input), so the flake sets it for `nixosConfigurations.simhost`.
-      '';
+    # skein-sim, on simhost's PATH (ADR-221 item 1: from the scope, as every Skein package). null
+    # for a simhost without the simulator: the VM test `simhost` stands in for it, and so depends on
+    # no crate (ADR-162).
+    package = lib.mkPackageOption skeinPkgs.rust.packages "skein-sim" {
+      nullable = true;
+      pkgsText = "skeinPkgs.rust.packages";
     };
 
     nodeSystem = mkOption {
