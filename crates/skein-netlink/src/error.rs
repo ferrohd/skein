@@ -61,7 +61,7 @@ pub enum NetlinkError {
 }
 
 impl TextForm for NetlinkErrorKind {
-    const WHAT: &'static str = "netlink error kind";
+    const WHAT: &'static str = "netlink error";
 }
 
 /// Which netlink socket could not be opened, and why: the error of the crate that opened it, only

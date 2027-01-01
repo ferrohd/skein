@@ -146,7 +146,7 @@ pub enum IfNameError {
 }
 
 impl TextForm for IfNameErrorKind {
-    const WHAT: &'static str = "interface name error kind";
+    const WHAT: &'static str = "interface name error";
 }
 
 impl HasKind for IfNameError {

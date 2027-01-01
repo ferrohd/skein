@@ -85,7 +85,7 @@ impl HasKind for MachineIdError {
 }
 
 impl TextForm for MachineIdErrorKind {
-    const WHAT: &'static str = "machine ID error kind";
+    const WHAT: &'static str = "machine ID error";
 }
 
 impl MachineId {

@@ -62,7 +62,7 @@ fn a_machine_id_errors_kinds_keep_their_labels() {
         "machine-id-nope"
             .parse::<MachineIdErrorKind>()
             .map_err(|e| e.to_string()),
-        Err(r#"unknown machine ID error kind "machine-id-nope""#.to_owned())
+        Err(r#"unknown machine ID error "machine-id-nope""#.to_owned())
     );
 }
 

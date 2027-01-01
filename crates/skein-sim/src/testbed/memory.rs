@@ -254,7 +254,7 @@ impl AccountError {
 }
 
 impl TextForm for AccountErrorKind {
-    const WHAT: &'static str = "memory read failure";
+    const WHAT: &'static str = "memory read error";
 }
 
 impl Counted for AccountError {
@@ -298,7 +298,7 @@ pub enum MemoryError {
 }
 
 impl TextForm for MemoryErrorKind {
-    const WHAT: &'static str = "memory failure";
+    const WHAT: &'static str = "memory error";
 }
 
 impl WorkError for MemoryError {

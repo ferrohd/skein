@@ -412,7 +412,7 @@ pub enum StationError {
 }
 
 impl TextForm for StationErrorKind {
-    const WHAT: &'static str = "station error kind";
+    const WHAT: &'static str = "station error";
 }
 
 impl HasKind for StationError {
