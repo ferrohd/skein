@@ -33,8 +33,9 @@ impl Timeline {
     /// samples follow, `follows`, and `events`.
     ///
     /// # Panics
-    /// If the axis ends before it starts, or a mark, an infinite sample or an event is off it or out
-    /// of time order, buckets overlap, or an infinite sample is there twice.
+    /// If the axis ends before it starts, a mark, an infinite sample or an event is off it, buckets
+    /// are out of time order or overlap, or infinite samples are out of time order or there twice.
+    /// Points and events may come in any order, as a series and `events.csv` have them.
     #[track_caller]
     #[must_use]
     pub fn of(
@@ -48,8 +49,8 @@ impl Timeline {
         let axis = (start, end);
         match &marks {
             Marks::Points(points) => assert!(
-                in_order(axis, points.iter().map(|&(t, _)| t)),
-                "a point off the axis or out of order"
+                on_axis(axis, points.iter().map(|&(t, _)| t)),
+                "a point off the axis"
             ),
             Marks::Envelope(envelopes) => assert!(
                 tiled(axis, envelopes.iter().map(|envelope| envelope.bucket)),
@@ -66,8 +67,8 @@ impl Timeline {
             "an infinite sample off the axis, out of order or twice"
         );
         assert!(
-            in_order(axis, events.iter().map(|event| event.at)),
-            "an event off the axis or out of order"
+            on_axis(axis, events.iter().map(|event| event.at)),
+            "an event off the axis"
         );
         Self {
             start,
@@ -80,12 +81,14 @@ impl Timeline {
     }
 }
 
+/// Whether `times` lie on `axis`, in any order.
+fn on_axis((start, end): (Duration, Duration), mut times: impl Iterator<Item = Duration>) -> bool {
+    times.all(|t| start <= t && t <= end)
+}
+
 /// Whether `times` lie on `axis`, in order.
-fn in_order(
-    (start, end): (Duration, Duration),
-    times: impl Iterator<Item = Duration> + Clone,
-) -> bool {
-    times.clone().all(|t| start <= t && t <= end) && times.is_sorted()
+fn in_order(axis: (Duration, Duration), times: impl Iterator<Item = Duration> + Clone) -> bool {
+    on_axis(axis, times.clone()) && times.is_sorted()
 }
 
 /// Whether `buckets` lie on `axis`, in order, none overlapping the next: their starts and ends,

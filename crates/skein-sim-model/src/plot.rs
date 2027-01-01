@@ -65,8 +65,10 @@ pub enum View {
 }
 
 /// Samples over the run's time, on an axis from `start` to `end` that holds every sample and event
-/// it marks, each in time order; the kind of event its samples follow, if they follow one, is the
-/// timeline's, so no two marks disagree on it.
+/// it marks. Buckets are in time order and do not overlap, and infinite samples are in time order,
+/// once each; points and events keep their own order, which need not be time's (a delay series is
+/// in arrival order, `events.csv` has a row once its event is done). The kind of event its samples
+/// follow, if they follow one, is the timeline's, so no two marks disagree on it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Timeline {
     start: Duration,
@@ -103,7 +105,8 @@ impl Timeline {
         &self.infinite
     }
 
-    /// The run's events within the axis, in their order.
+    /// The run's events within the axis, in `events.csv`'s order: each written once done, so a
+    /// power event that took a while comes after later ones.
     #[must_use]
     pub fn events(&self) -> &[EventMark] {
         &self.events

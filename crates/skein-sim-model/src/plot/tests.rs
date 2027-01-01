@@ -358,16 +358,27 @@ fn a_timeline_by_hand_keeps_its_axis_in_order() {
 }
 
 #[test]
-#[should_panic(expected = "a point off the axis or out of order")]
+#[should_panic(expected = "a point off the axis")]
 fn a_timeline_by_hand_keeps_its_points_on_its_axis() {
     let _line = line_of(Marks::Points(vec![(secs(11), finite(1.0))]), &[], &[]);
 }
 
+/// A delay series is in arrival order, each sample at its send time: an overtaken datagram's comes
+/// after a later one's.
 #[test]
-#[should_panic(expected = "a point off the axis or out of order")]
-fn a_timeline_by_hand_keeps_its_points_in_order() {
-    let points = vec![(secs(2), finite(1.0)), (secs(1), finite(1.0))];
-    let _line = line_of(Marks::Points(points), &[], &[]);
+fn a_timeline_by_hand_takes_points_out_of_time_order() {
+    let points = vec![(secs(2), finite(1.0)), (secs(1), finite(3.0))];
+    let line = line_of(Marks::Points(points.clone()), &[], &[]);
+    assert_eq!(line.marks(), &Marks::Points(points));
+}
+
+/// `events.csv` has a row once its event is done: a power event that took a while comes after a
+/// later one.
+#[test]
+fn a_timeline_by_hand_takes_events_out_of_time_order() {
+    let line = line_of(Marks::Points(Vec::new()), &[], &[7, 3]);
+    let at: Vec<Duration> = line.events().iter().map(|event| event.at).collect();
+    assert_eq!(at, [secs(7), secs(3)]);
 }
 
 #[test]
@@ -395,7 +406,7 @@ fn a_timeline_by_hand_keeps_its_infinite_samples_in_order() {
 }
 
 #[test]
-#[should_panic(expected = "an event off the axis or out of order")]
+#[should_panic(expected = "an event off the axis")]
 fn a_timeline_by_hand_keeps_its_events_on_its_axis() {
     let _line = line_of(Marks::Points(Vec::new()), &[], &[11]);
 }
