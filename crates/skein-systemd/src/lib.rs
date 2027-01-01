@@ -183,9 +183,9 @@ pub struct ZeroLimit;
 /// result read after the job, of 20 starts and 20 stops of each band (stops while joined, `mesh5`'s
 /// also in its CAC), the two bands' cycles overlapping as radiod runs them and every command within
 /// the bound (CI run 53140505096, 2027-01-01). Later runs of the same test stayed below it: 58.2 ms
-/// (CI run 53165150293), and with the unref sent without waiting for a reply 55.2 ms and 74.0 ms
-/// (CI runs 53172594897, 53176760433); the longest stands. The T27 bench measures again on the
-/// reference cards (ADR-192 item 2).
+/// (CI run 53165150293), and with the unref sent without waiting for a reply 55.2 ms, 74.0 ms and
+/// 58.0 ms (CI runs 53172594897, 53176760433, 53182064145); the longest stands. The T27 bench
+/// measures again on the reference cards (ADR-192 item 2).
 const LONGEST_MEASURED_COMMAND: Duration = Duration::from_micros(76_700);
 
 /// How often radiod's loop pings its watchdog, `WatchdogSec`/2: 5 s (07 §8.1, ADR-192 item 1).
