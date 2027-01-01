@@ -69,6 +69,9 @@ pub enum EventKind {
     /// [`LinkChange::Degrade`].
     #[strum(to_string = "link_degrade")]
     LinkDegrade,
+    /// [`LinkChange::Gray`].
+    #[strum(to_string = "link_gray")]
+    LinkGray,
     /// [`Action::Jam`].
     #[strum(to_string = "jam_band")]
     JamBand,
@@ -124,7 +127,8 @@ pub enum Action {
         /// The change.
         change: EudChange,
     },
-    /// A link between two nodes, both directions: `link_cut`, `link_restore`, `link_degrade`.
+    /// A link between two nodes, both directions: `link_cut`, `link_restore`, `link_degrade`,
+    /// `link_gray`.
     Link {
         /// The two nodes.
         link: Link,
@@ -192,7 +196,7 @@ impl fmt::Display for Action {
                 write!(f, "{kind} {link} on {bands}")?;
                 match change {
                     LinkChange::Degrade(attenuation) => write!(f, " by {attenuation}"),
-                    LinkChange::Cut | LinkChange::Restore => Ok(()),
+                    LinkChange::Cut | LinkChange::Restore | LinkChange::Gray => Ok(()),
                 }
             }
             Self::Jam {
@@ -319,6 +323,10 @@ pub enum LinkChange {
     /// directions, while the link still follows the nodes (`attenuation_db`, ADR-107). A link
     /// already degraded takes the new attenuation in place of the old.
     Degrade(Attenuation),
+    /// Gray: every try of its unicast data frames lost, never acknowledged, while its broadcasts,
+    /// unicast management and control frames keep its SNR (ADR-204): the stations and their hellos
+    /// stay, the data does not get through.
+    Gray,
 }
 
 impl LinkChange {
@@ -329,6 +337,7 @@ impl LinkChange {
             Self::Cut => LinkChangeKind::Cut,
             Self::Restore => LinkChangeKind::Restore,
             Self::Degrade(_) => LinkChangeKind::Degrade,
+            Self::Gray => LinkChangeKind::Gray,
         }
     }
 }
@@ -341,6 +350,7 @@ impl LinkChangeKind {
             Self::Cut => EventKind::LinkCut,
             Self::Restore => EventKind::LinkRestore,
             Self::Degrade => EventKind::LinkDegrade,
+            Self::Gray => EventKind::LinkGray,
         }
     }
 }

@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test sim-events (S2.09a, S2.13d; 08 §2.4, §4, ADR-107, ADR-134): skein-sim plays a scenario's events on the testbed, each at its
-time from the run's t = 0, and logs each once done.
+"""VM test sim-events (S2.09a, S2.13d, S2.14f; 08 §2.4, §4, ADR-107, ADR-134, ADR-204): skein-sim plays a scenario's
+events on the testbed, each at its time from the run's t = 0, and logs each once done.
 
-Node 1 (a gateway with an EUD) and node 4 stand 100 m apart. Each event is checked by what it does, once skein-sim has
-logged it, and before the next one changes it:
+Node 1 (a gateway with an EUD) and node 4 (with one) stand 100 m apart. Each event is checked by what it does, once
+skein-sim has logged it, and before the next one changes it:
 - link_degrade at 20 s: both directions of 1–4 on mesh24 lose its 10 dB;
 - link_restore and jam_band at 30 s: 1–4 is back, and a jammer at -81 dBm near node 1 lowers the links into node 1 on
   mesh24 only, until it ends at 45 s;
@@ -12,15 +12,18 @@ logged it, and before the next one changes it:
 - uplink_unreachable, uplink_down, uplink_up at 65-67 s: logged as placeholders until S6.01;
 - link_cut at 75 s and link_restore at 90 s: node 1 no longer reaches node 4, then does again;
 - radar at 105 s, after mesh5's CAC: node 4's wpa_supplicant detects radar on its mesh5 channel; node 1, which shares
-  no DFS state with it (ADR-109), neither detects it nor has the channel marked unavailable.
+  no DFS state with it (ADR-109), neither detects it nor has the channel marked unavailable;
+- link_gray at 125 s and link_restore at 150 s: node 1 no longer reaches node 4 and gives up on its frames to it, while
+  the stations, batman-adv's neighbour and route, and node 4's EUD's broadcasts stay; then it reaches it again.
 A station's signal is the SNR skein-sim sets plus wmediumd's noise level, -91 dBm (ADR-101): the SNRs are those of
 `skein-sim check --links --at`, which applies the events in force then.
 
 The run's directory shows the same (ADR-111): events.csv holds each event as played, and the metrics hold the stations'
-signals through the degradation and the jammer, node 4 unheard at node 1 through the cut, and node 4's mesh5 on another
-channel after the radar. Stopped, the run judges its asserts (ADR-134), each value as this script works it out from the
-files: the radar's Channel Move Time, the pair before it, mesh5 on its channel, one peer each; the one built to fail,
-node 4 back on 5660 MHz after the radar, makes skein-sim exit 1.
+signals through the degradation and the jammer, node 4 unheard at node 1 through the cut, node 4's mesh5 on another
+channel after the radar, and through the gray link node 4 heard and routed to, and its EUD's broadcasts received.
+Stopped, the run judges its asserts (ADR-134), each value as this script works it out from the files: the radar's
+Channel Move Time, the pair before it, mesh5 on its channel, one peer each; the one built to fail, node 4 back on
+5660 MHz after the radar, makes skein-sim exit 1.
 
 params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check),
 guest_files (guest_files.py, which reads a file or a long output whole).
@@ -48,6 +51,8 @@ NODES = (1, 4)
 NOISE_LEVEL_DBM = -91
 # Node 4's br0 address (04 §9).
 NODE_4 = "10.73.4.1"
+# The gray link (sim-events.nix): from its event to its restore.
+GRAY, GRAY_RESTORED = 125.0, 150.0
 
 
 def mac(node: int, suffix: str) -> str:
@@ -82,6 +87,15 @@ def stations(node: int, band: str) -> dict[str, tuple[str, int]]:
         if plink and signal:
             found[station] = (plink.group(1), int(signal.group(1)))
     return found
+
+
+def tx_failed(node: int, other: int) -> int:
+    """The frames `node` gave up sending to `other`, both bands: mac80211's count of those never acknowledged."""
+    total = 0
+    for band, suffix in (("mesh24", "24"), ("mesh5", "05")):
+        found = re.search(r"tx failed:\s+(\d+)", maybe_inside(node, f"iw dev {band} station get {mac(other, suffix)}"))
+        total += int(found.group(1)) if found else 0
+    return total
 
 
 def peer_signal(node: int, band: str, other: int) -> int | None:
@@ -212,6 +226,51 @@ with subtest("radar at 105 s: node 4 detects radar on mesh5's channel, 132 (5660
     assert re.search(r"\* 5660 MHz [^*]*DFS state: available", channels), channels
     machine.log(state())
 
+with subtest(
+    "link_gray at 125 s: unicast to node 4 fails, its station, neighbour, route and broadcasts stay; then back"
+):
+    wait_for(lambda: succeeds_inside(1, f"ping -c 1 -W 1 {NODE_4}"), timeout=timedelta(seconds=20))
+    failed = tx_failed(1, 4)
+    logged(r": event t_s=125\.0 .*kind=link_gray .*on both bands .*links=4")
+    # Not one reply in three: every try of the echo requests and replies lost, never acknowledged (ADR-204).
+    wait_for(lambda: not succeeds_inside(1, f"ping -c 3 -W 1 {NODE_4}"), timeout=timedelta(seconds=10))
+    assert tx_failed(1, 4) > failed, (failed, tx_failed(1, 4))
+    # Both stations stay peers: the beacons and broadcasts keep them active.
+    assert peer_signal(1, "mesh24", 4) is not None and peer_signal(4, "mesh24", 1) is not None, state()
+    logged(r": event t_s=150\.0 .*kind=link_restore .*on both bands .*links=4")
+    wait_for(lambda: succeeds_inside(1, f"ping -c 1 -W 1 {NODE_4}"), timeout=timedelta(seconds=30))
+
+    # Through the gray link, a second after it came, to a second before its restore: batman-adv hears node 4 (its ELP
+    # broadcasts), keeps its route to it direct, and node 1's EUD gets node 4's EUD's broadcasts.
+    def inside(r: dict[str, str]) -> bool:
+        return GRAY + 1 <= float(r["t_s"]) < GRAY_RESTORED - 1
+
+    last_seen = [
+        int(r["last_seen_ms"])
+        for r in rows(f"{run}/metrics/neighbours.csv")
+        if (r["node"], r["neighbour_node"], r["band"]) == ("1", "4", "mesh24") and inside(r)
+    ]
+    assert last_seen and max(last_seen) < 3_000, last_seen
+    hops = {
+        r["next_hop_node"]
+        for r in rows(f"{run}/metrics/originators.csv")
+        if (r["node"], r["originator_node"]) == ("1", "4") and inside(r)
+    }
+    assert hops == {"4"}, hops
+    plinks = {
+        r["plink"]
+        for r in rows(f"{run}/metrics/stations.csv")
+        if (r["node"], r["station_node"], r["band"]) == ("1", "4", "mesh24") and inside(r)
+    }
+    assert plinks == {"ESTAB"}, plinks
+    flow = rows(f"{run}/flows/gray-broadcast.csv")
+    sent = {r["seq"] for r in flow if r["event"] == "sent" and inside(r)}
+    got = {r["seq"] for r in flow if r["event"] == "received" and r["receiver"] == "1"}
+    assert sent and len(sent & got) >= 0.9 * len(sent), (len(sent), len(sent & got))
+    machine.log(
+        f"through the gray link: {len(sent & got)} of {len(sent)} broadcasts, node 4 last seen {max(last_seen)} ms"
+    )
+
 with subtest("events.csv: a row per event as played, and one for the jammer's end (ADR-111)"):
     played = [
         (r["t_s"], r["kind"], r["node"], r["peer"], r["band"], r["links"], r["note"]) for r in rows(f"{run}/events.csv")
@@ -230,6 +289,9 @@ with subtest("events.csv: a row per event as played, and one for the jammer's en
         ("75.000000", "link_cut", "1", "4", "", "4", ""),
         ("90.000000", "link_restore", "1", "4", "", "4", ""),
         ("105.000000", "radar", "4", "", "mesh5", "", ""),
+        # Each sets the gray flag of the link's four directions (ADR-204).
+        ("125.000000", "link_gray", "1", "4", "", "4", ""),
+        ("150.000000", "link_restore", "1", "4", "", "4", ""),
     ], played
     assert all(int(r["late_ms"]) < 1000 for r in rows(f"{run}/events.csv")), guest_files["text"](
         machine, f"{run}/events.csv"

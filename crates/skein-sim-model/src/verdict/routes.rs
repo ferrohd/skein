@@ -145,8 +145,10 @@ fn takes_off(event: &PlayedEvent, node: NodeId, originator: NodeId, hop: Hop) ->
             node: off,
             change: PowerChange::Down | PowerChange::Crash | PowerChange::Reboot,
         } => node != off && originator != off && hop.next_hop == off,
+        // A gray link is no cause of a route switch (`SwitchCause::of`), so no route switch follows
+        // one.
         Played::Link {
-            change: LinkChangeKind::Restore,
+            change: LinkChangeKind::Restore | LinkChangeKind::Gray,
             ..
         }
         | Played::Power {

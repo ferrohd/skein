@@ -43,7 +43,7 @@ pub enum Played {
         /// The change.
         change: EudChange,
     },
-    /// A link on the bands it acts on: `link_cut`, `link_restore`, `link_degrade`.
+    /// A link on the bands it acts on: `link_cut`, `link_restore`, `link_degrade`, `link_gray`.
     Link {
         /// The two nodes.
         link: Link,
@@ -141,6 +141,7 @@ impl Played {
             EventKind::LinkCut => link(LinkChangeKind::Cut),
             EventKind::LinkRestore => link(LinkChangeKind::Restore),
             EventKind::LinkDegrade => link(LinkChangeKind::Degrade),
+            EventKind::LinkGray => link(LinkChangeKind::Gray),
             EventKind::JamBand => match (peer, band) {
                 (None, Some(band)) => Ok(Self::Jam { node, band }),
                 (Some(_), _) => Err(PlayedError::Peer(kind)),

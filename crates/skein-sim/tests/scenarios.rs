@@ -294,7 +294,9 @@ fn check_shows_what_the_events_in_force_do_to_each_link() {
          attenuation_db = 3\n\
          [[events]]\nat_s = 20\nkind = \"jam_band\"\nnode = 4\nband = \"mesh24\"\n\
          interference_dbm = -91\nduration_s = 10\n\
-         [[events]]\nat_s = 20\nkind = \"link_cut\"\nnodes = [4, 1]\nband = \"mesh5\"\n",
+         [[events]]\nat_s = 20\nkind = \"link_cut\"\nnodes = [4, 1]\nband = \"mesh5\"\n\
+         [[events]]\nat_s = 40\nkind = \"link_restore\"\nnodes = [1, 4]\n\
+         [[events]]\nat_s = 45\nkind = \"link_gray\"\nnodes = [4, 1]\n",
     );
     let path = path.to_str().expect("UTF-8");
     let config = image_config("check_shows_what_the_events_in_force_do_to_each_link");
@@ -350,6 +352,16 @@ fn check_shows_what_the_events_in_force_do_to_each_link() {
         [
             "mesh24 1 -> 4 -87.45 dBm 4 dB (degraded by 3 dB)",
             "mesh24 4 -> 1 -87.45 dBm 4 dB (degraded by 3 dB)",
+        ]
+    );
+    // Restored on both bands, then gray (ADR-204): the budget of t = 0, gray both ways on both.
+    assert_eq!(
+        links_at("45"),
+        [
+            "mesh24 1 -> 4 -84.45 dBm 7 dB (gray)",
+            "mesh24 4 -> 1 -84.45 dBm 7 dB (gray)",
+            "mesh5 1 -> 4 -92.5 dBm -2 dB (gray)",
+            "mesh5 4 -> 1 -92.5 dBm -2 dB (gray)",
         ]
     );
 }

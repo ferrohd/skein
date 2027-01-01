@@ -13,7 +13,7 @@ use crate::testing::static_node;
 
 /// The run of nodes 1 and 4, 150 m apart on the ground with their EUDs, as the link budget's
 /// reference has them (seed 7, mesh "alpha"), and node 9 flying (`uas`: no mesh5, 05 A4): a link
-/// degraded, a jammer and a cut, a probe from 1 to 4, and two asserts on it.
+/// degraded, a link gray (ADR-204), a jammer and a cut, a probe from 1 to 4, and two asserts on it.
 fn run() -> Run {
     let eud = "eud = { attached = true }\n";
     let text = format!(
@@ -24,6 +24,7 @@ fn run() -> Run {
          [nodes.settings]\nnode.mounting = \"uas\"\n\
          [[events]]\nat_s = 10\nkind = \"link_degrade\"\nnodes = [1, 4]\nband = \"mesh24\"\n\
          attenuation_db = 3\n\
+         [[events]]\nat_s = 15\nkind = \"link_gray\"\nnodes = [4, 9]\n\
          [[events]]\nat_s = 20\nkind = \"jam_band\"\nnode = 4\nband = \"mesh24\"\n\
          interference_dbm = -91\nduration_s = 10\n\
          [[events]]\nat_s = 20\nkind = \"link_cut\"\nnodes = [4, 1]\nband = \"mesh5\"\n\

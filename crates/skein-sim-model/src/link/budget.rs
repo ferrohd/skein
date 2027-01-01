@@ -74,10 +74,30 @@ impl Transmitter {
 /// What the scenario's events add to one direction of a link (ADR-107).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Impairment {
-    /// More loss on the path: a degraded link's attenuation, in both of its directions.
-    pub(crate) attenuation: Option<Attenuation>,
+    /// What a link event does to both of the link's directions, if anything but a cut.
+    pub(crate) link: Option<LinkImpairment>,
     /// A jammer's power at the receiver over 20 MHz, which adds to the noise.
     pub(crate) interference: Option<Dbm>,
+}
+
+/// What a link event other than a cut does to both directions of a link: one at a time, as a
+/// degraded link does not turn gray nor a gray one degraded (ADR-204).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkImpairment {
+    /// More loss on the path: the degradation's attenuation (`link_degrade`).
+    Degraded(Attenuation),
+    /// Gray: the SNR kept, every unicast data frame lost (`link_gray`, ADR-204).
+    Gray,
+}
+
+/// What one direction of a link does with its unicast data frames (ADR-204).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnicastData {
+    /// Each try gets through as the link's SNR gives it.
+    Carried,
+    /// Every try is lost, never acknowledged: a gray link, whose broadcasts, unicast management
+    /// and control frames still get through as its SNR gives them.
+    Lost,
 }
 
 /// What a link's direction gets: the received power and the SNR wmediumd takes, each rounded
@@ -107,6 +127,16 @@ impl Budget {
     #[must_use]
     pub const fn snr(&self) -> Snr {
         self.snr
+    }
+
+    /// What the direction does with its unicast data frames: a gray link loses them, whatever its
+    /// SNR (ADR-204).
+    #[must_use]
+    pub const fn unicast_data(&self) -> UnicastData {
+        match self.impairment.link {
+            Some(LinkImpairment::Gray) => UnicastData::Lost,
+            Some(LinkImpairment::Degraded(_)) | None => UnicastData::Carried,
+        }
     }
 
     /// The RSSI the node's radio reports, in whole dBm: the SNR + `NOISE_LEVEL`, as wmediumd
@@ -144,9 +174,10 @@ pub(crate) fn budget(
             exponent,
             shadowing,
         } => path_loss(frequency, exponent, distance) + shadowing.get() * z.get(),
-    } + impairment
-        .attenuation
-        .map_or(0.0, |a| decibels(a.get().hundredths()));
+    } + match impairment.link {
+        Some(LinkImpairment::Degraded(a)) => decibels(a.get().hundredths()),
+        Some(LinkImpairment::Gray) | None => 0.0,
+    };
     // The receiver's net gain: its antenna's gain less its cable's loss.
     let rx_gain = rx.gain - rx.feed_loss;
     let received = decibels(tx.eirp().hundredths()) - attenuation + decibels(rx_gain.hundredths());

@@ -48,7 +48,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, warn};
 
-use super::air::LinkUpdates;
+use super::air::{LinkUpdates, directions};
 use super::events::{EventLog, PlayError, Targets, Unplaced, UpNode, UpNodes, play};
 use super::lock::RunLock;
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
@@ -242,7 +242,7 @@ pub(crate) async fn up<'l, P: PortSet>(
         let source = PortError::from(source).into();
         return Err(undo(Step::SetLinks, source, ports, built).await);
     }
-    info!(links = initial.len(), "links set");
+    info!(links = directions(&initial), "links set");
     let nodes = match prepare_and_boot(plan, &ports.containers, nodes).await {
         Ok(nodes) => nodes,
         Err((step, source, nodes)) => {

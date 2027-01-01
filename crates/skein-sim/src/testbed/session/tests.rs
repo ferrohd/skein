@@ -20,6 +20,7 @@ use tracing::warn;
 
 use super::*;
 use crate::output::OutputError;
+use crate::testbed::air::tests::snrs;
 use crate::testbed::csv::CsvError;
 use crate::testbed::fakes::{
     Call, CallLog, FakeContainers, FakeLinks, FakeMedium, FakeNamespaces, FakeRadar, FakeRadios,
@@ -596,7 +597,10 @@ async fn a_link_cut_at_t_0_is_cut_in_the_links_set_before_the_boot() {
     // nothing left to set.
     let updates = medium.updates();
     assert_eq!(updates.len(), 4, "{updates:?}");
-    assert!(updates.iter().all(|u| u.snr == CUT_SNR), "{updates:?}");
+    assert!(
+        snrs(&updates).iter().all(|u| u.snr == CUT_SNR),
+        "{updates:?}"
+    );
     let sets: Vec<Call> = log
         .calls()
         .into_iter()

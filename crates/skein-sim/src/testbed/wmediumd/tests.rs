@@ -17,7 +17,7 @@ use skein_sim_model::testing::static_node;
 use super::*;
 use crate::testbed::air::LinkUpdates;
 use crate::testbed::fakes::{run, walker};
-use crate::testbed::wserver::SnrUpdate;
+use crate::testbed::wserver::LinkUpdate;
 
 /// Node `n`'s `[[nodes]]` table, `50·n` m east, with `settings` as its `[nodes.settings]`.
 fn node(n: u8, settings: &str) -> String {
@@ -256,7 +256,10 @@ proptest! {
         // skein-sim sets both directions of every other pair before the boot, and never a cut
         // pair: through the walkers' moves and a node's power cycle.
         let index: BTreeMap<MacAddress, usize> = stations.iter().copied().zip(0..).collect();
-        let ends = |update: &SnrUpdate| (index[&update.from], index[&update.to]);
+        let ends = |update: &LinkUpdate| {
+            let (from, to) = update.direction();
+            (index[&from], index[&to])
+        };
         let never_set = |(from, to): (usize, usize)| cut.contains_key(&(from.min(to), from.max(to)));
         let mut updates = LinkUpdates::new(links);
         let first: BTreeSet<(usize, usize)> =

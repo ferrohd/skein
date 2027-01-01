@@ -8,7 +8,7 @@ use super::Impairment;
 impl Impairment {
     /// Nothing: the link as propagation gives it.
     pub(crate) const NONE: Self = Self {
-        attenuation: None,
+        link: None,
         interference: None,
     };
 }

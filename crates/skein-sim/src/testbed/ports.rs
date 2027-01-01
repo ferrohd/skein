@@ -50,7 +50,7 @@ use super::netlink::{NetlinkError, NoChannelMax};
 use super::plan::{EudVeth, Netns, NodeBed, NodeContainer, Radio, VethEnd};
 use super::units::Unit;
 use super::wmediumd::WmediumdConfig;
-use super::wserver::{SnrUpdate, WserverError};
+use super::wserver::{LinkUpdate, WserverError};
 
 /// The ports of a testbed, one type per system: what a setup builds with, its play acts on and its
 /// teardown removes ([`Ports`](super::lifecycle::Ports)). simhost's are the kernel's and systemd's
@@ -444,13 +444,13 @@ pub(crate) trait LeftoverMedium {
     fn clean(&mut self) -> impl Future<Output = Result<MediumLeftover, MediumError>> + Send;
 }
 
-/// A started medium's links: the SNR of each direction between two radios (wmediumd's wserver
-/// socket, 08 §2.3, ADR-105).
+/// A started medium's links: the SNR of each direction between two radios and whether it is gray
+/// (wmediumd's wserver socket, 08 §2.3, ADR-105, ADR-204).
 pub(crate) trait Air {
-    /// Sets each direction's SNR, in order.
+    /// Sets each update's direction, in order.
     fn set(
         &mut self,
-        updates: &[SnrUpdate],
+        updates: &[LinkUpdate],
     ) -> impl Future<Output = Result<(), MediumError>> + Send;
 }
 

@@ -32,6 +32,7 @@ pub(crate) enum RawEvent<N = NodeId> {
     LinkCut(OnLink<N>),
     LinkRestore(OnLink<N>),
     LinkDegrade(OnDegrade<N>),
+    LinkGray(OnLink<N>),
     JamBand(OnBand<N>),
 }
 
@@ -104,6 +105,7 @@ impl RawEvent<NodeRef> {
                 band: e.band,
                 attenuation_db: e.attenuation_db,
             }),
+            Self::LinkGray(e) => RawEvent::LinkGray(e.resolve(run)?),
             Self::JamBand(e) => RawEvent::JamBand(OnBand {
                 at_s: e.at_s,
                 node: run.node(&e.node)?,

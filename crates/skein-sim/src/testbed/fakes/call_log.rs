@@ -56,7 +56,7 @@ pub(in crate::testbed) enum Call {
     // wmediumd.
     /// With the number of stations of the configuration.
     StartMedium(usize),
-    /// With the number of directions set.
+    /// With the number of updates: a direction's SNR or its gray flag each.
     SetLinks(usize),
     StopMedium,
     CleanMedium,

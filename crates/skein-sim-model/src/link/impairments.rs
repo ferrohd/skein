@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What the scenario's events do to the links at a time of the run (ADR-107): links cut or
-//! degraded, receivers jammed. It is a function of the run's timeline and the time alone, so
+//! What the scenario's events do to the links at a time of the run (ADR-107): links cut, degraded
+//! or gray, receivers jammed. It is a function of the run's timeline and the time alone, so
 //! `skein-sim check --links --at` shows what the testbed sets. The testbed sets an event's links
 //! when it does the event: at the event's own time, or, late, at the time it is done, with every
 //! event in force by then (ADR-124).
@@ -10,6 +10,8 @@
 //! - **Cut** (`link_cut`): both directions at [`CUT_SNR`], until `link_restore`.
 //! - **Degraded** (`link_degrade`): both directions with the attenuation on their path; the link
 //!   still follows the nodes.
+//! - **Gray** (`link_gray`): both directions with their budget's SNR, every unicast data frame
+//!   lost (ADR-204); the link still follows the nodes.
 //! - **Jammed** (`jam_band`): every direction into the node on the band, with the jammer's power
 //!   added to the receiver's noise; the directions out of it keep theirs.
 //!
@@ -24,10 +26,9 @@ use skein_common::identity::NodeId;
 use skein_common::radio::Band;
 use skein_common::units::Dbm;
 
-use super::budget::{Impairment, Snr};
+use super::budget::{Impairment, LinkImpairment, Snr};
 use crate::ids::Link;
 use crate::scenario::{Action, LinkChange, Timeline};
-use crate::units::Attenuation;
 
 /// The SNR of a cut link (ADR-107): 10 dB below the edge of wmediumd's model, which loses every
 /// frame at an SNR of 0 dB or less (`get_error_prob_from_snr`, `per.c` of the pinned fork) and
@@ -44,7 +45,7 @@ pub(crate) enum Effect {
     Budget(Impairment),
 }
 
-/// The links the events cut or degrade, and the receivers they jam, at one time.
+/// The links the events cut, degrade or turn gray, and the receivers they jam, at one time.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Impairments {
     links: BTreeMap<(Link, Band), LinkEffect>,
@@ -56,7 +57,7 @@ pub(crate) struct Impairments {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LinkEffect {
     Cut,
-    Degraded(Attenuation),
+    Impaired(LinkImpairment),
 }
 
 impl Impairments {
@@ -79,7 +80,12 @@ impl Impairments {
                                 now.links.insert(key, LinkEffect::Cut);
                             }
                             LinkChange::Degrade(attenuation) => {
-                                now.links.insert(key, LinkEffect::Degraded(attenuation));
+                                let degraded = LinkImpairment::Degraded(attenuation);
+                                now.links.insert(key, LinkEffect::Impaired(degraded));
+                            }
+                            LinkChange::Gray => {
+                                now.links
+                                    .insert(key, LinkEffect::Impaired(LinkImpairment::Gray));
                             }
                             LinkChange::Restore => {
                                 now.links.remove(&key);
@@ -117,12 +123,12 @@ impl Impairments {
         let interference = self.jams.get(&(to, band)).copied();
         match link {
             Some(LinkEffect::Cut) => Effect::Cut,
-            Some(&LinkEffect::Degraded(attenuation)) => Effect::Budget(Impairment {
-                attenuation: Some(attenuation),
+            Some(&LinkEffect::Impaired(impairment)) => Effect::Budget(Impairment {
+                link: Some(impairment),
                 interference,
             }),
             None => Effect::Budget(Impairment {
-                attenuation: None,
+                link: None,
                 interference,
             }),
         }

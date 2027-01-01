@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `sim-events` (S2.09a; 08 §2.4, §4, ADR-107): skein-sim plays a scenario's events on the
-# testbed, each at its time from the run's t = 0, and logs each: a link degraded, a jammer near one
-# receiver, an EUD unplugged and plugged in again, the uplink placeholders, a link cut and restored,
-# and radar on a node's mesh5, which stays on that node (ADR-109). Script: sim-events.py.
+# VM test `sim-events` (S2.09a, S2.14f; 08 §2.4, §4, ADR-107, ADR-204): skein-sim plays a scenario's
+# events on the testbed, each at its time from the run's t = 0, and logs each: a link degraded, a
+# jammer near one receiver, an EUD unplugged and plugged in again, the uplink placeholders, a link
+# cut and restored, radar on a node's mesh5, which stays on that node (ADR-109), and a link turned
+# gray and restored. Script: sim-events.py.
 {
   pkgs,
   skeinSim,
@@ -17,8 +18,9 @@ let
     kind = "${kind}"
     ${fields}
   '';
-  # Node 1, a gateway with an EUD, and node 4, 100 m away: both bands well above their peering
-  # thresholds (seed 1, `skein-sim check --links`). mesh5 joins after its 60-s CAC, at about t = 55 s.
+  # Node 1, a gateway with an EUD, and node 4 with one, 100 m away: both bands well above their
+  # peering thresholds (seed 1, `skein-sim check --links`). mesh5 joins after its 60-s CAC, at about
+  # t = 55 s.
   scenario = pkgs.writeText "sim-events.toml" ''
     name = "sim-events"
     duration_s = 3600
@@ -39,6 +41,18 @@ let
     [[nodes]]
     id = 4
     trajectory = { kind = "static", pos = [100.0, 0.0], height_m = 1.5 }
+    eud = { attached = true }
+
+    # Node 4's EUD broadcasts through the gray link and around it, long after bridge loop
+    # avoidance's hold of about 30 s (#164).
+    [[traffic]]
+    kind = "broadcast"
+    name = "gray-broadcast"
+    from = [4]
+    every_s = 1
+    size_b = 64
+    start_s = 115
+    duration_s = 45
 
     ${event 20 "link_degrade" ''
       nodes = [1, 4]
@@ -60,6 +74,8 @@ let
     ${event 75 "link_cut" "nodes = [4, 1]"}
     ${event 90 "link_restore" "nodes = [1, 4]"}
     ${event 105 "radar" "node = 4"}
+    ${event 125 "link_gray" "nodes = [1, 4]"}
+    ${event 150 "link_restore" "nodes = [4, 1]"}
 
     # Judged when the test stops the run (ADR-127, ADR-134). The radar moves node 4's mesh5 within
     # EN 301 893's Channel Move Time, 10 s (T24); both nodes are on the pair's 5660 MHz from the

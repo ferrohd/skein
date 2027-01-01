@@ -47,13 +47,62 @@ pub(in crate::testbed) fn expected(
         .collect()
 }
 
+/// Every direction the table makes gray, as wmediumd would hold them (ADR-204).
+pub(in crate::testbed) fn expected_gray(
+    table: &LinkTable<CardedOutcome>,
+) -> BTreeSet<(MacAddress, MacAddress)> {
+    table
+        .rows
+        .iter()
+        .filter(|row| {
+            matches!(row.outcome, CardedOutcome::Budget(budget)
+                if budget.unicast_data() == UnicastData::Lost)
+        })
+        .map(|row| {
+            (
+                Radio::new(row.from, row.band).address(),
+                Radio::new(row.to, row.band).address(),
+            )
+        })
+        .collect()
+}
+
+/// The SNRs of `updates` into `held`, as wmediumd takes them.
 pub(in crate::testbed) fn apply(
     held: &mut BTreeMap<(MacAddress, MacAddress), i32>,
-    updates: &[SnrUpdate],
+    updates: &[LinkUpdate],
 ) {
     for update in updates {
-        held.insert((update.from, update.to), update.snr.db());
+        if let LinkUpdate::Snr(update) = update {
+            held.insert((update.from, update.to), update.snr.db());
+        }
     }
+}
+
+/// The gray flags of `updates` into `gray`, the directions wmediumd holds gray.
+pub(in crate::testbed) fn apply_gray(
+    gray: &mut BTreeSet<(MacAddress, MacAddress)>,
+    updates: &[LinkUpdate],
+) {
+    for update in updates {
+        if let LinkUpdate::Gray(update) = update {
+            match update.unicast_data {
+                UnicastData::Lost => gray.insert((update.from, update.to)),
+                UnicastData::Carried => gray.remove(&(update.from, update.to)),
+            };
+        }
+    }
+}
+
+/// The SNR updates of a run without a gray link, which sends no gray update.
+pub(in crate::testbed) fn snrs(updates: &[LinkUpdate]) -> Vec<SnrUpdate> {
+    updates
+        .iter()
+        .map(|update| match update {
+            LinkUpdate::Snr(update) => *update,
+            LinkUpdate::Gray(update) => panic!("a gray update without a gray link: {update:?}"),
+        })
+        .collect()
 }
 
 #[test]
@@ -90,8 +139,9 @@ fn a_moving_node_changes_only_its_own_links_and_what_was_sent_is_always_the_tabl
         let t = UPDATE_PERIOD * tick;
         let changes = links.changes_at(t);
         for update in &changes {
+            let (from, to) = update.direction();
             assert!(
-                walking.contains(&update.from) || walking.contains(&update.to),
+                walking.contains(&from) || walking.contains(&to),
                 "{t:?}: {update:?} is not the walker's"
             );
         }
@@ -141,11 +191,9 @@ fn a_band_that_is_down_and_other_channels_are_never_set_as_the_configuration_cut
     let updates = LinkUpdates::new(plan(&run)).changes_at(Duration::ZERO);
     let mesh5 = |n: u8| Radio::new(node_id(n), Band::Mesh5).address();
     for update in &updates {
+        let (from, to) = update.direction();
         for node in [2, 3] {
-            assert!(
-                update.from != mesh5(node) && update.to != mesh5(node),
-                "{update:?}"
-            );
+            assert!(from != mesh5(node) && to != mesh5(node), "{update:?}");
         }
     }
     // mesh24 runs on 1+5 everywhere: all six directions; mesh5 none.
@@ -210,7 +258,7 @@ fn a_card_that_allows_less_lowers_the_snr() {
         let plan = LinkPlan::new(&run, &ImageConfig::reference())
             .with_cards(|_, _| Some(TxLevel::from_dbm(dbm)))
             .expect("every radio's card");
-        LinkUpdates::new(plan).changes_at(Duration::ZERO)[0]
+        snrs(&LinkUpdates::new(plan).changes_at(Duration::ZERO))[0]
             .snr
             .db()
     };
@@ -237,8 +285,9 @@ fn no_update_sets_a_pair_the_configuration_cuts_so_its_cuts_hold() {
         .cut_links()
         .map(|(from, to, _)| (stations[from], stations[to]))
         .collect();
-    let is_cut = |update: &SnrUpdate| {
-        cut.contains(&(update.from, update.to)) || cut.contains(&(update.to, update.from))
+    let is_cut = |update: &LinkUpdate| {
+        let (from, to) = update.direction();
+        cut.contains(&(from, to)) || cut.contains(&(to, from))
     };
     let mut links = LinkUpdates::new(plan(&run));
     let mut sent = 0_usize;
@@ -282,8 +331,8 @@ fn the_events_cut_degrade_and_jam_the_links_wmediumd_holds() {
     apply(&mut held, &links.changes_at(Duration::ZERO));
     let base = held.clone();
     let (m24, m5) = (Band::Mesh24, Band::Mesh5);
-    let changed = |updates: &[SnrUpdate]| -> Vec<(MacAddress, MacAddress)> {
-        updates.iter().map(|u| (u.from, u.to)).collect()
+    let changed = |updates: &[LinkUpdate]| -> Vec<(MacAddress, MacAddress)> {
+        updates.iter().map(LinkUpdate::direction).collect()
     };
     let drop = |held: &BTreeMap<_, i32>, from, to| base[&(from, to)] - held[&(from, to)];
 
@@ -330,7 +379,10 @@ fn the_events_cut_degrade_and_jam_the_links_wmediumd_holds() {
     // The cut: both directions on both bands at the cut's SNR; the restore ends the degradation.
     let updates = links.changes_at(secs(30.0));
     assert_eq!(updates.len(), 4);
-    assert!(updates.iter().all(|u| u.snr == CUT_SNR), "{updates:?}");
+    assert!(
+        snrs(&updates).iter().all(|u| u.snr == CUT_SNR),
+        "{updates:?}"
+    );
     apply(&mut held, &updates);
     assert_eq!(held[&(radio(4, m5), radio(1, m5))], -10);
     assert_eq!(links.changes_at(secs(35.0)), []);
@@ -360,7 +412,7 @@ fn an_off_nodes_links_stay_cut_whatever_else_changes_until_it_is_on_again() {
     let cut = links.changes_at(secs(5.0));
     assert_eq!(cut.len(), 8);
     let four = [radio(4, Band::Mesh24), radio(4, Band::Mesh5)];
-    for update in &cut {
+    for update in &snrs(&cut) {
         assert!(
             four.contains(&update.from) || four.contains(&update.to),
             "{update:?}"
@@ -384,4 +436,136 @@ fn an_off_nodes_links_stay_cut_whatever_else_changes_until_it_is_on_again() {
         base[&(radio(1, m24), radio(4, m24))] - held[&(radio(1, m24), radio(4, m24))],
         6
     );
+}
+
+/// The gray flags of `updates`: each direction and what it does with its unicast data.
+fn flags(updates: &[LinkUpdate]) -> Vec<((MacAddress, MacAddress), UnicastData)> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            LinkUpdate::Gray(update) => Some(((update.from, update.to), update.unicast_data)),
+            LinkUpdate::Snr(_) => None,
+        })
+        .collect()
+}
+
+/// The four directions of 1–4, both bands, each with `unicast_data`.
+fn of_1_4(unicast_data: UnicastData) -> Vec<((MacAddress, MacAddress), UnicastData)> {
+    [Band::Mesh24, Band::Mesh5]
+        .into_iter()
+        .flat_map(|band| {
+            [(1, 4), (4, 1)].map(|(a, b)| ((radio(a, band), radio(b, band)), unicast_data))
+        })
+        .collect()
+}
+
+#[test]
+fn a_gray_link_sets_its_flag_keeps_its_snr_and_its_cut_or_restore_clears_the_flag() {
+    // ADR-204: gray at 10 s, cut at 20 s, restored at 30 s; gray again at 40 s, restored at 50 s.
+    let events = "[[events]]\nat_s = 10\nkind = \"link_gray\"\nnodes = [1, 4]\n\
+                  [[events]]\nat_s = 20\nkind = \"link_cut\"\nnodes = [4, 1]\n\
+                  [[events]]\nat_s = 30\nkind = \"link_restore\"\nnodes = [1, 4]\n\
+                  [[events]]\nat_s = 40\nkind = \"link_gray\"\nnodes = [4, 1]\n\
+                  [[events]]\nat_s = 50\nkind = \"link_restore\"\nnodes = [1, 4]\n";
+    let run = run(&[
+        static_node(1, 0.0),
+        static_node(4, 100.0),
+        static_node(7, 200.0),
+        events.to_owned(),
+    ]
+    .concat());
+    let plan = plan(&run);
+    let mut links = LinkUpdates::new(plan.clone());
+    let (mut held, mut gray) = (BTreeMap::new(), BTreeSet::new());
+    let first = links.changes_at(Duration::ZERO);
+    assert_eq!(flags(&first), [], "wmediumd starts with no gray direction");
+    apply(&mut held, &first);
+    let snr = held.clone();
+    let mut at = |t: f64| {
+        let updates = links.changes_at(secs(t));
+        apply(&mut held, &updates);
+        apply_gray(&mut gray, &updates);
+        assert_eq!(held, expected(&plan.at(secs(t))), "{t} s");
+        assert_eq!(gray, expected_gray(&plan.at(secs(t))), "{t} s");
+        (updates, held.clone())
+    };
+    // Gray: the flag alone, both ways, both bands; the SNR as it was.
+    let (updates, now) = at(10.0);
+    assert_eq!(flags(&updates), of_1_4(UnicastData::Lost));
+    assert_eq!(updates.len(), 4, "no SNR changes");
+    assert_eq!(now, snr);
+    // Cut: every direction's SNR and flag.
+    let (updates, _) = at(20.0);
+    assert_eq!(flags(&updates), of_1_4(UnicastData::Carried));
+    assert_eq!(directions(&updates), 4);
+    assert_eq!(updates.len(), 8);
+    // Restored: the SNR back, no flag to send.
+    let (updates, now) = at(30.0);
+    assert_eq!(flags(&updates), []);
+    assert_eq!(now, snr);
+    // Gray again, then restored: the flag on, then off, the SNR never touched.
+    let (updates, _) = at(40.0);
+    assert_eq!(flags(&updates), of_1_4(UnicastData::Lost));
+    let (updates, now) = at(50.0);
+    assert_eq!(flags(&updates), of_1_4(UnicastData::Carried));
+    assert_eq!(now, snr);
+    assert_eq!(links.changes_at(secs(60.0)), []);
+}
+
+#[test]
+fn an_off_nodes_gray_links_lose_their_flag_until_it_is_on_again() {
+    let events = "[[events]]\nat_s = 10\nkind = \"link_gray\"\nnodes = [1, 4]\n";
+    let run = run(&[
+        static_node(1, 0.0),
+        static_node(4, 100.0),
+        static_node(7, 200.0),
+        events.to_owned(),
+    ]
+    .concat());
+    let mut links = LinkUpdates::new(plan(&run));
+    links.changes_at(Duration::ZERO);
+    assert_eq!(
+        flags(&links.changes_at(secs(10.0))),
+        of_1_4(UnicastData::Lost)
+    );
+    // Node 4 off: its links cut, the flags of 1–4 cleared with them.
+    links.power_off(node_id(4));
+    let off = links.changes_at(secs(15.0));
+    assert_eq!(flags(&off), of_1_4(UnicastData::Carried));
+    assert_eq!(
+        directions(&off),
+        8,
+        "node 4's links to 1 and 7, both ways, both bands"
+    );
+    // Back on: its links as the plan gives them, 1–4 still gray.
+    links.power_on(node_id(4));
+    let on = links.changes_at(secs(20.0));
+    assert_eq!(flags(&on), of_1_4(UnicastData::Lost));
+    assert_eq!(directions(&on), 8);
+}
+
+#[test]
+fn a_direction_counts_once_whatever_its_updates_set() {
+    let (a, b, c) = (
+        radio(1, Band::Mesh24),
+        radio(4, Band::Mesh24),
+        radio(7, Band::Mesh24),
+    );
+    let snr = |from, to| {
+        LinkUpdate::Snr(SnrUpdate {
+            from,
+            to,
+            snr: CUT_SNR,
+        })
+    };
+    let gray = |from, to| {
+        LinkUpdate::Gray(GrayUpdate {
+            from,
+            to,
+            unicast_data: UnicastData::Carried,
+        })
+    };
+    assert_eq!(directions(&[]), 0);
+    assert_eq!(directions(&[snr(a, b), gray(a, b)]), 1);
+    assert_eq!(directions(&[snr(a, b), snr(b, a), gray(a, c)]), 3);
 }

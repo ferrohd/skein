@@ -63,7 +63,7 @@ use thiserror::Error;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{Instrument as _, Span, debug, field, info, info_span};
 
-use super::air::{LinkUpdates, UPDATE_PERIOD};
+use super::air::{LinkUpdates, UPDATE_PERIOD, directions};
 use super::clock::since;
 use super::plan::{EudVeth, Netns, NodeBed, Radio, VethEnd};
 use super::ports::{
@@ -846,13 +846,13 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     }
 
     /// Sets the links that changed by `now`, the run's time the set is made at (ADR-124); returns
-    /// how many directions it set.
+    /// how many directions it set: their SNR, their gray flag or both.
     async fn set_links_at(&mut self, now: Duration) -> Result<usize, MediumError> {
         let changes = self.links.changes_at(now);
         if !changes.is_empty() {
             self.air.set(&changes).await?;
         }
-        Ok(changes.len())
+        Ok(directions(&changes))
     }
 }
 

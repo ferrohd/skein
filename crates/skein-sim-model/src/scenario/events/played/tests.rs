@@ -19,7 +19,10 @@ fn every_event_kind_reads_back_from_its_rows_columns() {
     let link = Acted::Link(Link::new(one, two).expect("two nodes"));
     for &kind in EventKind::VARIANTS {
         let rows: &[(Option<NodeId>, Option<Band>, Acted)] = match kind {
-            EventKind::LinkCut | EventKind::LinkRestore | EventKind::LinkDegrade => &[
+            EventKind::LinkCut
+            | EventKind::LinkRestore
+            | EventKind::LinkDegrade
+            | EventKind::LinkGray => &[
                 (Some(two), None, link),
                 (Some(two), Some(Band::Mesh24), link),
             ],

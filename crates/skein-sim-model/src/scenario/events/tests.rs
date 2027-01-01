@@ -168,28 +168,48 @@ fn degrade_by_6_db() -> LinkChange {
     LinkChange::Degrade(Attenuation::try_from(6.0).expect("above 0 dB"))
 }
 
-/// A link's state after each change, `None` where the change is refused.
+/// A link's state after each change, `None` where the change is refused (ADR-092 item 3, ADR-204
+/// item 5).
 fn link_table() -> Vec<(LinkState, LinkChange, Option<LinkState>)> {
     use LinkChange as C;
-    use LinkState::{Cut, Degraded, Normal};
+    use LinkState::{Cut, Degraded, Gray, Normal};
     let degrade = degrade_by_6_db();
     vec![
         (Normal, C::Cut, Some(Cut)),
         (Normal, C::Restore, None),
         (Normal, degrade, Some(Degraded)),
+        (Normal, C::Gray, Some(Gray)),
         (Cut, C::Cut, None),
         (Cut, C::Restore, Some(Normal)),
         (Cut, degrade, None),
+        (Cut, C::Gray, None),
         (Degraded, C::Cut, Some(Cut)),
         (Degraded, C::Restore, Some(Normal)),
         (Degraded, degrade, Some(Degraded)),
+        (Degraded, C::Gray, None),
+        (Gray, C::Cut, Some(Cut)),
+        (Gray, C::Restore, Some(Normal)),
+        (Gray, degrade, None),
+        (Gray, C::Gray, None),
     ]
 }
 
 #[rstest]
-fn a_link_is_cut_or_degraded_unless_cut_and_restored_unless_normal(
-    #[values(LinkState::Normal, LinkState::Cut, LinkState::Degraded)] state: LinkState,
-    #[values(LinkChange::Cut, LinkChange::Restore, degrade_by_6_db())] change: LinkChange,
+fn a_link_is_cut_degraded_or_gray_as_its_state_allows_and_restored_unless_normal(
+    #[values(
+        LinkState::Normal,
+        LinkState::Cut,
+        LinkState::Degraded,
+        LinkState::Gray
+    )]
+    state: LinkState,
+    #[values(
+        LinkChange::Cut,
+        LinkChange::Restore,
+        degrade_by_6_db(),
+        LinkChange::Gray
+    )]
+    change: LinkChange,
 ) {
     assert_eq!(state.after(change), row(&link_table(), state, change));
 }
@@ -499,6 +519,43 @@ fn jam(at: f64, node: u8, band: &str, duration: Option<f64>) -> String {
     ],
     vec![]
 )]
+// A gray link (ADR-204): cut and restored, turned gray again; never on a cut or degraded link, nor
+// degraded or gray again; without a band, on both bands of two ground nodes.
+#[case::gray_cut_restore_gray_restore(
+    vec![
+        on_link(1.0, "link_gray", [1, 3], None),
+        on_link(2.0, "link_cut", [3, 1], None),
+        on_link(3.0, "link_restore", [1, 3], None),
+        on_link(4.0, "link_gray", [3, 1], Some("mesh5")),
+        on_link(5.0, "link_restore", [1, 3], Some("mesh5")),
+    ],
+    vec![]
+)]
+#[case::a_cut_link_turned_gray(
+    vec![
+        on_link(1.0, "link_cut", [1, 3], Some("mesh24")),
+        on_link(2.0, "link_gray", [1, 3], Some("mesh24")),
+    ],
+    vec![("link-state", 1)]
+)]
+#[case::a_degraded_link_turned_gray(
+    vec![
+        on_link(1.0, "link_degrade", [1, 3], None),
+        on_link(2.0, "link_gray", [3, 1], None),
+    ],
+    vec![("link-state", 1)]
+)]
+#[case::a_gray_link_degraded_or_turned_gray_again(
+    vec![
+        on_link(1.0, "link_gray", [1, 3], None),
+        on_link(2.0, "link_degrade", [1, 3], Some("mesh24")),
+        on_link(3.0, "link_gray", [3, 1], Some("mesh5")),
+    ],
+    vec![("link-state", 1), ("link-state", 2)]
+)]
+#[case::a_gray_link_on_mesh5_to_a_uas_node(
+    vec![on_link(1.0, "link_gray", [1, 2], Some("mesh5"))], vec![("no-mesh5", 0)]
+)]
 #[case::a_link_from_a_node_to_itself(
     vec![on_link(1.0, "link_cut", [3, 3], None)], vec![("link-to-itself", 0)]
 )]
@@ -588,6 +645,7 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
         on_link(7.5, "link_cut", [1, 2], None),
         on_link(7.5, "link_restore", [1, 2], None),
         on_link(7.5, "link_cut", [3, 1], None),
+        on_link(7.7, "link_gray", [1, 2], None),
         jam(13.0, 2, "mesh24", Some(2.5)),
         jam(13.0, 3, "mesh5", None),
     ];
@@ -608,6 +666,7 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
             "7.5 s: link_cut 1–2 on mesh24",
             "7.5 s: link_restore 1–2 on mesh24",
             "7.5 s: link_cut 1–3 on both bands",
+            "7.7 s: link_gray 1–2 on mesh24",
             "8 s: node_down on node 3",
             "9 s: node_up on node 3",
             "10 s: crash on node 3",
@@ -657,7 +716,8 @@ fn event_kind_index(kind: EventKind) -> usize {
         EventKind::LinkCut => 10,
         EventKind::LinkRestore => 11,
         EventKind::LinkDegrade => 12,
-        EventKind::JamBand => 13,
+        EventKind::LinkGray => 13,
+        EventKind::JamBand => 14,
     }
 }
 
@@ -680,6 +740,7 @@ fn every_event_kind_is_read_by_its_name_and_printed_with_it() {
         "link_cut",
         "link_restore",
         "link_degrade",
+        "link_gray",
         "jam_band",
     ]);
     // The parser's names (serde) are the same: each kind's minimal table reads into its kind, on
@@ -692,7 +753,7 @@ fn every_event_kind_is_read_by_its_name_and_printed_with_it() {
     let nodes = BTreeMap::from([(node_id(1), ground), (node_id(2), ground)]);
     for &kind in EventKind::VARIANTS {
         let table = match kind {
-            EventKind::LinkCut | EventKind::LinkRestore => {
+            EventKind::LinkCut | EventKind::LinkRestore | EventKind::LinkGray => {
                 format!("kind = \"{kind}\"\nat_s = 1\nnodes = [1, 2]\n")
             }
             EventKind::LinkDegrade => {

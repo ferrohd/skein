@@ -20,7 +20,7 @@ use tempfile::TempDir;
 use tracing::Level;
 
 use super::*;
-use crate::testbed::air::tests::{apply, expected, plan};
+use crate::testbed::air::tests::{apply, apply_gray, expected, expected_gray, plan, snrs};
 use crate::testbed::csv::CsvError;
 use crate::testbed::fakes::{
     self, Call, CallLog, FakePorts, FakePrepared, FakeStarted, Fakes, Rule, event_log, ports, run,
@@ -31,7 +31,7 @@ use crate::testbed::netlink::NetlinkError;
 use crate::testbed::plan::{LinkState, Netns, Plan};
 use crate::testbed::ports::{LinkError, Medium as _, RadarError};
 use crate::testbed::wmediumd::WmediumdConfig;
-use crate::testbed::wserver::{SnrUpdate, WserverError};
+use crate::testbed::wserver::{LinkUpdate, SnrUpdate, WserverError};
 
 /// What a play of `run` acts on, as its setup leaves it: fakes whose calls go into a log, every
 /// node with its namespaces made and its container prepared, and the run's events on them.
@@ -125,7 +125,7 @@ fn logged(dir: &TempDir) -> Vec<EventRow> {
 }
 
 /// Each set a medium took, at the run's time it came.
-type Sets = Vec<(Duration, Vec<SnrUpdate>)>;
+type Sets = Vec<(Duration, Vec<LinkUpdate>)>;
 
 /// Plays `run` from now for `seconds`, with fakes whose calls go into `log`, on the fake medium;
 /// returns the sets it took and the rows.
@@ -225,6 +225,46 @@ async fn each_link_event_sets_its_links_at_its_own_time_and_a_jammer_also_at_its
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_gray_link_sets_its_flag_alone_its_cut_the_snr_and_the_flag_and_each_row_counts_its_directions()
+ {
+    // ADR-204: the gray link keeps its SNR; its cut sets both the SNR and the flag of each of its
+    // directions, each counted once; the restore gives back the SNR, the flag already clear.
+    let events = "[[events]]\nat_s = 1\nkind = \"link_gray\"\nnodes = [1, 4]\n\
+                  [[events]]\nat_s = 2\nkind = \"link_cut\"\nnodes = [4, 1]\n\
+                  [[events]]\nat_s = 3\nkind = \"link_restore\"\nnodes = [1, 4]\n";
+    let run = run(&[
+        static_node(1, 0.0),
+        static_node(4, 100.0),
+        events.to_owned(),
+    ]
+    .concat());
+    let (sets, rows) = play_for(&run, &CallLog::default(), 5).await;
+    let kinds: Vec<(u128, usize, usize)> = sets
+        .iter()
+        .map(|(t, updates)| {
+            let snr = updates
+                .iter()
+                .filter(|u| matches!(u, LinkUpdate::Snr(_)))
+                .count();
+            (t.as_millis(), snr, updates.len() - snr)
+        })
+        .collect();
+    // (time, SNR updates, gray updates): both bands, both ways.
+    assert_eq!(kinds, [(1000, 0, 4), (2000, 4, 4), (3000, 4, 0)]);
+    assert_each_set_holds_the_links_of_its_time(&run, &sets, Duration::ZERO);
+    let rows: Vec<_> = rows.iter().map(|r| (r.kind, r.detail)).collect();
+    let medium = |links| Detail::Medium { links };
+    assert_eq!(
+        rows,
+        [
+            (EventKind::LinkGray, medium(4)),
+            (EventKind::LinkCut, medium(4)),
+            (EventKind::LinkRestore, medium(4)),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
     // Node 2 flies (`uas`: no mesh5, 05 A4), so its link to node 1 runs mesh24 alone (ADR-107).
     let events = "[[events]]\nat_s = 1\nkind = \"link_cut\"\nnodes = [1, 2]\n\
@@ -241,7 +281,7 @@ async fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
     let sets: Vec<(u128, Vec<(MacAddress, MacAddress)>)> = sets
         .iter()
         .map(|(t, updates)| {
-            let ends = updates.iter().map(|u| (u.from, u.to)).collect();
+            let ends = updates.iter().map(LinkUpdate::direction).collect();
             (t.as_millis(), ends)
         })
         .collect();
@@ -579,7 +619,7 @@ async fn played_and_set(
     run: &Run,
     log: &CallLog,
     seconds: u64,
-) -> (Vec<(u128, Call)>, Vec<SnrUpdate>) {
+) -> (Vec<(u128, Call)>, Vec<LinkUpdate>) {
     let (calls, _, sets) = play_on_the_medium(run, log, seconds).await;
     (calls, sets.into_iter().flat_map(|(_, set)| set).collect())
 }
@@ -665,7 +705,7 @@ async fn a_crash_takes_its_node_off_the_air_at_once_then_kills_its_container() {
     expected.extend(cleared(6000, 1));
     assert_eq!(calls, expected);
     assert!(
-        cut[cut.len() - 8..].iter().all(|u| u.snr == CUT_SNR),
+        snrs(&cut[cut.len() - 8..]).iter().all(|u| u.snr == CUT_SNR),
         "{cut:?}"
     );
 }
@@ -704,10 +744,11 @@ async fn a_node_up_builds_its_node_boots_it_and_only_then_puts_it_on_the_air() {
     expected.push((14_000, Call::SetLinks(8)));
     assert_eq!(calls, expected);
     // Back to what the budget gives, as set before the first boot.
-    let back: BTreeMap<_, _> = updates[updates.len() - 8..]
+    let back: BTreeMap<_, _> = snrs(&updates[updates.len() - 8..])
         .iter()
         .map(|u| ((u.from, u.to), u.snr))
         .collect();
+    let first = snrs(&first);
     for (ends, snr) in &back {
         let before = first
             .iter()
@@ -928,29 +969,34 @@ fn stall() -> Rule {
 /// own time: no set takes a link back to an earlier time. `sets` are all a play's, from t = 0.
 fn assert_each_set_holds_the_links_of_its_time(
     run: &Run,
-    sets: &[(Duration, Vec<SnrUpdate>)],
+    sets: &[(Duration, Vec<LinkUpdate>)],
     from: Duration,
 ) {
     let plan = plan(run);
     let mut held = expected(&plan.at(Duration::ZERO));
+    let mut gray = expected_gray(&plan.at(Duration::ZERO));
     for (t, updates) in sets {
         apply(&mut held, updates);
+        apply_gray(&mut gray, updates);
         if *t >= from {
             assert_eq!(held, expected(&plan.at(*t)), "after the set at {t:?}");
+            assert_eq!(gray, expected_gray(&plan.at(*t)), "after the set at {t:?}");
         }
     }
 }
 
 /// The four directions of the cut of 1–4, on both bands.
-fn cut_1_4() -> Vec<SnrUpdate> {
+fn cut_1_4() -> Vec<LinkUpdate> {
     [Band::Mesh24, Band::Mesh5]
         .into_iter()
         .flat_map(|band| {
             let radio = |n| Radio::new(node_id(n), band).address();
-            [(1, 4), (4, 1)].map(|(from, to)| SnrUpdate {
-                from: radio(from),
-                to: radio(to),
-                snr: CUT_SNR,
+            [(1, 4), (4, 1)].map(|(from, to)| {
+                LinkUpdate::Snr(SnrUpdate {
+                    from: radio(from),
+                    to: radio(to),
+                    snr: CUT_SNR,
+                })
             })
         })
         .collect()
@@ -966,7 +1012,7 @@ async fn a_link_event_done_late_sets_the_links_of_the_time_it_is_done_and_no_set
     assert_each_set_holds_the_links_of_its_time(&run, &sets, Duration::ZERO);
     // Nothing during the stall, and at its end a single set: the cut's, with the walker's links
     // that changed since the tick of 5.8 s.
-    let stalled: Vec<(u128, &[SnrUpdate])> = sets
+    let stalled: Vec<(u128, &[LinkUpdate])> = sets
         .iter()
         .filter(|(t, _)| (5801..=6150).contains(&t.as_millis()))
         .map(|(t, updates)| (t.as_millis(), updates.as_slice()))
@@ -1025,7 +1071,7 @@ async fn a_link_event_done_late_whose_links_a_node_coming_on_set_logs_none_and_t
     // Node 7's links are cut until then, so the medium holds the plan's links from then on.
     assert_each_set_holds_the_links_of_its_time(&run, &sets, on);
     // Node 7's links and the cut, which is in force then, in one set: the cut sends nothing more.
-    let at_on: Vec<&[SnrUpdate]> = sets
+    let at_on: Vec<&[LinkUpdate]> = sets
         .iter()
         .filter(|(t, _)| *t == on)
         .map(|(_, updates)| updates.as_slice())

@@ -11,6 +11,7 @@ use skein_common::testing::node_id;
 use skein_sim_model::scenario::{EudLink, ImageConfig};
 
 use super::*;
+use crate::testbed::air::tests::snrs;
 use crate::testbed::fakes::{
     Call, CallLog, FAKE_CARD_MAX, FakeLeftoverContainers, FakeLeftoverMedium,
     FakeLeftoverNamespaces, Refused, Rule, logged, ports, run,
@@ -191,7 +192,7 @@ fn the_links_are_set_with_what_each_radios_card_allows() {
         let mut lock = RunLock::fake();
         let (up, _) = block_on(up(&mut lock, &two_nodes(), ports)).expect("up");
         block_on(up.down()).expect("down");
-        medium.updates()
+        snrs(&medium.updates())
     };
     let (open, tight) = (snrs(FAKE_CARD_MAX), snrs(TxLevel::from_dbm(5)));
     assert_eq!(open.len(), 4);
