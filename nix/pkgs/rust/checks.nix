@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# The workspace's Rust checks (07 §2): clippy, nextest, the doc tests, rustdoc, cargo-deny and the toolchain's
-# release, in the dev profile and with every warning denied.
+# The workspace's Rust checks (07 §2): clippy, nextest, the doc tests, rustdoc, the public APIs' foreign types,
+# cargo-deny and the toolchain's release, in the dev profile and with every warning denied.
 {
   pkgs,
   lib,
@@ -103,6 +103,13 @@ in
       '';
     }
   );
+  # No foreign type in a crate's public API but those its allow-list names (#976).
+  public-api-foreign = lib.callPackageWith (
+    pkgs
+    // {
+      inherit craneLib strictCheckArgs rustdocCodes;
+    }
+  ) ../../checks/public-api-foreign { };
   # Advisories need network access and run in CI outside the sandbox (S0.07).
   cargo-deny = craneLib.cargoDeny (
     commonArgs

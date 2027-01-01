@@ -26,7 +26,8 @@ radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
   a socket registers with, the workspace's base stack (ADR-081); nix's `Errno`, as refusals are errnos. A panicked
   connection's task is `NetlinkError::Panicked` from `Connection::close`, tokio's `JoinError` only its source, so a
   teardown goes on and reports it (ADR-158 item 1).
-  `checks.public-api-foreign` (#976) will enforce the list.
+  `checks.public-api-foreign` holds the API to this list (`nix/checks/public-api-foreign/allowed.nix`), with default
+  features and with `test-util`, which adds `Connection::stand_in`'s handle and `testing::changed`'s proptest strategy.
 - **Checked access:** production code reads replies and builds requests with checked access (`get`, `split_first_chunk`,
   iterators), never an index that can panic: `#![warn(clippy::indexing_slicing)]` covers the whole crate, `testing`
   included, and only tests index (`allow-indexing-slicing-in-tests`). Every public future is `Send` (`src/tests.rs`).

@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# checks.public-api-foreign's fixture (default.nix): a crate whose public API names another's types, which the check
+# must refuse. A workspace of its own, of path crates alone, so the check builds it offline without a lock file.
+[workspace]
+members = ["leaky", "outside"]
+resolver = "3"

@@ -60,6 +60,7 @@ in
           "cargo-doc"
           "cargo-features"
           "cargo-deny"
+          "public-api-foreign"
           "treefmt"
         ] (_: "rust")
         // lib.genAttrs [
@@ -81,6 +82,7 @@ in
         "cargo-doc"
         "cargo-features"
         "cargo-deny"
+        "public-api-foreign"
         "rust-version"
         "crate-deps"
         "test-util-dev-only"

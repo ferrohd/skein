@@ -51,7 +51,7 @@ Available as the corresponding bootstrap tasks land (S0.04–S0.07):
 | Rust doc tests (nextest skips them); with their error codes compared, as `checks.cargo-doctest-codes` | `cargo test --doc --workspace`; `RUSTDOC=rustdoc-codes cargo test --doc --workspace` |
 | Rust docs (as CI: every intra-doc link resolves) | `CARGO_BUILD_WARNINGS=deny cargo doc --workspace --no-deps --document-private-items` |
 | Licence check | `reuse lint` |
-| Bump Rust (ADR-074) | `nix flake update rust-overlay`, then `nix flake check` (set `rust-version` if it fails) |
+| Bump Rust (ADR-074) | `nix flake update rust-overlay`, then `nix flake check` (set `rust-version` if it fails; if `checks.public-api-foreign` reports a new rustdoc JSON format, check its walk against rustdoc-types' changelog, see that its fixture's report is unchanged, and add the version to `FORMAT_VERSIONS`) |
 | Simulator (from S2) | `nix run .#sim -- <scenario>` |
 
 Run `nix flake check` (or at least the checks relevant to your change) before pushing.
@@ -140,9 +140,10 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
 - **Crates before own code** (ADR-081, ADR-048): `std`, then a crate the workspace already uses, then a new crate, then
   own code. A new crate first proves it is useful: it does exactly the job (the PR's tests run it against our own
   cases), it promises what we rely on (e.g. the same output across releases where nodes must agree, ADR-078), its types
-  stay behind our boundary, it is healthy (`cargo-deny`, maintained, known) and it costs less than the code we would
-  own (`cargo tree`). Fill in the PR's *New dependencies* section; an ADR only where ADR-081 item 4 asks for one. Own
-  code where a vetted crate would do needs a reason in the PR.
+  stay behind our boundary (a crate that lists the foreign types its API may name is held to its list by
+  `checks.public-api-foreign`, `nix/checks/public-api-foreign/allowed.nix`), it is healthy (`cargo-deny`, maintained,
+  known) and it costs less than the code we would own (`cargo tree`). Fill in the PR's *New dependencies* section; an
+  ADR only where ADR-081 item 4 asks for one. Own code where a vetted crate would do needs a reason in the PR.
 - **Dependencies** (`proj-workspace-deps`): every dependency of every crate, internal or external, is declared once in
   the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
   `name.workspace = true` (adding `features` if needed), never its own version. cargo-deny fails a dependency two crates
