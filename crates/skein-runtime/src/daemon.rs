@@ -4,13 +4,15 @@
 //! [`run`]: a daemon's process, from its logging to its exit status, around its main loop; and
 //! [`Daemon`], what the main loop holds of it (ADR-175 item 5, ADR-192 item 1, ADR-206).
 
-use std::error::Error;
 use std::future::Future;
 use std::io;
 use std::pin::pin;
 use std::process::ExitCode;
 
-use skein_common::error::ErrorChain;
+use skein_common::error::{ErrorChain, HasKind, is_kind};
+use skein_common::name::{TextForm, UnknownName};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
+use thiserror::Error;
 use tokio::runtime::Builder;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
@@ -20,25 +22,6 @@ use crate::log::{self, Logging};
 use crate::notify::{Notice, Notifier, NotifyError, SdNotify};
 use crate::watchdog::{Pinged, Watchdog, WatchdogTimeout};
 use crate::{Drained, Stop, Supervisor, TaskEnd};
-
-/// An error with a stable, low-cardinality label for logs, status and metrics: a daemon's own, for
-/// its exit's log.
-pub trait HasKind {
-    /// The label.
-    fn kind(&self) -> &'static str;
-}
-
-impl HasKind for TaskEnd {
-    fn kind(&self) -> &'static str {
-        Self::kind(self)
-    }
-}
-
-impl HasKind for NotifyError {
-    fn kind(&self) -> &'static str {
-        Self::kind(self)
-    }
-}
 
 /// What a daemon's main loop holds: its supervised tasks, its stop and its watchdog. The loop owns
 /// it, and only the loop pings (ADR-175 item 5, ADR-192 item 1).
@@ -115,37 +98,91 @@ impl<N: Notifier> Daemon<N> {
 pub fn run<M, E>(main: M) -> ExitCode
 where
     M: AsyncFnOnce(&mut Daemon) -> Result<(), E>,
-    E: Error + HasKind + 'static,
+    E: HasKind + 'static,
 {
     match log::init() {
         Logging::Journald | Logging::Kept => {}
-        Logging::Stderr { journald } => {
-            warn!(error = %journald, "no journal: logging to stderr");
+        Logging::Stderr(error) => {
+            warn!(kind = %error.kind(), error = %ErrorChain(&error), "no journal: logging to stderr");
         }
     }
-    std::panic::set_hook(Box::new(|panic| error!(kind = "panic", "{panic}")));
+    std::panic::set_hook(Box::new(
+        |panic| error!(kind = %RunFailure::Panic, "{panic}"),
+    ));
     let runtime = match Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
-        Err(error) => {
-            error!(kind = "runtime", error = %error, "no runtime");
-            return ExitCode::FAILURE;
-        }
+        Err(source) => return RunError::Runtime(source).logged(),
     };
     let outcome = runtime.block_on(async {
-        let signal = stop_signal()?;
+        let signal = stop_signal().map_err(RunError::Signals)?;
         let timeout = WatchdogTimeout::from_env();
-        Ok::<_, io::Error>(supervise(SdNotify::new(), timeout, signal, main).await)
+        Ok::<_, RunError>(supervise(SdNotify::new(), timeout, signal, main).await)
     });
     // In sync code, once `block_on` has returned (ADR-157 item 4).
     drop(runtime);
     match outcome {
         Ok(outcome) => outcome.logged().into(),
-        Err(error) => {
-            error!(kind = "signal", error = %error, "the stop signals could not be listened to");
-            ExitCode::FAILURE
-        }
+        Err(error) => error.logged(),
     }
 }
+
+/// Why `run` could not start the main loop.
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(RunErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`RunError`]: its label in the log."
+)]
+enum RunError {
+    /// The runtime could not be built.
+    #[error("building the runtime")]
+    #[strum_discriminants(strum(to_string = "runtime"))]
+    Runtime(#[source] io::Error),
+    /// SIGTERM and SIGINT could not be listened to.
+    #[error("listening to the stop signals")]
+    #[strum_discriminants(strum(to_string = "signals"))]
+    Signals(#[source] io::Error),
+}
+
+impl TextForm for RunErrorKind {
+    const WHAT: &'static str = "run error";
+}
+
+impl HasKind for RunError {
+    type Kind = RunErrorKind;
+
+    fn kind(&self) -> RunErrorKind {
+        self.into()
+    }
+}
+
+impl RunError {
+    /// Logs the error with its kind, and gives the exit status: a failure.
+    fn logged(&self) -> ExitCode {
+        error!(kind = %self.kind(), error = %ErrorChain(self), "the daemon cannot run");
+        ExitCode::FAILURE
+    }
+}
+
+/// What `run` logs at error level that is no error value: its label.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RunFailure {
+    /// A panic, in any thread: the hook logs it before the thread unwinds.
+    #[strum(to_string = "panic")]
+    Panic,
+    /// The main loop returned before the stop ([`MainEnd::ReturnedBeforeTheStop`]).
+    #[strum(to_string = "main-returned")]
+    MainReturned,
+}
+
+impl TextForm for RunFailure {
+    const WHAT: &'static str = "run failure";
+}
+
+const _: () = is_kind::<RunFailure>();
 
 /// Completes at the first SIGTERM or SIGINT. Listening to them keeps a later one from killing the
 /// process during the drain, which systemd's `TimeoutStopSec` bounds.
@@ -216,7 +253,7 @@ where
 /// as the stop goes on.
 fn stopping(notifier: &impl Notifier) {
     if let Err(error) = notifier.notify(Notice::Stopping) {
-        warn!(kind = error.kind(), error = %ErrorChain(&error), "no STOPPING=1");
+        warn!(kind = %error.kind(), error = %ErrorChain(&error), "no STOPPING=1");
     }
 }
 
@@ -274,25 +311,25 @@ impl<E> Outcome<E> {
     }
 }
 
-impl<E: Error + HasKind + 'static> Outcome<E> {
+impl<E: HasKind + 'static> Outcome<E> {
     /// Logs how the daemon ended, each failure with its kind, and gives its exit status.
     fn logged(self) -> Exit {
         let exit = self.exit();
         match &self.main {
             MainEnd::Stopped => info!("stopped"),
             MainEnd::Failed(error) => {
-                error!(kind = error.kind(), error = %ErrorChain(error), "the main loop failed");
+                error!(kind = %error.kind(), error = %ErrorChain(error), "the main loop failed");
             }
             MainEnd::ReturnedBeforeTheStop => {
                 error!(
-                    kind = "main-returned",
+                    kind = %RunFailure::MainReturned,
                     "the main loop returned before the stop"
                 );
             }
         }
         if let Drained::Failed(ends) = &self.drained {
             for end in ends {
-                error!(kind = end.kind(), error = %ErrorChain(end), "a task failed in the drain");
+                error!(kind = %end.kind(), error = %ErrorChain(end), "a task failed in the drain");
             }
         }
         exit

@@ -15,6 +15,7 @@ use std::marker::PhantomData;
 use netlink_packet_core::{
     DecodeError, DefaultNla, NLA_TYPE_MASK, Nla, parse_mac, parse_string, parse_u32,
 };
+use skein_common::error::HasKind;
 use skein_common::identity::MacAddress;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
@@ -168,10 +169,10 @@ impl TextForm for ReplyErrorKind {
     const WHAT: &'static str = "reply error kind";
 }
 
-impl ReplyError {
-    /// Its kind, its label in logs and metrics: its discriminant.
-    #[must_use]
-    pub fn kind(&self) -> ReplyErrorKind {
+impl HasKind for ReplyError {
+    type Kind = ReplyErrorKind;
+
+    fn kind(&self) -> ReplyErrorKind {
         self.into()
     }
 }

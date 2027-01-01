@@ -32,7 +32,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
-use skein_common::error::ErrorChain;
+use skein_common::error::{ErrorChain, HasKind};
 use skein_common::name::UnknownName;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Band, Mounting, PerBand, ProfileName};

@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
+use skein_common::error::HasKind;
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 
@@ -75,10 +76,10 @@ pub enum MachineIdError {
     AllZero,
 }
 
-impl MachineIdError {
-    /// Its kind, its label in logs, status and metrics: its discriminant.
-    #[must_use]
-    pub fn kind(&self) -> MachineIdErrorKind {
+impl HasKind for MachineIdError {
+    type Kind = MachineIdErrorKind;
+
+    fn kind(&self) -> MachineIdErrorKind {
         self.into()
     }
 }

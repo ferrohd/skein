@@ -4,10 +4,10 @@
 //! Shared Skein code (07 §6.3).
 //!
 //! Grows with the backlog: identities and addressing (S1.06), the MTUs of the mesh points and the
-//! mesh's IP link (04 §4.3), an error's display with its sources (S2.42), and the radio vocabulary
-//! that pure cores, adapter crates and the simulator share ([`radio`], ADR-178 item 4): bands and
-//! mounting, profile names, regulatory domains and TX levels, frequencies and channels, what the
-//! kernel reports of a link, and 04 §9's multicast groups and ports.
+//! mesh's IP link (04 §4.3), an error's display with its sources (S2.42) and its kind, and the
+//! radio vocabulary that pure cores, adapter crates and the simulator share ([`radio`], ADR-178
+//! item 4): bands and mounting, profile names, regulatory domains and TX levels, frequencies and
+//! channels, what the kernel reports of a link, and 04 §9's multicast groups and ports.
 //!
 //! It holds the shared types alone (ADR-190 item 1): `name`, `error`, `non_empty`, `units`, `mtu`,
 //! `testing`, `radio` and `identity`. No file I/O, hashing, file format or secret: the profile data

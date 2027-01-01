@@ -13,6 +13,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use skein_common::error::HasKind;
 use skein_common::identity::{MeshId, NodeId};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
@@ -665,10 +666,11 @@ pub struct ImageConfigError {
     source: io::Error,
 }
 
-impl ImageConfigError {
-    /// Its kind, for logs and metrics (ADR-216): a missing file, or one that cannot be read.
-    #[must_use]
-    pub fn kind(&self) -> ImageConfigErrorKind {
+impl HasKind for ImageConfigError {
+    type Kind = ImageConfigErrorKind;
+
+    /// A missing file, or one that cannot be read (ADR-216).
+    fn kind(&self) -> ImageConfigErrorKind {
         if self.source.kind() == io::ErrorKind::NotFound {
             ImageConfigErrorKind::Missing
         } else {

@@ -6,6 +6,7 @@
 
 use std::io;
 
+use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -85,11 +86,35 @@ pub struct NotifyError {
     source: io::Error,
 }
 
-impl NotifyError {
-    /// Stable, low-cardinality label for logs, status and metrics.
-    #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        "notify"
+/// The kind of a [`NotifyError`], the notice that was not sent: its label in logs and metrics.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NotifyErrorKind {
+    /// `READY=1` was not sent.
+    #[strum(to_string = "notify-ready")]
+    Ready,
+    /// `STOPPING=1` was not sent.
+    #[strum(to_string = "notify-stopping")]
+    Stopping,
+    /// `WATCHDOG=1` was not sent.
+    #[strum(to_string = "notify-watchdog")]
+    Watchdog,
+}
+
+impl TextForm for NotifyErrorKind {
+    const WHAT: &'static str = "notify error";
+}
+
+impl HasKind for NotifyError {
+    type Kind = NotifyErrorKind;
+
+    fn kind(&self) -> NotifyErrorKind {
+        match self.notice {
+            Notice::Ready => NotifyErrorKind::Ready,
+            Notice::Stopping => NotifyErrorKind::Stopping,
+            Notice::Watchdog => NotifyErrorKind::Watchdog,
+        }
     }
 }
 

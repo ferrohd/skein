@@ -10,7 +10,10 @@ use std::future::{self, Future};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use skein_common::error::HasKind;
+use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::task::{Id, JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -153,16 +156,24 @@ impl Supervisor {
 pub(crate) struct Healthy<'a>(PhantomData<&'a mut Supervisor>);
 
 /// The end of a task that is the daemon's failure.
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(TaskEndKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`TaskEnd`], without its task: its label in logs and metrics."
+)]
 pub enum TaskEnd {
     /// It returned before the stop.
     #[error("task {task} returned before the stop")]
+    #[strum_discriminants(strum(to_string = "task-returned"))]
     Returned {
         /// The task.
         task: TaskName,
     },
     /// It returned an error.
     #[error("task {task} failed")]
+    #[strum_discriminants(strum(to_string = "task-failed"))]
     Failed {
         /// The task.
         task: TaskName,
@@ -172,6 +183,7 @@ pub enum TaskEnd {
     },
     /// It panicked.
     #[error("task {task} panicked: {message}")]
+    #[strum_discriminants(strum(to_string = "task-panicked"))]
     Panicked {
         /// The task.
         task: TaskName,
@@ -180,24 +192,26 @@ pub enum TaskEnd {
     },
     /// Its runtime aborted it.
     #[error("task {task} was aborted")]
+    #[strum_discriminants(strum(to_string = "task-aborted"))]
     Aborted {
         /// The task.
         task: TaskName,
     },
 }
 
-impl TaskEnd {
-    /// Stable, low-cardinality label for logs, status and metrics.
-    #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        match self {
-            Self::Returned { .. } => "task-returned",
-            Self::Failed { .. } => "task-failed",
-            Self::Panicked { .. } => "task-panicked",
-            Self::Aborted { .. } => "task-aborted",
-        }
-    }
+impl TextForm for TaskEndKind {
+    const WHAT: &'static str = "task end";
+}
 
+impl HasKind for TaskEnd {
+    type Kind = TaskEndKind;
+
+    fn kind(&self) -> TaskEndKind {
+        self.into()
+    }
+}
+
+impl TaskEnd {
     /// The task that ended.
     #[must_use]
     pub const fn task(&self) -> TaskName {

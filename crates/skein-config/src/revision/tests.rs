@@ -47,28 +47,6 @@ fn a_text_other_than_a_digest_in_lowercase_hex_is_no_revision(
     assert_eq!(text.parse::<Revision>(), Err(error));
 }
 
-/// The contract of skein-common's `Kind` (#846, ADR-216), which every kind meets so an error's
-/// `HasKind` can name it: checked at compile time until the trait lands.
-fn meets_the_kind_contract<K>()
-where
-    K: Copy
-        + Eq
-        + std::hash::Hash
-        + std::fmt::Debug
-        + std::fmt::Display
-        + Into<&'static str>
-        + std::str::FromStr<Err = skein_common::name::UnknownName>
-        + skein_common::name::TextForm
-        + strum::VariantArray
-        + 'static,
-{
-}
-
-#[test]
-fn the_revision_error_kind_meets_the_kind_contract() {
-    meets_the_kind_contract::<RevisionErrorKind>();
-}
-
 #[test]
 fn every_revision_error_kind_has_its_text_form() {
     assert_text_forms::<RevisionErrorKind>(&["revision-character", "revision-length"]);

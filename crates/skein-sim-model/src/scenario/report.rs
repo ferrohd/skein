@@ -8,7 +8,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use skein_common::error::ErrorChain;
+use skein_common::error::{ErrorChain, HasKind};
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -40,11 +40,14 @@ impl LoadError {
             error,
         }))
     }
+}
 
-    /// Its kind, for logs and metrics (ADR-216): a scenario's own error reaches them only inside
-    /// this one, so its two kinds are among these.
-    #[must_use]
-    pub const fn kind(&self) -> LoadErrorKind {
+impl HasKind for LoadError {
+    type Kind = LoadErrorKind;
+
+    /// A scenario's own error reaches logs and metrics only inside this one, so its two kinds are
+    /// among these (ADR-216).
+    fn kind(&self) -> LoadErrorKind {
         match self {
             Self::Read { .. } => LoadErrorKind::Unreadable,
             Self::Invalid(invalid) => match invalid.error {

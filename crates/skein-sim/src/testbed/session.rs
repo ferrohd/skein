@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use skein_common::error::HasKind;
 use skein_common::identity::NodeId;
 use skein_config::ConfigError;
 use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};

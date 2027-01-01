@@ -10,7 +10,6 @@ use skein_common::radio::Mounting;
 use thiserror::Error;
 use toml::Table;
 
-use super::SettingsErrorKind;
 use super::files::{NodeFile, Section, ServiceSections};
 
 /// A `node.toml` that the node's parser accepts: known sections and keys, values of the right type
@@ -75,14 +74,6 @@ impl Eq for NodeToml {}
 pub struct NodeTomlError(#[source] pub(super) toml::de::Error);
 
 impl NodeTomlError {
-    /// Its kind, whose text form is its label in logs, status and metrics (ADR-216): the node
-    /// settings' [`SettingsErrorKind::Node`], the kind of the [`SettingsError`](super::SettingsError)
-    /// it becomes.
-    #[must_use]
-    pub const fn kind(&self) -> SettingsErrorKind {
-        SettingsErrorKind::Node
-    }
-
     /// What is wrong, without its position: for a caller that reports it at its own source.
     #[must_use]
     pub fn message(&self) -> &str {

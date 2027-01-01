@@ -9,6 +9,7 @@ use std::path::Path;
 use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::Value as Json;
+use skein_common::error::HasKind;
 use skein_common::identity::MacAddress;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Khz, Mounting, Regdomain, TxLevel};

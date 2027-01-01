@@ -5,6 +5,7 @@
 //! errors point into the text, and it tells the mounting and the service sections.
 
 use rstest::rstest;
+use skein_common::error::HasKind;
 use skein_common::radio::Mounting;
 
 use crate::fixtures::DEFAULTS_TOML;
@@ -45,7 +46,7 @@ fn node_toml_accepts_what_the_node_can_read_and_nothing_else(
         }
         Err(error) => {
             assert!(!readable, "NodeToml refused a readable file");
-            assert_eq!(error.kind(), SettingsErrorKind::Node);
+            assert_eq!(SettingsError::from(error).kind(), SettingsErrorKind::Node);
         }
     }
 }

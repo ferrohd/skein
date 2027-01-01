@@ -18,6 +18,7 @@
 use std::time::Duration;
 
 use nix::errno::Errno;
+use skein_common::error::HasKind;
 use skein_common::identity::MacAddress;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, IfIndex, Throughput};
@@ -276,10 +277,10 @@ impl TextForm for BatmanErrorKind {
     const WHAT: &'static str = "batman-adv error kind";
 }
 
-impl BatmanError {
-    /// Its kind, its label in logs and metrics: its discriminant.
-    #[must_use]
-    pub fn kind(&self) -> BatmanErrorKind {
+impl HasKind for BatmanError {
+    type Kind = BatmanErrorKind;
+
+    fn kind(&self) -> BatmanErrorKind {
         self.into()
     }
 }

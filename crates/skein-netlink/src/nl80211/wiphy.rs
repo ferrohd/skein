@@ -12,6 +12,7 @@ use std::str::FromStr;
 
 use futures::TryStreamExt as _;
 use genetlink::GenetlinkHandle;
+use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Khz, TxLevel};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
@@ -109,10 +110,10 @@ impl TextForm for NoChannelMaxKind {
     const WHAT: &'static str = "channel maximum error kind";
 }
 
-impl NoChannelMax {
-    /// Its kind, its label in logs and metrics: its discriminant.
-    #[must_use]
-    pub fn kind(&self) -> NoChannelMaxKind {
+impl HasKind for NoChannelMax {
+    type Kind = NoChannelMaxKind;
+
+    fn kind(&self) -> NoChannelMaxKind {
         self.into()
     }
 }

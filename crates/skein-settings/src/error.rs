@@ -7,6 +7,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
@@ -49,11 +50,12 @@ pub enum SettingsError {
     },
 }
 
-impl SettingsError {
+impl HasKind for SettingsError {
+    type Kind = SettingsErrorKind;
+
     /// What failed, as a closed set, whose text form is its label in logs, status and metrics
     /// (ADR-216): its discriminant. The validator's `ConfigErrorKind` nests it (ADR-198).
-    #[must_use]
-    pub fn kind(&self) -> SettingsErrorKind {
+    fn kind(&self) -> SettingsErrorKind {
         self.into()
     }
 }

@@ -17,6 +17,7 @@ use std::str::FromStr;
 use headers::{ETag, Header as _, HeaderMapExt as _, IfMatch, IfNoneMatch};
 use http::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
 use http::{HeaderMap, HeaderValue};
+use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -179,11 +180,10 @@ impl TextForm for ETagErrorKind {
     const WHAT: &'static str = "entity tag error";
 }
 
-impl ETagError {
-    /// Stable, low-cardinality label for logs, status and metrics (ADR-216): its strum
-    /// discriminant.
-    #[must_use]
-    pub fn kind(&self) -> ETagErrorKind {
+impl HasKind for ETagError {
+    type Kind = ETagErrorKind;
+
+    fn kind(&self) -> ETagErrorKind {
         self.into()
     }
 }
@@ -337,11 +337,10 @@ impl TextForm for PreconditionErrorKind {
     const WHAT: &'static str = "precondition error";
 }
 
-impl PreconditionError {
-    /// Stable, low-cardinality label for logs, status and metrics (ADR-216): its strum
-    /// discriminant.
-    #[must_use]
-    pub fn kind(&self) -> PreconditionErrorKind {
+impl HasKind for PreconditionError {
+    type Kind = PreconditionErrorKind;
+
+    fn kind(&self) -> PreconditionErrorKind {
         self.into()
     }
 }

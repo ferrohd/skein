@@ -174,29 +174,6 @@ fn a_tag_and_a_precondition_are_written_in_the_fields_form() {
     assert_eq!(Precondition::of(None).to_string(), "If-None-Match: *");
 }
 
-/// The contract of skein-common's `Kind` (#846, ADR-216), which every kind meets so an error's
-/// `HasKind` can name it: checked at compile time until the trait lands.
-fn meets_the_kind_contract<K>()
-where
-    K: Copy
-        + Eq
-        + std::hash::Hash
-        + std::fmt::Debug
-        + std::fmt::Display
-        + Into<&'static str>
-        + std::str::FromStr<Err = skein_common::name::UnknownName>
-        + skein_common::name::TextForm
-        + strum::VariantArray
-        + 'static,
-{
-}
-
-#[test]
-fn every_error_kind_meets_the_kind_contract() {
-    meets_the_kind_contract::<ETagErrorKind>();
-    meets_the_kind_contract::<PreconditionErrorKind>();
-}
-
 #[test]
 fn every_error_kind_has_its_text_form() {
     assert_text_forms::<ETagErrorKind>(&[

@@ -1,11 +1,110 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! An error with its sources on one line: [`ErrorChain`].
+//! An error with its sources on one line, [`ErrorChain`]; and an error's kind, [`HasKind`].
 
 use std::error::Error;
 use std::fmt;
+use std::hash::Hash;
 use std::iter;
+use std::str::FromStr;
+
+use strum::VariantArray;
+
+use crate::name::{TextForm, UnknownName};
+
+/// An error's kinds (ADR-216, amending ADR-094 item 4): a closed set with one text form
+/// each, the label in logs, status and metrics, that prints and parses back (ADR-094), so a counter
+/// lists every kind from the start and a match over them is exhaustive. Every type with those
+/// traits is one; strum derives them (`EnumDiscriminants` of an error with variants).
+pub trait Kind:
+    Copy
+    + Eq
+    + Hash
+    + fmt::Debug
+    + fmt::Display
+    + Into<&'static str>
+    + FromStr<Err = UnknownName>
+    + TextForm
+    + VariantArray
+    + 'static
+{
+}
+
+impl<T> Kind for T where
+    T: Copy
+        + Eq
+        + Hash
+        + fmt::Debug
+        + fmt::Display
+        + Into<&'static str>
+        + FromStr<Err = UnknownName>
+        + TextForm
+        + VariantArray
+        + 'static
+{
+}
+
+/// Compiles only for a [`Kind`]: `const _: () = is_kind::<Label>();` pins that a label enum that
+/// is no error's kind keeps the contract too.
+pub const fn is_kind<K: Kind>() {}
+
+/// An error with a stable, low-cardinality [`Kind`] for logs, status and metrics. A string is no
+/// kind:
+///
+/// ```compile_fail,E0277
+/// use skein_common::error::HasKind;
+///
+/// #[derive(Debug, thiserror::Error)]
+/// #[error("gone")]
+/// struct Gone;
+///
+/// impl HasKind for Gone {
+///     type Kind = &'static str;
+///
+///     fn kind(&self) -> &'static str {
+///         "gone"
+///     }
+/// }
+/// ```
+///
+/// Nor is an enum that misses one of [`Kind`]'s bounds, here `Hash`:
+///
+/// ```compile_fail,E0277
+/// use skein_common::error::HasKind;
+/// use skein_common::name::{TextForm, UnknownName};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// #[derive(strum::Display, strum::EnumString, strum::IntoStaticStr, strum::VariantArray)]
+/// #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+/// enum GoneKind {
+///     #[strum(to_string = "gone")]
+///     Gone,
+/// }
+///
+/// impl TextForm for GoneKind {
+///     const WHAT: &'static str = "gone kind";
+/// }
+///
+/// #[derive(Debug, thiserror::Error)]
+/// #[error("gone")]
+/// struct Gone;
+///
+/// impl HasKind for Gone {
+///     type Kind = GoneKind;
+///
+///     fn kind(&self) -> GoneKind {
+///         GoneKind::Gone
+///     }
+/// }
+/// ```
+pub trait HasKind: Error {
+    /// The error's kinds: every value [`kind`](Self::kind) can return.
+    type Kind: Kind;
+
+    /// This error's kind.
+    fn kind(&self) -> Self::Kind;
+}
 
 /// An error, displayed with each of its sources after it: `a: b: c`, as `anyhow` displays an error
 /// with `{:#}`.

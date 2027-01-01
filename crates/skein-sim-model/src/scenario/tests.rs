@@ -15,6 +15,7 @@ use std::path::Path;
 
 use proptest::prelude::*;
 use rstest::rstest;
+use skein_common::error::HasKind;
 use skein_common::radio::Band;
 use skein_common::testing::{assert_text_forms, node_id};
 use toml::Table;
