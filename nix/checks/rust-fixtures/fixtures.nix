@@ -39,6 +39,20 @@ let
 in
 [
   {
+    # TimeoutStopSec and JobTimeoutSec of the wpa_supplicant@ units, which skein-systemd's test holds at
+    # or below radiod's command bound (ADR-192 item 4, ADR-208).
+    path = "crates/skein-systemd/tests/fixtures/wpa-supplicant-unit.json";
+    format = "json";
+    generated =
+      let
+        unit = nixosConfiguration.config.systemd.services."wpa_supplicant@";
+      in
+      prettyJson "wpa-supplicant-unit.json" {
+        inherit (unit.serviceConfig) TimeoutStopSec;
+        inherit (unit.unitConfig) JobTimeoutSec;
+      };
+  }
+  {
     path = "crates/skein-profiles/tests/fixtures/profiles.json";
     format = "json";
     generated = prettyJson "profiles.json" (

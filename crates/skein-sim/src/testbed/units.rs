@@ -14,7 +14,7 @@ use std::fmt;
 use std::future::Future;
 
 use skein_common::identity::NodeId;
-use skein_systemd::{ActiveState, Systemd, SystemdError, UnitName};
+use skein_systemd::{ActiveState, Stopped, Systemd, SystemdError, UnitName};
 use zbus::proxy::CacheProperties;
 
 use super::plan::Netns;
@@ -104,7 +104,8 @@ impl MediumUnit for Systemd {
     }
 
     async fn stop(&self) -> Result<(), SystemdError> {
-        Systemd::stop(self, &Unit::Wmediumd.into()).await
+        // How wmediumd's run ended is no verdict of skein-sim's: the run's asserts judge the medium.
+        ignoring_how_it_ended(Systemd::stop(self, &Unit::Wmediumd.into()).await)
     }
 
     async fn state(&self) -> Result<ActiveState, SystemdError> {
@@ -120,7 +121,8 @@ impl ContainerUnits for Systemd {
     }
 
     async fn stop(&self, node: NodeId) -> Result<(), SystemdError> {
-        Systemd::stop(self, &Unit::Container(node).into()).await
+        // A container's stop ends the node's run, whose asserts judge it, not how its init exited.
+        ignoring_how_it_ended(Systemd::stop(self, &Unit::Container(node).into()).await)
     }
 
     async fn kill(&self, node: NodeId) -> Result<(), SystemdError> {
@@ -137,6 +139,17 @@ impl ContainerUnits for Systemd {
 
     async fn reset_failed(&self, node: NodeId) -> Result<(), SystemdError> {
         Systemd::reset_failed(self, &Unit::Container(node).into()).await
+    }
+}
+
+/// A stop's outcome without how the unit's run ended, which skein-sim keeps no verdict on: an
+/// unclean end, and a result this systemd added, are a stop like any other.
+fn ignoring_how_it_ended(stop: Result<Stopped, SystemdError>) -> Result<(), SystemdError> {
+    if let Err(SystemdError::UnknownServiceResult { .. }) = stop {
+        return Ok(());
+    }
+    match stop? {
+        Stopped::Clean | Stopped::Unclean(_) | Stopped::NoServiceResult => Ok(()),
     }
 }
 

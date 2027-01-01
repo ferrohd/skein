@@ -77,6 +77,12 @@ in
     # Options set but not implemented yet (nix/lib/pending.nix).
     warnings = pending.warnings options config;
 
+    # Skein's runtime directory: the daemons' sockets (ADR-014) and radiod's own directory,
+    # /run/skein/radiod, which radiod's unit declares. Made at boot, 0755 root root, and owned by no
+    # unit, as systemd removes a unit's RuntimeDirectory when the unit stops, with what other units
+    # keep in it (ADR-209 item 1).
+    systemd.tmpfiles.rules = [ "d /run/skein 0755 root root -" ];
+
     services.openssh = {
       enable = true;
       settings = {

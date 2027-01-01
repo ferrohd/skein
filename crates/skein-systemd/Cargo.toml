@@ -28,8 +28,26 @@ zbus.workspace = true
 # Test helpers for other crates' tests: the constructors in `testing`.
 test-util = []
 
+[[example]]
+name = "unit-job"
+# Named, so crane's stub of it in the binaries' sources is this file, not a second one beside it.
+path = "examples/unit-job/main.rs"
+# Its tests: clap's checks of its command line and the spans `--within` reads.
+test = true
+
 [dev-dependencies]
+# unit-job's command line.
+clap.workspace = true
+# unit-job's `--within` spans, in jiff's friendly format.
+jiff.workspace = true
+proptest.workspace = true
 rstest.workspace = true
+# The fixture of the wpa_supplicant@ units' timeouts, read into a typed struct.
+serde.workspace = true
+serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
+# This crate's own `test-util` items (`testing::limit`, `testing::unit_name`), which the unit-job
+# example's tests use: an example links the library as another crate would.
+skein-systemd = { workspace = true, features = ["test-util"] }
 # Paused time (`start_paused`) for the bound's tests.
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

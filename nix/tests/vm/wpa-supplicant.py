@@ -16,17 +16,35 @@ A port ID is only unique within a network namespace: Skein's cfg80211 acts on a 
 namespace (ADR-160). So a socket released in B's namespace with the port IDs of A's mesh24 supplicant leaves A's mesh as
 it was, where stock cfg80211 takes A's mesh24 out of its mesh.
 
-params: version (the pinned wpa_supplicant release); the configurations mesh5, mesh24, obss_mesh and the access points
-neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix); netlink_release (netlink_release.py); guest_files
-(guest_files.py, which reads a file or a long output whole).
+The skein module's `wpa_supplicant@` units run each band's wpa_supplicant as skein-radiod will (ADR-186), from the
+configurations in /run/skein/radiod (ADR-209): started and stopped over D-Bus through skein-systemd, each command within
+radiod's command bound (`unit-job`, skein-systemd's example), so one that outlasts it fails the test, and each stop a
+clean exit. Their start and stop commands are timed here, RUNS times in each case: a start, a stop while the band is
+joined to its peer, and on mesh5 a stop during its CAC. The longest set the bound (ADR-192 item 2, ADR-208, ADR-228):
+twice it, rounded up to the next 100 ms. Their control sockets share /run/wpa_supplicant, which a band's stop leaves to
+the other band (ADR-209). A slow ExecStop makes systemd kill a stop at TimeoutStopSec: with the units' timeouts as
+shipped the stop outlasts the bound and the next stop reads the kill; with the job timeout lifted and a longer bound
+unit-job reads it itself, a unit unloaded at once included, as its stop pins the unit.
+
+params: version (the pinned wpa_supplicant release); the configurations mesh5, mesh24, obss_mesh, unit_mesh24,
+unit_mesh5 and the access points neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix); radiod_dir
+(radiod's runtime directory, skein.wpaSupplicant.configDirectory, which the units read their configurations from);
+slow_stop, no_job_timeout and collect_failed (runtime drop-ins: an ExecStop that outlasts TimeoutStopSec, no
+JobTimeoutSec, CollectMode=inactive-or-failed); netlink_release (netlink_release.py); guest_files (guest_files.py, which
+reads a file or a long output whole); journal (journal.py, the mesh5 unit's journal: a line waited for in the guest).
 """
 
 import re
 import runpy
+import statistics
 from datetime import timedelta
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 guest_files = runpy.run_path(params["guest_files"])
+# The bands' units, as the killed-stop subtests and the CAC waits name them.
+MESH24 = "wpa_supplicant@mesh24.service"
+MESH5 = "wpa_supplicant@mesh5.service"
+mesh5_journal = runpy.run_path(params["journal"])["Journal"](machine, MESH5, guest_files["output"])
 
 # wpa_supplicant's key ID of a mesh IGTK (`mesh_rsn.c`).
 IGTK_INDEX = 4
@@ -37,6 +55,12 @@ BIP_CMAC_128 = "00-0f-ac:6"
 KEY_REFUSED = ("kernel reports: key setting validation failed", "Failed to get current TX sequence for a key")
 # NETLINK_GENERIC (include/uapi/linux/netlink.h), the protocol of nl80211's sockets in /proc/net/netlink.
 NETLINK_GENERIC = 16
+# How often each of the units' jobs is timed, in each case.
+RUNS = 20
+# unit-job's exit statuses: of a stop that left a service that did not stop cleanly, and of a job that outlasted its
+# bound.
+UNCLEAN = 3
+TIMED_OUT = 4
 
 
 class Key(NamedTuple):
@@ -132,13 +156,13 @@ machine.wait_for_unit("multi-user.target")
 with subtest("Skein's wpa_supplicant is the pinned release"):
     assert machine.succeed("wpa_supplicant -v").splitlines()[0] == f"wpa_supplicant v{params['version']}"
 
-with subtest("hwsim radios with DFS support, two in namespace b"):
-    machine.succeed("modprobe mac80211_hwsim radios=7 channels=1", "iw reg set IT", "ip netns add b")
+with subtest("hwsim radios with DFS support, two in namespace b, two in namespace c"):
+    machine.succeed("modprobe mac80211_hwsim radios=11 channels=1", "iw reg set IT", "ip netns add b", "ip netns add c")
     machine.wait_until_succeeds("iw reg get | grep -q 'country IT: DFS-ETSI'", timeout=timedelta(seconds=30))
-    # wlan1 (mesh5) and wlan3 (mesh24) belong to node B.
-    for iface in ("wlan1", "wlan3"):
+    # wlan1 (mesh5) and wlan3 (mesh24) belong to node B; wlan9 (mesh24) and wlan10 (mesh5) to the units' peer.
+    for ns, iface in (("b", "wlan1"), ("b", "wlan3"), ("c", "wlan9"), ("c", "wlan10")):
         phy = machine.succeed(f"cat /sys/class/net/{iface}/phy80211/name").strip()
-        machine.succeed(f"iw phy {phy} set netns name b")
+        machine.succeed(f"iw phy {phy} set netns name {ns}")
 
 # nixpkgs' unprivileged-daemon patch puts wpa_cli's client socket in /run/wpa_supplicant/client
 # (created by NixOS's wireless service, which Skein does not use) and changes wpa_cli's default
@@ -148,6 +172,168 @@ machine.succeed("mkdir -p /run/wpa_supplicant/client")
 
 def cli(iface):
     return f"wpa_cli -p /run/wpa_supplicant -i {iface}"
+
+
+Band = Literal["mesh24", "mesh5"]
+Job = Literal["start", "stop"]
+
+
+class Case(NamedTuple):
+    """A case of the units' timed jobs: a job of one band's unit, in one state of the band."""
+
+    name: str
+    job: Job
+    band: Band
+
+
+START_MESH24 = Case("start mesh24", "start", "mesh24")
+STOP_MESH24_JOINED = Case("stop mesh24, joined", "stop", "mesh24")
+START_MESH5_BEFORE_ITS_CAC = Case("start mesh5, before its CAC", "start", "mesh5")
+STOP_MESH5_IN_ITS_CAC = Case("stop mesh5, in its CAC", "stop", "mesh5")
+START_MESH5_JOINING = Case("start mesh5, joining", "start", "mesh5")
+STOP_MESH5_JOINED = Case("stop mesh5, joined", "stop", "mesh5")
+
+
+def unit_job(job: Job, band: Band) -> timedelta:
+    """How long `job` of the band's wpa_supplicant@ unit took, over D-Bus through skein-systemd, from its request to its
+    JobRemoved signal, a stop with its read of how the service's run ended (unit-job prints whole microseconds). unit-job
+    fails a job that outlasts radiod's command bound, and a stop that leaves the service killed or failed."""
+    took = machine.succeed(f"unit-job {job} wpa_supplicant@{band}.service").strip()
+    return timedelta(microseconds=int(took))
+
+
+def peered(band: Band) -> None:
+    """Until the band's mesh point has its peer in namespace c: a link in ESTAB."""
+    retry(lambda _: "ESTAB" in plinks(None, band).values(), timeout=timedelta(seconds=30))
+
+
+def p99(durations: list[float]) -> float:
+    """The 99th percentile, linearly interpolated between the closest ranks (inclusive): with fewer than 100 durations,
+    between the two longest."""
+    return statistics.quantiles(durations, n=100, method="inclusive")[98]
+
+
+with subtest("the wpa_supplicant@ units: each band's interface, configuration and peer"):
+    # radiod creates each band's mesh point before it starts the band's unit (ADR-196): here on wlan7's and wlan8's
+    # radios, in the root namespace, as the units run there.
+    for iface, band in (("wlan7", "mesh24"), ("wlan8", "mesh5")):
+        phy = phy_of(None, iface)
+        machine.succeed(f"iw dev {iface} del", f"iw phy {phy} interface add {band} type mp")
+    # /run/skein is tmpfiles', no unit's (ADR-209).
+    assert machine.succeed("stat -c '%F %a %U %G' /run/skein").strip() == "directory 755 root root"
+    # radiod's own directory, which its unit's RuntimeDirectory=skein/radiod makes (ADR-209 item 1); that unit comes
+    # with S3.04.
+    machine.succeed(f"mkdir -m 755 {params['radiod_dir']}")
+    for band in ("mesh24", "mesh5"):
+        machine.succeed(f"install -m 600 {params[f'unit_{band}']} {params['radiod_dir']}/wpa_supplicant-{band}.conf")
+    start("c", "wlan9", params["unit_mesh24"])
+    start("c", "wlan10", params["unit_mesh5"])
+
+jobs: dict[Case, list[timedelta]] = {}
+
+
+def timed(case: Case) -> None:
+    jobs.setdefault(case, []).append(unit_job(case.job, case.band))
+
+
+with subtest("the wpa_supplicant@ units started and stopped over D-Bus through skein-systemd, their jobs timed"):
+    # Both bands at once, as radiod runs them, so their waits overlap: mesh24 joins its peer while mesh5 is in its CAC.
+    # Each start of mesh5 begins a CAC, as none has completed on 108+112 in the root namespace.
+    for _ in range(RUNS):
+        timed(START_MESH24)
+        timed(START_MESH5_BEFORE_ITS_CAC)
+        peered("mesh24")
+        # This run's CAC: the unit's current invocation, as the earlier runs' lines stay in its journal.
+        mesh5_journal.wait("DFS-CAC-START", invocation=mesh5_journal.invocation(), timeout=timedelta(seconds=30))
+        timed(STOP_MESH24_JOINED)
+        timed(STOP_MESH5_IN_ITS_CAC)
+    # Joined: after one CAC of 60 s (ETSI), the channel stays available (cfg80211's pre-CAC in ETSI), so the starts
+    # after it join at once; a CAC on every start would fail `peered`.
+    unit_job("start", "mesh5")
+    mesh5_journal.wait(
+        "DFS-CAC-COMPLETED success=1", invocation=mesh5_journal.invocation(), timeout=timedelta(seconds=90)
+    )
+    peered("mesh5")
+    timed(STOP_MESH5_JOINED)
+    for _ in range(RUNS - 1):
+        timed(START_MESH5_JOINING)
+        peered("mesh5")
+        timed(STOP_MESH5_JOINED)
+    rows = [f"{'job':32} {'runs':>4} {'median':>9} {'p99':>9} {'max':>9}"]
+    for case, durations in jobs.items():
+        ms = [d / timedelta(milliseconds=1) for d in durations]
+        rows.append(f"{case.name:32} {len(ms):4} {statistics.median(ms):9.1f} {p99(ms):9.1f} {max(ms):9.1f}")
+    everything = [d / timedelta(milliseconds=1) for durations in jobs.values() for d in durations]
+    rows.append(f"{'all':32} {len(everything):4} {'':9} {p99(everything):9.1f} {max(everything):9.1f}")
+    print("the wpa_supplicant@ units' jobs, in ms:\n" + "\n".join(rows), flush=True)
+
+with subtest("a band's stop leaves the control socket of the other band's wpa_supplicant (ADR-209)"):
+    unit_job("start", "mesh24")
+    unit_job("start", "mesh5")
+    machine.wait_until_succeeds("test -S /run/wpa_supplicant/mesh5", timeout=timedelta(seconds=30))
+    unit_job("stop", "mesh5")
+    machine.succeed("test -S /run/wpa_supplicant/mesh24", f"{cli('mesh24')} ping | grep -q PONG")
+    machine.fail("test -e /run/wpa_supplicant/mesh5")
+    unit_job("stop", "mesh24")
+    machine.succeed("test -d /run/wpa_supplicant")
+    # The peer goes too, so nodes A and B have the air to themselves.
+    machine.succeed("ip netns pids c | xargs -r kill")
+    machine.wait_until_succeeds('test -z "$(ip netns pids c)"', timeout=timedelta(seconds=30))
+
+
+DROP_INS = f"/run/systemd/system/{MESH24}.d"
+# The runtime drop-ins the test installs on mesh24's unit, each a key of `params`.
+DropIn = Literal["slow_stop", "no_job_timeout", "collect_failed"]
+
+
+def drop_ins(*names: DropIn) -> None:
+    """mesh24's unit with these runtime drop-ins alone."""
+    machine.succeed(f"rm -rf {DROP_INS}", f"mkdir -p {DROP_INS}")
+    for name in names:
+        machine.succeed(f"install -m 644 {params[name]} {DROP_INS}/{name}.conf")
+    machine.succeed("systemctl daemon-reload")
+
+
+def no_refs() -> None:
+    """Waits until no bus client holds a reference to mesh24's unit (its Refs property): systemd drops a client's
+    references when it leaves the bus (bus_unit_track_handler), once it has seen the client go."""
+    machine.wait_until_succeeds(f'test -z "$(systemctl show -p Refs --value {MESH24})"', timeout=timedelta(seconds=5))
+
+
+with subtest("the client reads a killed stop's result: with no job timeout and a longer bound, UNCLEAN"):
+    drop_ins("slow_stop", "no_job_timeout")
+    unit_job("start", "mesh24")
+    # The stop lasts until systemd kills it at TimeoutStopSec; with the job left to end and a bound past it, unit-job
+    # reads the result, `timeout`.
+    status, output = machine.execute(f"unit-job stop {MESH24} --within 2s 2>&1")
+    assert status == UNCLEAN, f"exit status {status}: {output}"
+    assert machine.succeed(f"systemctl show -p Result --value {MESH24}").strip() == "timeout"
+    no_refs()
+    machine.succeed(f"systemctl reset-failed {MESH24}")
+
+with subtest("the stop pins the unit: a killed unit unloaded at once still reads as killed"):
+    # CollectMode=inactive-or-failed unloads the failed unit as soon as nothing references it: unpinned, the result read
+    # after the stop would load it anew and read `success`. Only the exit status is asserted, as the unit is gone after.
+    drop_ins("slow_stop", "no_job_timeout", "collect_failed")
+    unit_job("start", "mesh24")
+    status, output = machine.execute(f"unit-job stop {MESH24} --within 2s 2>&1")
+    assert status == UNCLEAN, f"exit status {status}: {output}"
+
+with subtest("the shipped timeouts: a stop systemd kills outlasts radiod's bound, and the next stop reads the kill"):
+    # Only ExecStop is slowed: JobTimeoutSec and the command's deadline, both the bound, end the stop before
+    # TimeoutStopSec kills the service, and unit-job exits with TIMED_OUT whichever the client sees first. The
+    # reference it held when it gave up goes with its connection.
+    drop_ins("slow_stop")
+    unit_job("start", "mesh24")
+    status, output = machine.execute(f"unit-job stop {MESH24} 2>&1")
+    assert status == TIMED_OUT, f"exit status {status}: {output}"
+    no_refs()
+    machine.wait_until_succeeds(f"systemctl is-failed --quiet {MESH24}", timeout=timedelta(seconds=10))
+    assert machine.succeed(f"systemctl show -p Result --value {MESH24}").strip() == "timeout"
+    # radiod's next command is the next stop: the unit is failed, the job ends at once, and the result is the kill's.
+    status, output = machine.execute(f"unit-job stop {MESH24} 2>&1")
+    assert status == UNCLEAN, f"exit status {status}: {output}"
+    machine.succeed(f"rm -r {DROP_INS}", "systemctl daemon-reload", f"systemctl reset-failed {MESH24}")
 
 
 with subtest("mesh5 and mesh24 start on both nodes"):

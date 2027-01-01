@@ -13,6 +13,10 @@ let
   inherit (lib) mkOption types;
   cfg = config.skein;
   regulatory = import ../../lib/regulatory.nix { inherit lib; };
+  # radiod's command bound, skein_systemd::COMMAND_BOUND (ADR-192 item 2, ADR-208), in whole
+  # milliseconds as skein-systemd's test reads it (nix/checks/rust-fixtures/fixtures.nix): the
+  # units' timeouts stay at or below it (ADR-192 item 4), so what radiod stopped waiting for ends.
+  commandBound = "200ms";
 in
 {
   options.skein.radios.wifi.card = mkOption {
@@ -33,12 +37,44 @@ in
     pkgsText = "skeinPkgs";
   };
 
-  # A6 and A16 at build time (ADR-072, ADR-080): the per-band settings written to
-  # /etc/skein/defaults.toml, A16 against every shipped profile.
-  config.assertions = lib.mkIf cfg.enable (
-    map (r: {
+  # Read-only, so the template and what reads it name one directory: the wpa-supplicant VM test, and
+  # radiod's unit, whose RuntimeDirectory S3.04 derives from it (its path under /run).
+  options.skein.wpaSupplicant.configDirectory = mkOption {
+    type = types.strMatching "/.+";
+    default = "/run/skein/radiod";
+    readOnly = true;
+    internal = true;
+    description = "Where skein-radiod writes each band's wpa_supplicant configuration and its wpa_supplicant@ unit reads it: radiod's runtime directory, which radiod's unit declares and its restarts keep (ADR-209 item 1).";
+  };
+
+  config = lib.mkIf cfg.enable {
+    # A6 and A16 at build time (ADR-072, ADR-080): the per-band settings written to
+    # /etc/skein/defaults.toml, A16 against every shipped profile.
+    assertions = map (r: {
       assertion = r.ok;
       message = "[${r.id}] ${r.message}";
-    }) (regulatory.checkRadioDefaults cfg.profiles cfg.settings.radio)
-  );
+    }) (regulatory.checkRadioDefaults cfg.profiles cfg.settings.radio);
+
+    # One wpa_supplicant per band, wpa_supplicant@mesh24 and @mesh5 (ADR-186 item 1, 03 §5): skein-radiod
+    # writes the band's configuration (04 §4.1) into configDirectory while the unit is stopped, then starts or
+    # stops the unit over D-Bus through skein-systemd and waits for its job (S3.04). No target wants it.
+    # The interface is radiod's, created before the start (ADR-196), so the unit has no device dependency
+    # on it (ADR-192 item 4). %I is the instance unescaped, the band's interface name.
+    systemd.services."wpa_supplicant@" = {
+      description = "wpa_supplicant of the Skein mesh band %I";
+      serviceConfig = {
+        ExecStart = "${lib.getExe' cfg.wpaSupplicant.package "wpa_supplicant"} -D nl80211 -i %I -c ${cfg.wpaSupplicant.configDirectory}/wpa_supplicant-%I.conf";
+        Restart = "on-failure";
+        # The control sockets' directory, ctrl_interface=/run/wpa_supplicant (04 §4.1), which both bands
+        # share: kept when either stops, as systemd would otherwise remove it under the other, whose
+        # wpa_supplicant removes its own socket (ADR-209).
+        RuntimeDirectory = "wpa_supplicant";
+        RuntimeDirectoryPreserve = "yes";
+        # A stop radiod stopped waiting for ends: what has not exited by then is killed.
+        TimeoutStopSec = commandBound;
+      };
+      # A job radiod stopped waiting for is cancelled.
+      unitConfig.JobTimeoutSec = commandBound;
+    };
+  };
 }

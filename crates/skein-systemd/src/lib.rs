@@ -60,6 +60,14 @@ trait Manager {
     /// Resets the unit's failed state, and with it its start rate limit.
     fn reset_failed_unit(&self, name: &str) -> zbus::Result<()>;
 
+    /// Adds a reference of this client's to the unit, loading it: systemd unloads no unit a client
+    /// references (`unit_may_gc`), until the client drops the reference or leaves the bus.
+    fn ref_unit(&self, name: &str) -> zbus::Result<()>;
+
+    /// Drops one reference of this client's to the unit, sent without waiting for a reply.
+    #[zbus(no_reply)]
+    fn unref_unit(&self, name: &str) -> zbus::Result<()>;
+
     /// A job ended, with `result`.
     #[zbus(signal)]
     fn job_removed(
@@ -136,7 +144,7 @@ impl Bound {
 ///
 /// let zero = Limit(std::time::Duration::ZERO);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Limit(Duration);
 
 impl Limit {
@@ -156,6 +164,68 @@ impl Limit {
         self.0
     }
 }
+
+impl TryFrom<Duration> for Limit {
+    type Error = ZeroLimit;
+
+    fn try_from(limit: Duration) -> Result<Self, Self::Error> {
+        Self::new(limit).ok_or(ZeroLimit)
+    }
+}
+
+/// A [`Limit`] of zero, which would fail every command before systemd could answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a limit of zero, which fails every command before systemd can answer")]
+pub struct ZeroLimit;
+
+/// The longest `wpa_supplicant@` command the `wpa-supplicant` VM test measured, as radiod will run
+/// it (ADR-228): 76.7 ms, a stop of `mesh24` joined to its peer, with the service pinned and its
+/// result read after the job, of 20 starts and 20 stops of each band (stops while joined, `mesh5`'s
+/// also in its CAC), the two bands' cycles overlapping as radiod runs them and every command within
+/// the bound (CI run 53140505096, 2027-01-01). Later runs of the same test stayed below it: 58.2 ms
+/// (CI run 53165150293), and with the unref sent without waiting for a reply 55.2 ms, 74.0 ms and
+/// 58.0 ms (CI runs 53172594897, 53176760433, 53182064145); the longest stands. The T27 bench
+/// measures again on the reference cards (ADR-192 item 2).
+const LONGEST_MEASURED_COMMAND: Duration = Duration::from_micros(76_700);
+
+/// How often radiod's loop pings its watchdog, `WatchdogSec`/2: 5 s (07 §8.1, ADR-192 item 1).
+/// Every command's bound stays below it.
+const WATCHDOG_PING_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The step ADR-208 item 2 rounds the bound up to.
+const BOUND_STEP: Duration = Duration::from_millis(100);
+
+/// ADR-208 item 2's bound from the longest command measured (ADR-228): twice it, rounded up to the
+/// next multiple of 100 ms, where an exact multiple stays as it is (50 ms gives 100 ms, and
+/// 50.1 ms gives 200 ms); `None` if that is zero or not below the watchdog's ping interval, a
+/// measurement ADR-208 gives back to the owner.
+const fn bound_from(longest: Duration) -> Option<Limit> {
+    // Saturating, not checked: a doubled `Duration` that saturates is far past the ping interval,
+    // and `Duration::MAX`'s nanoseconds, rounded up to a step, are far inside `u128`, so neither
+    // saturation changes the answer, which is `None` either way.
+    let twice = longest.saturating_mul(2);
+    let step = BOUND_STEP.as_nanos();
+    let bound = twice.as_nanos().div_ceil(step).saturating_mul(step);
+    if bound >= WATCHDOG_PING_INTERVAL.as_nanos() {
+        return None;
+    }
+    Limit::new(Duration::from_nanos_u128(bound))
+}
+
+/// radiod's command bound (ADR-192 item 2, ADR-208, ADR-228): each command its loop runs ends
+/// within it, a systemd job with its D-Bus calls (`Bound::Within(COMMAND_BOUND)`) and an nl80211
+/// request alike. ADR-208 item 2's rule on the longest command the `wpa-supplicant` VM test
+/// measured on the `wpa_supplicant@` units, 76.7 ms (CI run 53140505096): twice it, rounded up to
+/// the next multiple of 100 ms, 200 ms, below the watchdog's ping interval of 5 s, or the build
+/// fails. `radios.nix` sets the units' `TimeoutStopSec` and `JobTimeoutSec` at or below it (ADR-192
+/// item 4), which a test holds it to through `nix/checks/rust-fixtures/fixtures.nix`.
+pub const COMMAND_BOUND: Limit = match bound_from(LONGEST_MEASURED_COMMAND) {
+    Some(bound) => bound,
+    None => panic!(
+        "ADR-208 item 2: twice the longest command, rounded up, is not below the watchdog's ping \
+         interval; the measurement goes back to the owner"
+    ),
+};
 
 /// A connection to systemd on the system bus, which starts, stops and looks at units, each command
 /// within the connection's [`Bound`].
@@ -214,15 +284,64 @@ impl Systemd {
         .await
     }
 
-    /// Stops `unit` and waits until it has stopped.
+    /// Stops `unit`, waits until it has stopped and, for a service, reads how its run ended, all
+    /// within the bound. The service is pinned meanwhile: the client references it (`RefUnit`,
+    /// `method_ref_unit` in `src/core/dbus-manager.c`, systemd v262.2) before the stop and drops
+    /// the reference (`UnrefUnit`) after the read, and systemd unloads no unit a client references
+    /// (`unit_may_gc`'s `bus_track` count, `src/core/unit.c`), so the result read is the one its
+    /// run ended with, never the default of a unit loaded anew.
+    ///
+    /// The reference is dropped after a stop or a read that failed too (`pinned`), by a request
+    /// that waits for no reply. A command that outlasts its bound is dropped at its deadline with
+    /// the reference held: it lasts until the client leaves the bus, when systemd drops the
+    /// client's references (`bus_unit_track_handler`, `src/core/dbus-unit.c`), and keeps the unit
+    /// loaded until then, which costs nothing else.
+    ///
+    /// With the `wpa_supplicant@` units' timeouts, at most the bound (ADR-192 item 4), a stop that
+    /// systemd has to kill outlasts the bound: the job's own timeout (`JobTimeoutSec`, armed when
+    /// systemd installs the job, `job_start_timer` in `src/core/job.c`) and the command's deadline
+    /// end it before `TimeoutStopSec` kills the service. The two fire milliseconds apart, and the
+    /// command fails with whichever the client sees first: [`SystemdError::Timeout`]
+    /// (`command-timeout`), or [`SystemdError::Job`] with [`JobResult::Timeout`] (`job-failed`).
+    /// radiod treats both alike (S3.04): the kill shows on its next command, whose stop reads
+    /// `timeout` ([`Stopped::Unclean`]).
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
-    /// [`SystemdError::NoJobResult`] if the signals ended first, [`SystemdError::Timeout`] if it
-    /// outlasted the bound, or a bus error.
-    pub async fn stop(&self, unit: &UnitName) -> Result<(), SystemdError> {
-        bounded(self.bound, Command::Stop, unit, |deadline| {
-            self.job(unit, Job::Stop, deadline)
+    /// [`SystemdError::NoJobResult`] if the signals ended first,
+    /// [`SystemdError::UnknownServiceResult`] for a result this systemd added,
+    /// [`SystemdError::Timeout`] if it outlasted the bound, or a bus error, a refused reference
+    /// included.
+    pub async fn stop(&self, unit: &UnitName) -> Result<Stopped, SystemdError> {
+        bounded(self.bound, Command::Stop, unit, |deadline| async move {
+            match unit.unit_type {
+                // Boxed: the reference's calls around the job would grow every consumer's future by
+                // as much again, past clippy's `large_futures` in skein-sim's run.
+                UnitType::Service => {
+                    Box::pin(pinned(
+                        async { Ok(self.manager.ref_unit(unit.as_str()).await?) },
+                        async {
+                            self.job(unit, Job::Stop, deadline).await?;
+                            self.service_result(unit).await.map(Stopped::from)
+                        },
+                        async || Ok(self.manager.unref_unit(unit.as_str()).await?),
+                    ))
+                    .await
+                }
+                UnitType::Socket
+                | UnitType::Device
+                | UnitType::Mount
+                | UnitType::Automount
+                | UnitType::Swap
+                | UnitType::Target
+                | UnitType::Path
+                | UnitType::Timer
+                | UnitType::Slice
+                | UnitType::Scope => {
+                    self.job(unit, Job::Stop, deadline).await?;
+                    Ok(Stopped::NoServiceResult)
+                }
+            }
         })
         .await
     }
@@ -286,16 +405,22 @@ impl Systemd {
         .await
     }
 
-    /// Why a service last stopped, to explain a job that failed.
-    async fn service_result(&self, unit: &UnitName) -> Result<String, SystemdError> {
+    /// How a service's last run ended: to explain a job that failed, and after a stop.
+    async fn service_result(&self, unit: &UnitName) -> Result<ServiceResult, SystemdError> {
         let path = self.manager.load_unit(unit.as_str()).await?;
-        Ok(ServiceProxy::builder(&self.connection)
+        let result = ServiceProxy::builder(&self.connection)
             .path(path)
             .cache_properties(CacheProperties::No)
             .build()
             .await?
             .result()
-            .await?)
+            .await?;
+        result
+            .parse()
+            .map_err(|source| SystemdError::UnknownServiceResult {
+                unit: unit.clone(),
+                source,
+            })
     }
 }
 
@@ -337,14 +462,31 @@ where
     })
 }
 
+/// `body`'s outcome with a unit pinned for it: `pin` first, then `body`, then `unpin`, whatever
+/// `body` came to, so a stop that failed drops its reference too. `unpin` sends its request and
+/// waits for no reply (`UnrefUnit` is `no_reply`), so it costs the command no round trip, and its
+/// failure, a request that could not be sent, never replaces `body`'s outcome: the reference then
+/// lasts until the client leaves the bus. A `pin` that failed, a refused reference, fails the
+/// command and runs neither.
+async fn pinned<T>(
+    pin: impl Future<Output = Result<(), SystemdError>>,
+    body: impl Future<Output = Result<T, SystemdError>>,
+    unpin: impl AsyncFnOnce() -> Result<(), SystemdError>,
+) -> Result<T, SystemdError> {
+    pin.await?;
+    let outcome = body.await;
+    let _unsent = unpin().await;
+    outcome
+}
+
 /// Why a service stopped, if systemd says so by `deadline`, its command's: a job systemd reported
 /// failed stays a failure (`job-failed`) when its explanation does not come in time. At the
 /// deadline itself this timer and the command's end together, and tokio's `Timeout` polls the
 /// future it wraps before its own timer (tokio 1.55, `time/timeout.rs`), so this one ends first.
-async fn explanation_by(
+async fn explanation_by<T>(
     deadline: Option<Instant>,
-    explanation: impl Future<Output = Result<String, SystemdError>>,
-) -> Option<String> {
+    explanation: impl Future<Output = Result<T, SystemdError>>,
+) -> Option<T> {
     match deadline {
         Some(deadline) => timeout_at(deadline, explanation).await.ok()?.ok(),
         None => explanation.await.ok(),
@@ -375,7 +517,7 @@ async fn job_ended(
     unit: &UnitName,
     call: impl Future<Output = Result<OwnedObjectPath, SystemdError>>,
     signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
-    explain: impl AsyncFnOnce() -> Option<String>,
+    explain: impl AsyncFnOnce() -> Option<ServiceResult>,
 ) -> Result<(), SystemdError> {
     let result = {
         let mut signals = pin!(signals.fuse());
@@ -461,21 +603,25 @@ where
 /// own name (`container@.service`) is none: systemd loads, starts and stops only its instances.
 /// It is checked once, where it is made ([`FromStr`], [`TryFrom<String>`]).
 ///
-/// The field is private, so code outside this module cannot build one unchecked:
+/// The fields are private, so code outside this module cannot build one unchecked:
 ///
-/// ```compile_fail,E0423
+/// ```compile_fail,E0451
 /// use skein_systemd::UnitName;
 ///
-/// let template = UnitName("container@.service".to_owned());
+/// let template = UnitName { name: "container@.service".to_owned(), unit_type: todo!() };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct UnitName(String);
+pub struct UnitName {
+    name: String,
+    /// The type its suffix names, which its check read.
+    unit_type: UnitType,
+}
 
 impl UnitName {
     /// The name.
     #[must_use]
     pub const fn as_str(&self) -> &str {
-        self.0.as_str()
+        self.name.as_str()
     }
 }
 
@@ -492,7 +638,7 @@ impl TryFrom<String> for UnitName {
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         match check_unit_name(&name) {
-            Ok(()) => Ok(Self(name)),
+            Ok(unit_type) => Ok(Self { name, unit_type }),
             Err(problem) => Err(UnitNameError { name, problem }),
         }
     }
@@ -500,14 +646,14 @@ impl TryFrom<String> for UnitName {
 
 impl fmt::Display for UnitName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.name)
     }
 }
 
-/// Why `name` is no [`UnitName`], if it is not one.
-fn check_unit_name(name: &str) -> Result<(), UnitNameProblem> {
+/// The type `name` names, if it is a [`UnitName`]; why it is none, if not.
+fn check_unit_name(name: &str) -> Result<UnitType, UnitNameProblem> {
     let (prefix, suffix) = name.rsplit_once('.').ok_or(UnitNameProblem::NoType)?;
-    suffix
+    let unit_type = suffix
         .parse::<UnitType>()
         .map_err(UnitNameProblem::UnknownType)?;
     match prefix.split_once('@') {
@@ -522,7 +668,7 @@ fn check_unit_name(name: &str) -> Result<(), UnitNameProblem> {
     if name.len() > UNIT_NAME_MAX_LEN {
         return Err(UnitNameProblem::TooLong(name.len()));
     }
-    Ok(())
+    Ok(unit_type)
 }
 
 /// Why `part` of a unit name's prefix (a plain unit's whole prefix, a template's name or an
@@ -545,7 +691,9 @@ const fn is_unit_name_char(c: char) -> bool {
 
 /// A unit's type, the suffix of its name (systemd.unit(5), *Description*); its text form is
 /// systemd's (ADR-094).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
+)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 enum UnitType {
     /// A service.
@@ -670,6 +818,117 @@ impl TextForm for JobResult {
     const WHAT: &'static str = "job result";
 }
 
+/// How a service's last run ended, its `Result` (`org.freedesktop.systemd1(5)`): systemd's
+/// `service_result_table` (`src/core/service.c`, v262). Its text form is systemd's (ADR-094).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub enum ServiceResult {
+    /// It ended without failure: it exited as its unit counts success, the stop signal's end
+    /// included.
+    #[strum(to_string = "success")]
+    Success,
+    /// systemd could not set up what the service needs to run.
+    #[strum(to_string = "resources")]
+    Resources,
+    /// It broke its type's protocol, as a PID file it never wrote.
+    #[strum(to_string = "protocol")]
+    Protocol,
+    /// A timeout of its own elapsed: at a stop, `TimeoutStopSec`, after which systemd killed it.
+    #[strum(to_string = "timeout")]
+    Timeout,
+    /// It exited with a status its unit does not count as success.
+    #[strum(to_string = "exit-code")]
+    ExitCode,
+    /// A signal other than its stop signal ended it.
+    #[strum(to_string = "signal")]
+    Signal,
+    /// It dumped core.
+    #[strum(to_string = "core-dump")]
+    CoreDump,
+    /// It did not ping its watchdog in time.
+    #[strum(to_string = "watchdog")]
+    Watchdog,
+    /// It was started more often than its start limit allows.
+    #[strum(to_string = "start-limit-hit")]
+    StartLimitHit,
+    /// The kernel's OOM killer ended one of its processes.
+    #[strum(to_string = "oom-kill")]
+    OomKill,
+    /// Its `ExecCondition=` skipped it.
+    #[strum(to_string = "exec-condition")]
+    ExecCondition,
+}
+
+impl TextForm for ServiceResult {
+    const WHAT: &'static str = "service result";
+}
+
+/// A [`ServiceResult`] systemd counts as a failure, its service left failed: neither `success` nor
+/// `exec-condition`. Only a [`Stopped`] read from a result holds one, so [`Stopped::Unclean`] holds
+/// no other:
+///
+/// ```compile_fail,E0423
+/// use skein_systemd::{ServiceFailure, ServiceResult};
+///
+/// let clean = ServiceFailure(ServiceResult::Success);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceFailure(ServiceResult);
+
+impl ServiceFailure {
+    /// The result, a failure: never [`ServiceResult::Success`] or [`ServiceResult::ExecCondition`].
+    #[must_use]
+    pub const fn result(self) -> ServiceResult {
+        self.0
+    }
+}
+
+impl fmt::Display for ServiceFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// How a unit's stop ended (ADR-192 item 4). A stop job ends `done` once the unit is down, also
+/// when systemd killed a service at its `TimeoutStopSec`: only the service's result tells them
+/// apart, which [`Systemd::stop`] reads after the job.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    /// A service whose last run ended without failure: it exited when asked, or its
+    /// `ExecCondition=` skipped it.
+    Clean,
+    /// A service whose last run did not end cleanly: [`ServiceResult::Timeout`] when systemd killed
+    /// it at its `TimeoutStopSec`, or what ended a run that had failed before the stop (the stop of
+    /// a failed unit is `done` at once, its result kept), so not every one is a kill. With the
+    /// `wpa_supplicant@` units' timeouts a kill outlasts the stop that caused it, which fails with
+    /// [`SystemdError::Timeout`] or with [`SystemdError::Job`] and [`JobResult::Timeout`], and
+    /// shows here on the next stop, which radiod's next command runs and reads (S3.04).
+    Unclean(ServiceFailure),
+    /// A unit other than a service, which has no service result to read: its job's `done` is all
+    /// systemd says.
+    NoServiceResult,
+}
+
+/// systemd's own split (`service_enter_dead`, `src/core/service.c`, v262.2): `success` and a skip
+/// by `ExecCondition=` leave the service dead, every other result failed.
+impl From<ServiceResult> for Stopped {
+    fn from(result: ServiceResult) -> Self {
+        match result {
+            ServiceResult::Success | ServiceResult::ExecCondition => Self::Clean,
+            ServiceResult::Resources
+            | ServiceResult::Protocol
+            | ServiceResult::Timeout
+            | ServiceResult::ExitCode
+            | ServiceResult::Signal
+            | ServiceResult::CoreDump
+            | ServiceResult::Watchdog
+            | ServiceResult::StartLimitHit
+            | ServiceResult::OomKill => Self::Unclean(ServiceFailure(result)),
+        }
+    }
+}
+
 /// A job the client asks systemd for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum Job {
@@ -769,7 +1028,7 @@ pub enum SystemdError {
     #[error("D-Bus")]
     Bus(#[from] zbus::Error),
     /// A job ended without doing what it was asked.
-    #[error("{job} {unit}: job {result}{}", explained(.unit_result.as_deref()))]
+    #[error("{job} {unit}: job {result}{}", explained(*.unit_result))]
     Job {
         /// The job.
         job: Job,
@@ -778,11 +1037,11 @@ pub enum SystemdError {
         /// How it ended: anything but [`JobResult::Done`].
         result: JobResult,
         /// Why the service stopped, as systemd says, when it is a service.
-        unit_result: Option<String>,
+        unit_result: Option<ServiceResult>,
     },
     /// A job ended with a result this systemd has and skein-systemd does not know, which is not
     /// `done`.
-    #[error("{job} {unit}: a job result skein-systemd does not know{}", explained(.unit_result.as_deref()))]
+    #[error("{job} {unit}: a job result skein-systemd does not know{}", explained(*.unit_result))]
     UnknownJobResult {
         /// The job.
         job: Job,
@@ -792,7 +1051,7 @@ pub enum SystemdError {
         #[source]
         source: UnknownName,
         /// Why the service stopped, as systemd says, when it is a service.
-        unit_result: Option<String>,
+        unit_result: Option<ServiceResult>,
     },
     /// The signals ended before the job's.
     #[error("{job} {unit}: no result from systemd")]
@@ -801,6 +1060,15 @@ pub enum SystemdError {
         job: Job,
         /// The unit.
         unit: UnitName,
+    },
+    /// A service result this systemd has and skein-systemd does not know, read after a stop.
+    #[error("{unit} stopped with a result skein-systemd does not know")]
+    UnknownServiceResult {
+        /// The unit.
+        unit: UnitName,
+        /// The result's name.
+        #[source]
+        source: UnknownName,
     },
     /// A state this systemd has and skein-systemd does not know.
     #[error("{unit} is in a state skein-systemd does not know")]
@@ -833,6 +1101,7 @@ impl SystemdError {
             Self::Job { .. } => "job-failed",
             Self::UnknownJobResult { .. } => "unknown-job-result",
             Self::NoJobResult { .. } => "no-job-result",
+            Self::UnknownServiceResult { .. } => "unknown-service-result",
             Self::UnknownState { .. } => "unknown-unit-state",
             Self::Timeout { .. } => "command-timeout",
         }
@@ -840,10 +1109,12 @@ impl SystemdError {
 }
 
 /// What a failed job's message adds: why the service stopped, if systemd said.
-fn explained(unit_result: Option<&str>) -> String {
+fn explained(unit_result: Option<ServiceResult>) -> String {
     unit_result.map_or_default(|r| format!(" (the service's result: {r})"))
 }
 
+#[cfg(test)]
+mod fixtures;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 #[cfg(test)]
