@@ -1,0 +1,15 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+#
+# The two seeds below are not failures of the committed code. They come from a deliberate mutation (#932):
+# with `pairs.sort_unstable()` removed from `AllowedPairs::try_from`, the order test and the duplicate test
+# failed on the cases these seeds generate; "shrinks to" shows the minimal case shrinking reached. Every
+# property test in src/tests.rs replays both seeds first. In the test that found it, a seed regenerates its failing
+# case while that test's strategy stays as it is; in any other (#968's DFS test among them) it is one more valid
+# input of that test's own.
+cc 8c2ce75a5c3e2c37e9d47170fbeefaf755b705275c60ae9b98c4a8c842710de7 # shrinks to (canonical, listed) = ([Pair40 { primary: Channel5(149), secondary: Channel5(153) }, Pair40 { primary: Channel5(173), secondary: Channel5(177) }], [Pair40 { primary: Channel5(173), secondary: Channel5(177) }, Pair40 { primary: Channel5(149), secondary: Channel5(153) }])
+cc c1ae467c24ccf5822372dedb9b25ead0e8864bafbdf38b175f6ee9ca1f204ba8 # shrinks to (repeated, listed) = (Pair40 { primary: Channel5(165), secondary: Channel5(169) }, [Pair40 { primary: Channel5(165), secondary: Channel5(169) }, Pair40 { primary: Channel5(173), secondary: Channel5(177) }, Pair40 { primary: Channel5(165), secondary: Channel5(169) }])

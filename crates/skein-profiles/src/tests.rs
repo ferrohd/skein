@@ -11,7 +11,8 @@ use std::time::Duration;
 use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::{Value, json};
-use skein_common::radio::{Band, Khz, Mounting, ProfileName};
+use skein_common::error::ErrorChain;
+use skein_common::radio::{Band, Channel5, Khz, Mounting, Pair40, ProfileName};
 use skein_common::testing::{assert_text_forms, freq_range};
 use skein_common::units::Dbm;
 use strum::VariantArray;
@@ -56,6 +57,18 @@ fn without(pointer: &str) -> Value {
 
 fn parse(file: &Value) -> Result<ShippedProfiles, ProfileFileError> {
     ShippedProfiles::from_json(&file.to_string())
+}
+
+/// Asserts that `file` is refused with an error whose message, with its sources, contains
+/// `refusal`: the refusal its fixture is there to trigger, not just any.
+#[track_caller]
+fn assert_refused(file: &Value, refusal: &str) {
+    let error = parse(file).expect_err("the file is refused");
+    let message = ErrorChain(&error).to_string();
+    assert!(
+        message.contains(refusal),
+        "{message:?} does not say {refusal:?}"
+    );
 }
 
 fn etsi(shipped: &ShippedProfiles) -> &Profile {
@@ -235,33 +248,94 @@ fn the_shipped_set_is_closed() {
 
     let mut file = fixture();
     file["fcc"] = file["etsi"].clone();
-    assert!(parse(&file).is_err(), "fcc is not shipped in v1");
+    assert_refused(&file, "unknown field `fcc`");
 }
 
 #[rstest]
-#[case::an_unknown_key(adding("/etsi/bands/mesh5", "extra", json!(1)))]
-#[case::a_missing_nullable_key(without("/etsi/bands/mesh5/maxEirpDbm"))]
-#[case::a_missing_required_key(without("/etsi/regdb"))]
-#[case::width_20(with("/etsi/bands/mesh5/widthMHz", json!(20)))]
-#[case::fixed_selection(with("/etsi/bands/mesh5/channelSelection", json!("fixed")))]
-#[case::a_lowercase_regdomain(with("/etsi/regdomain", json!("it")))]
-#[case::an_unknown_regdb(with("/etsi/regdb", json!("custom")))]
-#[case::a_pair_of_three(with("/etsi/bands/mesh5/allowedPairs", json!([[100, 104, 108]])))]
-#[case::not_a_40_mhz_pair(with("/etsi/bands/mesh5/allowedPairs", json!([[104, 108]])))]
-#[case::no_pairs(with("/etsi/bands/mesh5/allowedPairs", json!([])))]
-#[case::a_duplicate_pair(with("/etsi/bands/mesh5/allowedPairs", json!([[100, 104], [100, 104]])))]
-#[case::the_2_4_ghz_channel_14(with("/etsi/bands/mesh24/channel", json!(14)))]
-#[case::the_5_ghz_channel_201(with("/etsi/bands/mesh5/allowedPairs", json!([[201, 205]])))]
-#[case::a_fractional_cac(with("/etsi/bands/mesh5/cacS", json!(60.5)))]
-#[case::a_negative_cac(with("/etsi/bands/mesh5/cacS", json!(-1)))]
-#[case::a_zero_beacon_interval(with("/etsi/mesh/beaconIntTU", json!(0)))]
-#[case::a_string_eirp(with("/etsi/bands/mesh5/maxEirpDbm", json!("27")))]
+#[case::an_unknown_key(adding("/etsi/bands/mesh5", "extra", json!(1)), "unknown field `extra`")]
+#[case::a_missing_nullable_key(
+    without("/etsi/bands/mesh5/maxEirpDbm"),
+    "missing field `maxEirpDbm`"
+)]
+#[case::a_missing_required_key(without("/etsi/regdb"), "missing field `regdb`")]
+#[case::width_20(
+    with("/etsi/bands/mesh5/widthMHz", json!(20)),
+    "width must be 40 MHz, got 20"
+)]
+#[case::fixed_selection(
+    with("/etsi/bands/mesh5/channelSelection", json!("fixed")),
+    r#"unknown channel selection "fixed""#
+)]
+#[case::a_lowercase_regdomain(
+    with("/etsi/regdomain", json!("it")),
+    r#"regdomain must be two uppercase letters, got "it""#
+)]
+#[case::an_unknown_regdb(with("/etsi/regdb", json!("custom")), r#"unknown regdb "custom""#)]
+// serde's refusal of a third element in a fixed-size array.
+#[case::a_pair_of_three(
+    with("/etsi/bands/mesh5/allowedPairs", json!([[100, 104, 108]])),
+    "trailing characters"
+)]
+#[case::not_a_40_mhz_pair(
+    with("/etsi/bands/mesh5/allowedPairs", json!([[104, 108]])),
+    "104+108 is not a 40 MHz pair [n, n + 4] on the 802.11 raster"
+)]
+#[case::no_pairs(with("/etsi/bands/mesh5/allowedPairs", json!([])), "allowedPairs is empty")]
+#[case::a_duplicate_pair(
+    with("/etsi/bands/mesh5/allowedPairs", json!([[100, 104], [100, 104]])),
+    "allowedPairs contains 100+104 twice"
+)]
+#[case::the_2_4_ghz_channel_14(
+    with("/etsi/bands/mesh24/channel", json!(14)),
+    "2.4 GHz channel 14 is outside 1–13"
+)]
+#[case::the_5_ghz_channel_201(
+    with("/etsi/bands/mesh5/allowedPairs", json!([[201, 205]])),
+    "5 GHz channel 201 is outside 1–200"
+)]
+#[case::a_fractional_cac(
+    with("/etsi/bands/mesh5/cacS", json!(60.5)),
+    "invalid type: floating point `60.5`, expected u64"
+)]
+#[case::a_negative_cac(
+    with("/etsi/bands/mesh5/cacS", json!(-1)),
+    "invalid value: integer `-1`, expected u64"
+)]
+#[case::a_zero_beacon_interval(
+    with("/etsi/mesh/beaconIntTU", json!(0)),
+    "invalid value: integer `0`, expected a nonzero u64"
+)]
+#[case::a_string_eirp(
+    with("/etsi/bands/mesh5/maxEirpDbm", json!("27")),
+    r#"invalid type: string "27", expected f64"#
+)]
 // Nix: nonEmptyListOf; wpa_supplicant would fall back to rates of its own.
-#[case::no_basic_rates(with("/etsi/mesh/basicRatesMbps", json!([])))]
+#[case::no_basic_rates(
+    with("/etsi/mesh/basicRatesMbps", json!([])),
+    "invalid length 0, expected at least one element"
+)]
 // Nix: types.int; the node writes whole dBm (04 §4.1).
-#[case::a_fractional_rssi_threshold(with("/etsi/mesh/rssiThresholdDbm/mesh5", json!(-82.5)))]
-fn malformed_structure_is_rejected(#[case] file: Value) {
-    assert!(parse(&file).is_err());
+#[case::a_fractional_rssi_threshold(
+    with("/etsi/mesh/rssiThresholdDbm/mesh5", json!(-82.5)),
+    "invalid type: floating point `-82.5`, expected i32"
+)]
+fn malformed_structure_is_refused_for_what_its_fixture_breaks(
+    #[case] file: Value,
+    #[case] refusal: &str,
+) {
+    assert_refused(&file, refusal);
+}
+
+/// etsi's `mesh5` pairs once `file` is parsed, as the plan writes them (`100+104`).
+#[track_caller]
+fn etsi_pairs(file: &Value) -> Vec<String> {
+    let shipped = parse(file).expect("parses");
+    etsi(&shipped)
+        .mesh5()
+        .pairs()
+        .iter()
+        .map(|p| p.to_string())
+        .collect()
 }
 
 #[test]
@@ -270,26 +344,87 @@ fn allowed_pairs_are_kept_in_canonical_order() {
         "/etsi/bands/mesh5/allowedPairs",
         json!([[132, 136], [100, 104], [108, 112]]),
     );
-    let shipped = parse(&file).expect("parses");
-    let pairs: Vec<String> = etsi(&shipped)
-        .mesh5()
-        .pairs()
-        .iter()
-        .map(|p| p.to_string())
-        .collect();
     assert_eq!(
-        pairs,
+        etsi_pairs(&file),
         ["100+104", "108+112", "132+136"],
         "sorted by primary channel (ADR-078)"
     );
+    // Duplicates are found wherever they are listed.
     let duplicate = with(
         "/etsi/bands/mesh5/allowedPairs",
         json!([[108, 112], [100, 104], [108, 112]]),
     );
-    assert!(
-        parse(&duplicate).is_err(),
-        "duplicates are found wherever they are listed"
+    assert_refused(&duplicate, "allowedPairs contains 108+112 twice");
+}
+
+/// The minimal case of the order property test that shrinking reached with `pairs.sort_unstable()`
+/// removed from `AllowedPairs::try_from` (#932). An example stays valid whatever the property
+/// tests' strategies become; the seeds in `proptest-regressions/` do not.
+#[test]
+fn two_pairs_listed_high_first_are_kept_low_first() {
+    let file = with(
+        "/etsi/bands/mesh5/allowedPairs",
+        json!([[173, 177], [149, 153]]),
     );
+    assert_eq!(etsi_pairs(&file), ["149+153", "173+177"]);
+}
+
+/// The minimal case of the duplicate property test from the same mutation (#932): the two copies
+/// are listed apart, and the check of neighbours finds them only once the list is sorted.
+#[test]
+fn a_pair_listed_twice_around_another_is_refused_for_that_pair() {
+    let file = with(
+        "/etsi/bands/mesh5/allowedPairs",
+        json!([[165, 169], [173, 177], [165, 169]]),
+    );
+    assert_refused(&file, "allowedPairs contains 165+169 twice");
+}
+
+/// Every pair [`Pair40`] accepts, in canonical order: the type itself finds them, so the property
+/// tests below draw from the raster it checks (05 §4 conventions), not from a copy of it.
+fn every_pair() -> Vec<Pair40> {
+    (1..=u8::MAX)
+        .filter_map(|n| {
+            let channels = [Channel5::new(n)?, Channel5::new(n.checked_add(4)?)?];
+            Pair40::try_from(channels).ok()
+        })
+        .collect()
+}
+
+/// A non-empty set of distinct pairs, in canonical order.
+fn distinct_pairs() -> impl Strategy<Value = Vec<Pair40>> {
+    let every = every_pair();
+    let most = every.len();
+    prop::sample::subsequence(every, 1..=most)
+}
+
+proptest! {
+    /// Whatever order the profile data lists a set of pairs in, they are the same canonical
+    /// `AllowedPairs`, in ascending primary channel (ADR-078).
+    #[test]
+    fn every_order_of_a_set_of_pairs_gives_the_same_canonical_allowed_pairs(
+        (canonical, listed) in distinct_pairs()
+            .prop_flat_map(|pairs| (Just(pairs.clone()), Just(pairs).prop_shuffle())),
+    ) {
+        let allowed = AllowedPairs::try_from(listed).expect("distinct pairs are allowed");
+        prop_assert_eq!(allowed.iter().collect::<Vec<_>>(), canonical);
+    }
+
+    /// A list that holds a pair twice is refused, naming that pair, wherever the two are listed.
+    #[test]
+    fn a_list_with_a_pair_twice_is_refused_for_that_pair(
+        (repeated, listed) in distinct_pairs()
+            .prop_flat_map(|pairs| (prop::sample::select(pairs.clone()), Just(pairs)))
+            .prop_flat_map(|(repeated, mut pairs)| {
+                pairs.push(repeated);
+                (Just(repeated), Just(pairs).prop_shuffle())
+            }),
+    ) {
+        prop_assert_eq!(
+            AllowedPairs::try_from(listed),
+            Err(ProfileError::DuplicatePair(repeated))
+        );
+    }
 }
 
 #[test]
