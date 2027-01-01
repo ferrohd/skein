@@ -99,7 +99,7 @@ fn the_worked_examples_of_05_section_2_3() {
     );
     // A declared 5 dB feed loss counts as 3 dB: 20 − 5 + 3 = 18 dBm.
     let capped = ceiling(mesh24, antenna(5.0, 5.0), None).expect("settable");
-    assert_eq!(capped.feed_loss(), FEED_LOSS_CAP);
+    assert_eq!(capped.feed_loss().get(), FEED_LOSS_CAP);
     assert_eq!(
         capped.with_card_max(TxLevel::from_dbm(23)).level(),
         TxLevel::from_dbm(18)
@@ -260,6 +260,29 @@ fn a6_accepts_zero_and_names_each_negative_value(
             "kept as declared"
         );
     }
+}
+
+/// 05 §2.3, ADR-060 item 6: the formula counts the declared feed loss up to 3 dB, in the ceiling
+/// and in the power, and the antenna keeps the loss as declared.
+#[rstest]
+#[case::none(0.0, 0.0)]
+#[case::just_below_the_cap(2.99, 2.99)]
+#[case::at_the_cap(3.0, 3.0)]
+#[case::just_above_the_cap(3.01, 3.0)]
+#[case::far_above_the_cap(10.0, 3.0)]
+fn the_formula_counts_the_declared_feed_loss_up_to_3_db(
+    #[case] declared: f64,
+    #[case] counted: f64,
+) {
+    let antenna = antenna(5.0, declared);
+    assert_eq!(antenna.feed_loss(), db(declared), "kept as declared");
+    assert_eq!(antenna.counted_feed_loss().get(), db(counted));
+    let ceiling = ceiling(limits_of("etsi", "mesh24"), antenna, None).expect("settable");
+    let power = ceiling.with_card_max(TxLevel::from_dbm(23));
+    assert_eq!(
+        (ceiling.feed_loss().get(), power.feed_loss().get()),
+        (db(counted), db(counted))
+    );
 }
 
 #[test]
