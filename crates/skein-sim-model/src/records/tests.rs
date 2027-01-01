@@ -5,6 +5,7 @@
 
 use std::fmt::Display;
 
+use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::testing::assert_text_forms;
 use skein_common::testing::ms;
@@ -183,5 +184,44 @@ fn control_is_req_net_06s_list_and_floods_count_beside_it() {
     );
     for &category in AirtimeCategory::VARIANTS {
         assert_eq!(category.share(), one_row(&shares, category), "{category}");
+    }
+}
+
+/// A time of a session's step.
+fn step_time() -> impl Strategy<Value = Duration> {
+    any::<u64>().prop_map(Duration::from_nanos)
+}
+
+/// A session's progress: each step it reached, each with a time.
+fn progress() -> impl Strategy<Value = Progress> {
+    prop_oneof![
+        Just(Progress::Connecting),
+        step_time().prop_map(|connect| Progress::Connected { connect }),
+        (step_time(), step_time())
+            .prop_map(|(connect, handshake)| Progress::Handshaken { connect, handshake }),
+        (step_time(), step_time(), step_time(), step_time()).prop_map(
+            |(connect, handshake, first_byte, last_byte)| {
+                Progress::Answered(Answered {
+                    connect,
+                    handshake,
+                    first_byte,
+                    last_byte,
+                })
+            }
+        ),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn a_progress_reads_back_from_its_times(progress in progress()) {
+        prop_assert_eq!(Progress::of_times(progress.times()), Some(progress));
+    }
+
+    #[test]
+    fn times_that_read_as_a_progress_are_its_times(
+        times in prop::array::uniform4(prop::option::of(step_time())),
+    ) {
+        prop_assert!(Progress::of_times(times).is_none_or(|progress| progress.times() == times));
     }
 }

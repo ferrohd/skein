@@ -3,6 +3,7 @@
 
 //! Tests of the plots' data, from hand-made samples.
 
+use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::testing::{ms, node_id};
 
@@ -441,4 +442,43 @@ fn an_envelope_by_hand_keeps_its_median_between_its_ends() {
 #[should_panic(expected = "steps by value, their shares rising")]
 fn a_distribution_by_hand_keeps_its_steps_by_value() {
     let _distribution = Distribution::of(vec![step(2.0, 0.5), step(1.0, 0.6)], 0);
+}
+
+/// An axis of up to about 11 days, some of no time or of a few nanoseconds, and two times on it,
+/// some at its ends.
+fn axis_and_two_times() -> impl Strategy<Value = (Duration, Duration, Duration, Duration)> {
+    let from = 0_u64..1_000_000_000_000_000;
+    let span = prop_oneof![
+        1 => Just(0_u64),
+        2 => 1_u64..2_000,
+        4 => 0_u64..1_000_000_000_000_000,
+    ];
+    (from, span).prop_flat_map(|(from, span)| {
+        let at = move |offset: u64| Duration::from_nanos(from.saturating_add(offset));
+        let time = move || prop_oneof![1 => Just(0), 1 => Just(span), 3 => 0..=span].prop_map(at);
+        (Just(at(0)), Just(at(span)), time(), time())
+    })
+}
+
+proptest! {
+    #[test]
+    fn a_time_on_the_axis_is_in_one_of_the_buckets_and_a_later_one_never_in_an_earlier(
+        (from, to, t, u) in axis_and_two_times(),
+    ) {
+        let (early, late) = (t.min(u), t.max(u));
+        prop_assert!(bucket_of(early, from, to) < BUCKETS);
+        prop_assert!(bucket_of(late, from, to) < BUCKETS);
+        prop_assert!(bucket_of(early, from, to) <= bucket_of(late, from, to));
+    }
+
+    // Closed at its end: `bucket` rounds its edges down to a nanosecond, so a time `bucket_of` puts
+    // in a bucket may be at its end, and on an axis shorter than `BUCKETS` nanoseconds a bucket
+    // may hold no time but its start.
+    #[test]
+    fn a_time_on_the_axis_lies_within_the_bucket_drawn_for_it(
+        (from, to, t, _) in axis_and_two_times(),
+    ) {
+        let drawn = bucket(bucket_of(t, from, to), from, to);
+        prop_assert!(drawn.start() <= t && t <= drawn.end(), "{:?} in {:?}", t, drawn);
+    }
 }

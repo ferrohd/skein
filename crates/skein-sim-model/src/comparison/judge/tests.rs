@@ -4,6 +4,7 @@
 //! Tests of a comparison's judgement: the expected numbers are worked out apart from the code, with
 //! `SciPy` 1.15's `stats.t.ppf` and Python's `statistics` (2026-12-30).
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use proptest::prelude::*;
@@ -514,5 +515,95 @@ proptest! {
         let twice = estimate(Statistic::Difference, &make(2)).expect("an estimate");
         let width = |e: &Estimate| e.interval().map_or(f64::NAN, |i| i.high - i.low);
         prop_assert!(width(&twice) <= width(&once));
+    }
+}
+
+/// A variant's runs: each seed, from a few, so two variants share some, with a value or none.
+fn runs_by_seed() -> impl Strategy<Value = BTreeMap<Seed, Option<f64>>> {
+    let seed = (0_u64..24).prop_map(Seed::from);
+    prop::collection::btree_map(seed, prop::option::of(-1e6_f64..1e6), 0..16)
+}
+
+/// A normal `f64` of either sign, below 1e21 in size: above it [`Rounded`] writes digits the value
+/// does not have, and `±f64::MAX` as `±inf` (#973, which widens this to every finite value).
+fn normal_below_1e21() -> impl Strategy<Value = f64> {
+    use prop::num::f64::{NEGATIVE, NORMAL, POSITIVE};
+    (POSITIVE | NEGATIVE | NORMAL).prop_filter("below 1e21 (#973)", |value| value.abs() < 1e21)
+}
+
+/// The significant digits of a decimal text: without its sign, its point and its leading zeros,
+/// and in a whole number without its trailing zeros, which only place the point.
+fn significant_digits(text: &str) -> usize {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let digits: String = unsigned.chars().filter(|&c| c != '.').collect();
+    let digits = digits.trim_start_matches('0');
+    if unsigned.contains('.') {
+        digits.len()
+    } else {
+        digits.trim_end_matches('0').len()
+    }
+}
+
+#[rstest]
+#[case::four_digits("1.833", 4)]
+#[case::a_negative_fraction_with_leading_zeros("-0.001234", 4)]
+#[case::a_whole_number_with_zeros_that_place_the_point("1200", 2)]
+#[case::a_zero_within_the_digits("10.5", 3)]
+#[case::zero("0", 0)]
+#[case::noise_digits("602200000000000027262976", 24)]
+fn the_significant_digits_of_a_text_leave_out_its_sign_point_and_zeros_that_place_the_point(
+    #[case] text: &str,
+    #[case] digits: usize,
+) {
+    assert_eq!(significant_digits(text), digits);
+}
+
+proptest! {
+    #[test]
+    fn a_rounded_number_is_a_decimal_of_four_significant_digits_within_half_a_unit_of_the_last(
+        value in normal_below_1e21(),
+    ) {
+        let text = Rounded(value).to_string();
+        let unsigned = text.strip_prefix('-').unwrap_or(&text);
+        prop_assert!(
+            unsigned.chars().all(|c| c.is_ascii_digit() || c == '.'),
+            "{} written {}",
+            value,
+            text
+        );
+        prop_assert!(significant_digits(&text) <= 4, "{} written {}", value, text);
+        let read: f64 = text.parse().expect("a number");
+        // Half a unit of the fourth significant digit, at most 5e-4 of the value; and the
+        // parse's own rounding.
+        let within = 5e-4 * value.abs() * (1.0 + 1e-9);
+        prop_assert!((read - value).abs() <= within, "{} read as {}", value, read);
+    }
+
+    #[test]
+    fn pairing_splits_the_seeds_into_pairs_of_both_and_runs_of_one(
+        a in runs_by_seed(),
+        b in runs_by_seed(),
+    ) {
+        let (fast, slow) = (variant("fast"), variant("slow"));
+        let (pairs, unpaired) = pair((&fast, &a), (&slow, &b));
+        let of_a: BTreeSet<Seed> = a.keys().copied().collect();
+        let of_b: BTreeSet<Seed> = b.keys().copied().collect();
+
+        let paired: Vec<Seed> = pairs.iter().map(|p| p.seed).collect();
+        prop_assert!(paired.is_sorted_by(|x, y| x < y), "pairs in seed order, each once");
+        prop_assert_eq!(paired.iter().copied().collect::<BTreeSet<_>>(), &of_a & &of_b);
+        for p in &pairs {
+            prop_assert_eq!((p.variant, p.baseline), (a[&p.seed], b[&p.seed]));
+        }
+
+        let alone: Vec<Seed> = unpaired.iter().map(|&(_, seed)| seed).collect();
+        prop_assert!(alone.is_sorted_by(|x, y| x < y), "runs of one in seed order, each once");
+        prop_assert_eq!(alone.iter().copied().collect::<BTreeSet<_>>(), &of_a ^ &of_b);
+        for (name, seed) in &unpaired {
+            prop_assert_eq!(name, if of_a.contains(seed) { &fast } else { &slow });
+        }
+
+        let runs = pairs.len().saturating_add(unpaired.len());
+        prop_assert_eq!(runs, (&of_a | &of_b).len(), "a run of each seed, none twice");
     }
 }
