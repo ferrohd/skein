@@ -60,5 +60,7 @@ pkgs.testers.runNixOSTest {
   testScript = import ./lib/script.nix ./sim-links.py {
     scenario = "${scenario}/scenario.toml";
     nodeConfig = "${nodeSystem}/etc/skein";
+    guest_files = "${./lib/guest_files.py}";
+    journal = "${./lib/journal.py}";
   };
 }

@@ -11,7 +11,8 @@ node 4 on both bands but not node 7, so it reaches node 7 through node 4, and EU
 each interface of its own had IPv6 off before it came up (ADR-180, S2.24), node 4's again after its reboot.
 
 params: scenario (the run, held until the test stops it), nodes (the node IDs, in line), node_state (node_state.py, the
-dump of a wait that times out), guest_files (guest_files.py, which reads a file or a long output whole).
+dump of a wait that times out), guest_files (guest_files.py, which reads a file or a long output whole), journal
+(journal.py, skein-sim's journal: a line waited for in the guest, the journal read whole).
 """
 
 import itertools
@@ -26,6 +27,8 @@ node_state = runpy.run_path(params["node_state"])
 guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
+# skein-sim's journal: each line the script needs waited for in the guest, the journal read whole (#999).
+skein_sim = runpy.run_path(params["journal"])["Journal"](machine, UNIT, guest_files["output"])
 RUNS = "/var/lib/skein-sim/runs/mesh-3"
 NODES: list[int] = params["nodes"]
 FIRST, MIDDLE, LAST = NODES
@@ -172,7 +175,7 @@ machine.wait_for_unit("multi-user.target")
 
 with subtest("a run boots three nodes, each with its static mesh up"):
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
-    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    skein_sim.wait(r"testbed up")
     for node in NODES:
         inside(node, "systemctl is-active --quiet skein-static-mesh skein-static-wpa-mesh24 skein-static-wpa-mesh5")
 
@@ -311,7 +314,7 @@ with subtest("node 4 reboots: its namespace kept the last boot's interfaces, and
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
-    assert "stopped; testbed removed" in journal, journal
+    # Its last lines can reach the journal after the stop returns (#999): wait for the line in the guest.
+    skein_sim.wait(r"stopped; testbed removed")
     assert machine.succeed("ls /run/netns 2>/dev/null || true").split() == []
     assert machine.succeed("machinectl list --no-legend").strip() == ""

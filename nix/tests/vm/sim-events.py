@@ -26,7 +26,8 @@ Channel Move Time, the pair before it, mesh5 on its channel, one peer each; the 
 5660 MHz after the radar, makes skein-sim exit 1.
 
 params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check),
-guest_files (guest_files.py, which reads a file or a long output whole).
+guest_files (guest_files.py, which reads a file or a long output whole), journal (journal.py, skein-sim's journal: a
+line waited for in the guest, the journal read whole).
 """
 
 import math
@@ -39,6 +40,8 @@ from datetime import timedelta
 guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
+# skein-sim's journal: each line the script needs waited for in the guest, the journal read whole (#999).
+skein_sim = runpy.run_path(params["journal"])["Journal"](machine, UNIT, guest_files["output"])
 RUNS = "/var/lib/skein-sim/runs/sim-events"
 # The radar, and the asserts' windows (sim-events.nix): the pair from the end of the CAC, peers once mesh24 runs.
 RADAR = 105.0
@@ -115,13 +118,6 @@ def snr(band: str, sender: int, receiver: int, at: int) -> int:
     return int(line.group(1))
 
 
-def logged(pattern: str) -> None:
-    """Waits until skein-sim's journal has a line matching the extended regex `pattern`."""
-    machine.wait_until_succeeds(
-        f"journalctl -u {UNIT} -o cat | grep -qE {shlex.quote(pattern)}", timeout=timedelta(seconds=150)
-    )
-
-
 def state() -> str:
     """What every node's mesh looks like, for a wait that times out."""
     commands = (
@@ -168,7 +164,7 @@ machine.wait_for_unit("multi-user.target")
 
 with subtest("a run with events starts, and both nodes peer on mesh24 at the budget's signal"):
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
-    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    skein_sim.wait(r"testbed up")
     plain = {(1, 4): snr("mesh24", 1, 4, 0), (4, 1): snr("mesh24", 4, 1, 0)}
     wait_for(signals(plain), timeout=timedelta(seconds=19))
     (run,) = machine.succeed(f"ls {RUNS}").split()
@@ -177,7 +173,7 @@ with subtest("a run with events starts, and both nodes peer on mesh24 at the bud
 with subtest("link_degrade at 20 s: both directions of 1–4 on mesh24 lose its 10 dB"):
     degraded = {(1, 4): snr("mesh24", 1, 4, 20), (4, 1): snr("mesh24", 4, 1, 20)}
     assert degraded == {link: value - 10 for link, value in plain.items()}, (degraded, plain)
-    logged(r": event .*kind=link_degrade .*links=2")
+    skein_sim.wait(r": event .*kind=link_degrade .*links=2")
     wait_for(signals(degraded), timeout=timedelta(seconds=9))
 
 with subtest("jam_band at 30 s: only the links into node 1 lose what the jammer adds to its noise"):
@@ -185,37 +181,37 @@ with subtest("jam_band at 30 s: only the links into node 1 lose what the jammer 
     # -91 dBm ⊕ -81 dBm = -80.59 dBm: 10.41 dB more noise at node 1, none at node 4.
     assert jammed[(1, 4)] == plain[(1, 4)], (jammed, plain)
     assert plain[(4, 1)] - jammed[(4, 1)] in (10, 11), (jammed, plain)
-    logged(r": event .*kind=jam_band .*links=")
+    skein_sim.wait(r": event .*kind=jam_band .*links=")
     wait_for(signals(jammed), timeout=timedelta(seconds=12))
 
 with subtest("the jammer ends at 45 s: the links into node 1 are back"):
-    logged(r": jammer ends .*kind=jam_band .*node=1 .*links=1")
+    skein_sim.wait(r": jammer ends .*kind=jam_band .*node=1 .*links=1")
     wait_for(signals(plain), timeout=timedelta(seconds=4))
 
 with subtest("eud_detach at 50 s and eud_attach at 60 s: node 1's EUD port loses its carrier and gets it back"):
     assert carrier(1) == "1", state()
-    logged(r": event .*kind=eud_detach")
+    skein_sim.wait(r": event .*kind=eud_detach")
     wait_for(lambda: carrier(1) == "0", timeout=timedelta(seconds=8))
     assert "state DOWN" in machine.succeed("ip -n skein-1-eud -o link show eth0")
-    logged(r": event .*kind=eud_attach")
+    skein_sim.wait(r": event .*kind=eud_attach")
     wait_for(lambda: carrier(1) == "1", timeout=timedelta(seconds=4))
 
 with subtest("the uplink events are logged as placeholders until S6.01"):
     for kind in ("uplink_unreachable", "uplink_down", "uplink_up"):
-        logged(rf": event .*kind={kind} .*placeholder=")
+        skein_sim.wait(rf": event .*kind={kind} .*placeholder=")
 
 with subtest("link_cut at 75 s: node 1 no longer reaches node 4; link_restore at 90 s: it does again"):
     wait_for(lambda: succeeds_inside(1, f"ping -c 1 -W 1 {NODE_4}"), timeout=timedelta(seconds=7))
-    logged(r": event .*kind=link_cut .*links=4")
+    skein_sim.wait(r": event .*kind=link_cut .*links=4")
     # Not one reply in three.
     wait_for(lambda: not succeeds_inside(1, f"ping -c 3 -W 1 {NODE_4}"), timeout=timedelta(seconds=10))
-    logged(r": event .*kind=link_restore .*on both bands .*links=4")
+    skein_sim.wait(r": event .*kind=link_restore .*on both bands .*links=4")
     wait_for(lambda: succeeds_inside(1, f"ping -c 1 -W 1 {NODE_4}"), timeout=timedelta(seconds=30))
 
 with subtest("radar at 105 s: node 4 detects radar on mesh5's channel, 132 (5660 MHz); node 1 does not"):
     mesh5 = "journalctl -u skein-static-wpa-mesh5 -o cat"
     wait_for(lambda: peer_signal(4, "mesh5", 1) is not None, timeout=timedelta(seconds=30))
-    logged(r": event .*kind=radar .*radio=skein-4-mesh5")
+    skein_sim.wait(r": event .*kind=radar .*radio=skein-4-mesh5")
     wait_for(lambda: "DFS-RADAR-DETECTED freq=5660" in maybe_inside(4, mesh5), timeout=timedelta(seconds=10))
     # cfg80211 would have told node 1 within milliseconds, had it shared the state. Node 1 may still follow node 4's
     # channel switch over the air, as a mesh peer.
@@ -231,13 +227,13 @@ with subtest(
 ):
     wait_for(lambda: succeeds_inside(1, f"ping -c 1 -W 1 {NODE_4}"), timeout=timedelta(seconds=20))
     failed = tx_failed(1, 4)
-    logged(r": event t_s=125\.0 .*kind=link_gray .*on both bands .*links=4")
+    skein_sim.wait(r": event t_s=125\.0 .*kind=link_gray .*on both bands .*links=4")
     # Not one reply in three: every try of the echo requests and replies lost, never acknowledged (ADR-204).
     wait_for(lambda: not succeeds_inside(1, f"ping -c 3 -W 1 {NODE_4}"), timeout=timedelta(seconds=10))
     assert tx_failed(1, 4) > failed, (failed, tx_failed(1, 4))
     # Both stations stay peers: the beacons and broadcasts keep them active.
     assert peer_signal(1, "mesh24", 4) is not None and peer_signal(4, "mesh24", 1) is not None, state()
-    logged(r": event t_s=150\.0 .*kind=link_restore .*on both bands .*links=4")
+    skein_sim.wait(r": event t_s=150\.0 .*kind=link_restore .*on both bands .*links=4")
     wait_for(lambda: succeeds_inside(1, f"ping -c 1 -W 1 {NODE_4}"), timeout=timedelta(seconds=30))
 
     # Through the gray link, a second after it came, to a second before its restore: batman-adv hears node 4 (its ELP
@@ -351,8 +347,8 @@ with subtest("stopping the run removes the testbed, and judges its asserts: the 
     machine.succeed(f"systemctl stop {UNIT}")
     # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
     # returns (#997): wait for each line in the guest. The unit runs once in this script, so its journal is this run's.
-    logged(r"stopped; testbed removed")
-    logged(r"^4 of 5 asserts held$")
+    skein_sim.wait(r"stopped; testbed removed")
+    skein_sim.wait(r"^4 of 5 asserts held$")
     status = machine.succeed(f"systemctl show -p ExecMainStatus --value {UNIT}").strip()
     assert status == str(BROKEN), status
     report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}

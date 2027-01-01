@@ -12,7 +12,8 @@ run's passphrase in `/persist/skein`. One run holds the testbed at a time; its t
 radios, and every run starts from fresh radios and fresh containers.
 
 params: held (a scenario held until the test stops it), short (one of 5 s), nodes (node ID: attached, detached or
-none), guest_files (guest_files.py, which reads a file or a long output whole).
+none), guest_files (guest_files.py, which reads a file or a long output whole), journal (journal.py, skein-sim's
+journal: a line waited for in the guest, the journal read whole).
 """
 
 import json
@@ -25,6 +26,10 @@ from datetime import timedelta
 guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
+# skein-sim's and wmediumd's journals: each line the script needs waited for in the guest, a journal read whole (#999).
+Journal = runpy.run_path(params["journal"])["Journal"]
+skein_sim = Journal(machine, UNIT, guest_files["output"])
+medium = Journal(machine, "wmediumd", guest_files["output"])
 HELD = params["held"]
 SHORT = params["short"]
 NODES = {int(node): eud for node, eud in params["nodes"].items()}
@@ -80,12 +85,10 @@ def links_in(ns: str) -> dict[str, dict]:
 def start(scenario: str) -> float:
     """Starts a run and waits until its testbed is up, containers booted; returns how long that took."""
     began = time.monotonic()
-    machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {scenario}")
+    # journald drops none of skein-sim's lines (its rate limit is off): the passphrase's absence check relies on it.
+    machine.succeed(f"systemd-run --unit={UNIT} -p LogRateLimitIntervalSec=0 skein-sim run {scenario}")
     # This run's lines alone: the unit's journal also holds the earlier runs'.
-    invocation = machine.succeed(f"systemctl show -p InvocationID --value {UNIT}").strip()
-    machine.wait_until_succeeds(
-        f"journalctl _SYSTEMD_INVOCATION_ID={invocation} -o cat | grep -q '{UP}'", timeout=timedelta(seconds=180)
-    )
+    skein_sim.wait(UP, invocation=skein_sim.invocation())
     return time.monotonic() - began
 
 
@@ -183,8 +186,8 @@ with subtest("a run builds every node's namespace with its two radios, and its E
     assert media is not None, config
     groups = [[int(i) for i in group.split(",")] for group in re.findall(r"\(([^()]*)\)", media.group(1))]
     assert groups == [list(range(0, len(stations), 2)), list(range(1, len(stations), 2))], groups
-    wmediumd = machine.succeed("journalctl -u wmediumd -o cat")
-    assert f"#_if = {len(stations)}" in wmediumd, wmediumd
+    # wmediumd logs how many interfaces its configuration gives once it loaded it: wait for the line in the guest.
+    medium.wait(rf"#_if = {len(stations)}\b")
     # The radios left simhost's namespace; their interfaces never were in it.
     assert skein_names(machine.succeed("ls /sys/class/ieee80211")) == set()
     root_links = {link["ifname"]: link.get("address", "") for link in json.loads(machine.succeed("ip -j link show"))}
@@ -214,7 +217,7 @@ with subtest("every node's container boots in its namespace and sees exactly its
         assert "i" in machine.succeed(f"lsattr -d /var/lib/nixos-containers/skein-{node}/var/empty").split()[0]
     (first_passphrase,) = passphrases
     assert re.fullmatch(r"[A-Za-z0-9]{32}", first_passphrase), "32 letters and digits, the same on every node"
-    journal = machine.succeed("journalctl -u skein-sim-run -o cat")
+    journal = skein_sim.read()
     assert first_passphrase not in journal, "the passphrase is never logged"
 
 with subtest("one run at a time"):
@@ -223,11 +226,9 @@ with subtest("one run at a time"):
 
 with subtest("stopping the run removes its testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
-    # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
-    # returns (#999): wait for the line in the guest. This is the script's first run, so the journal is its own.
-    machine.wait_until_succeeds(
-        f"journalctl -u {UNIT} -o cat | grep -q 'stopped; testbed removed'", timeout=timedelta(seconds=60)
-    )
+    # Its last lines can reach the journal after the stop returns (#999): wait for the line in the guest. This is the
+    # script's first run, so the unit's journal is its own.
+    skein_sim.wait(r"stopped; testbed removed")
     nothing_left()
 
 with subtest("the next run starts from fresh radios, and its nodes get a new passphrase"):
@@ -272,12 +273,8 @@ with subtest("a run whose wmediumd stops fails at once and removes its testbed")
     killed("wmediumd")
     machine.wait_until_fails(f"systemctl is-active --quiet {UNIT}", timeout=timedelta(seconds=30))
     machine.succeed(f"systemctl is-failed --quiet {UNIT}")
-    # Its error can reach the journal after the unit failed (#999): wait for it in the guest, in this run's lines
-    # alone, as `start` does (the failed unit keeps its invocation until reset-failed).
-    invocation = machine.succeed(f"systemctl show -p InvocationID --value {UNIT}").strip()
-    machine.wait_until_succeeds(
-        f"journalctl _SYSTEMD_INVOCATION_ID={invocation} -o cat | grep -q 'wmediumd stopped during the run'",
-        timeout=timedelta(seconds=60),
-    )
+    # Its error can reach the journal after the unit failed (#999): wait for it in this run's lines alone, as `start`
+    # does (a failed unit keeps its invocation until reset-failed).
+    skein_sim.wait(r"wmediumd stopped during the run", invocation=skein_sim.invocation())
     machine.succeed(f"systemctl reset-failed {UNIT}")
     nothing_left()

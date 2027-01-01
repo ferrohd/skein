@@ -79,5 +79,6 @@ pkgs.testers.runNixOSTest {
   testScript = import ./lib/script.nix ./sim-tls.py {
     scenario = "${scenario}";
     guest_files = "${./lib/guest_files.py}";
+    journal = "${./lib/journal.py}";
   };
 }

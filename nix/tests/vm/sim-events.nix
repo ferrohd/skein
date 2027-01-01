@@ -150,5 +150,6 @@ pkgs.testers.runNixOSTest {
     scenario = "${scenario}";
     nodeConfig = "${nodeSystem}/etc/skein";
     guest_files = "${./lib/guest_files.py}";
+    journal = "${./lib/journal.py}";
   };
 }

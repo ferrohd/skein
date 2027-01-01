@@ -53,6 +53,7 @@ pkgs.testers.runNixOSTest {
   testScript = import ./lib/script.nix ./sim-airtime.py {
     scenario = "${scenario}";
     guest_files = "${./lib/guest_files.py}";
+    journal = "${./lib/journal.py}";
     beacons = "${./lib/beacons.py}";
   };
 }

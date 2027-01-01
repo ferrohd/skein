@@ -14,15 +14,22 @@ peer that sends nothing is dropped (mesh_max_inactivity, 04 §4.1).
 - Once mesh5 runs on nodes 1 and 4, hwsim refuses no copy wmediumd sends: wmediumd's configuration cuts every pair
   with node 7's mesh5, whose band is down and whose radio has no interface (ADR-130).
 
-params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check).
+params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check),
+guest_files (guest_files.py, which reads a file or a long output whole), journal (journal.py, skein-sim's journal: a
+line waited for in the guest, the journal read whole).
 """
 
 import re
+import runpy
 import shlex
 from collections.abc import Callable
 from datetime import timedelta
 
+guest_files = runpy.run_path(params["guest_files"])
+
 UNIT = "skein-sim-run"
+# skein-sim's journal: each line the script needs waited for in the guest, the journal read whole (#999).
+skein_sim = runpy.run_path(params["journal"])["Journal"](machine, UNIT, guest_files["output"])
 NODES = (1, 4, 7)
 # wmediumd's NOISE_LEVEL (wmediumd.h): a frame's signal is its link's SNR plus it.
 NOISE_LEVEL_DBM = -91
@@ -111,8 +118,9 @@ machine.wait_for_unit("multi-user.target")
 
 with subtest("a run reads each running radio's card_max, sets every link, then boots the nodes"):
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
-    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
+    skein_sim.wait(r"testbed up")
+    # What it logged before `testbed up`, whose line is in, is in too: one stream.
+    journal = skein_sim.read()
     cards = {
         match.group(1): match.group(2)
         for match in re.finditer(r"card_max radio=(skein-\d+-mesh\d+) .*card_max=(\d+) dBm", journal)
@@ -177,8 +185,5 @@ with subtest("once mesh5 runs, hwsim refuses no copy wmediumd sends: none to nod
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
-    # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
-    # returns (#999): wait for the line in the guest.
-    machine.wait_until_succeeds(
-        f"journalctl -u {UNIT} -o cat | grep -q 'stopped; testbed removed'", timeout=timedelta(seconds=60)
-    )
+    # Its last lines can reach the journal after the stop returns (#999): wait for the line in the guest.
+    skein_sim.wait(r"stopped; testbed removed")
