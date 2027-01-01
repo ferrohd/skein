@@ -8,8 +8,8 @@ use skein_common::radio::{Band, CoverageClass, TxLevel};
 use skein_common::testing::assert_text_forms;
 use skein_radio_core::testing::{self, GROUND, INTERFACE, IPV6_OFF, IPV6_ON, UAS, UNSET};
 use skein_radio_core::{
-    Command, Coverage, Desired, Input, MeshLink, MeshNolearn, Observation, Observed, RadioCore,
-    Reading, Readings, UnitState, plan,
+    Command, Coverage, Desired, Input, Joined, MeshLink, MeshNolearn, Observation, Observed,
+    RadioCore, Reading, Readings, UnitState, plan,
 };
 
 use super::*;
@@ -78,15 +78,27 @@ fn level() -> impl Strategy<Value = Reading<TxLevel>> {
     ]
 }
 
+/// A band's link: unread, none, one not joined, or one joined with its TX power and
+/// `mesh_nolearn`, which the core reads on a joined link alone (#929).
+fn link() -> impl Strategy<Value = Reading<MeshLink>> {
+    prop_oneof![
+        Just(Reading::Unknown),
+        Just(Reading::Known(MeshLink::NoInterface)),
+        Just(Reading::Known(MeshLink::NotJoined(INTERFACE))),
+        (level(), reading(vec![MeshNolearn::On, MeshNolearn::Off])).prop_map(
+            |(tx_power, nolearn)| Reading::Known(MeshLink::Joined(Joined {
+                interface: INTERFACE,
+                tx_power,
+                nolearn,
+            }))
+        ),
+    ]
+}
+
 /// A band's readings: each unread, or one of the values the core tells apart.
 fn readings() -> impl Strategy<Value = Readings> {
     (
-        reading(vec![
-            MeshLink::NoInterface,
-            MeshLink::NotJoined(INTERFACE),
-            MeshLink::Joined(INTERFACE),
-        ]),
-        level(),
+        link(),
         level(),
         reading(vec![testing::regdomain("IT"), testing::regdomain("US")]),
         reading(vec![
@@ -95,7 +107,6 @@ fn readings() -> impl Strategy<Value = Readings> {
             UnitState::Running,
         ]),
         prop_oneof![Just(Reading::Unknown), Just(IPV6_OFF), Just(IPV6_ON)],
-        reading(vec![MeshNolearn::On, MeshNolearn::Off]),
         reading(vec![
             Coverage::Unsupported,
             Coverage::Unverified,
@@ -104,14 +115,12 @@ fn readings() -> impl Strategy<Value = Readings> {
         ]),
     )
         .prop_map(
-            |(link, tx_power, card_max, regdomain, unit, ipv6, nolearn, coverage)| Readings {
+            |(link, card_max, regdomain, unit, ipv6, coverage)| Readings {
                 link,
-                tx_power,
                 card_max,
                 regdomain,
                 unit,
                 ipv6,
-                nolearn,
                 coverage,
             },
         )
@@ -133,7 +142,9 @@ fn desired() -> impl Strategy<Value = Desired> {
 
 proptest! {
     /// Every plan the core makes, from any readings in any order, takes [`run`]'s results as its
-    /// own report: no run of radiod's is refused, as a band fails only at an action it has.
+    /// own report: no run of radiod's is refused, as a band fails only at an action it has. The
+    /// observations are radiod's own, `Observation::new`'s with no TX level bound (ADR-226 item 7)
+    /// and no adoption, which a bound would only count on.
     #[test]
     fn every_plan_the_core_makes_takes_its_runs_results(
         desired in desired(),

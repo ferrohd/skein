@@ -14,7 +14,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# A binary (ADR-175 item 8): nothing depends on it, so it has no list in `nix/rust.nix` (ADR-188 item 2).
+# A binary (ADR-175 item 8): nothing depends on it, so it has no list in `nix/pkgs/rust/allowed-deps.nix` (ADR-188
+# item 2).
 [dependencies]
 skein-api.workspace = true
 skein-common.workspace = true

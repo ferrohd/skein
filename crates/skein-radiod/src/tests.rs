@@ -14,9 +14,7 @@ use skein_api::radiod::Action;
 use skein_api::testing::PASSPHRASE;
 use skein_common::radio::Band;
 use skein_common::testing::assert_text_forms;
-use skein_radio_core::{
-    CreateInterfaceReasonKind, Ipv6OffReasonKind, OutcomeKind, PERIODIC_OBSERVE,
-};
+use skein_radio_core::{OutcomeKind, PERIODIC_OBSERVE, StopReasonKind};
 use skein_runtime::testing::{FailingNotifier, RecordingNotifier, supervise};
 use skein_runtime::{Exit, MainEnd, Notice, Outcome, TaskEnd, TaskName, WatchdogTimeout};
 use skein_systemd::{ActiveState, UnitName};
@@ -183,12 +181,13 @@ fn trigger_windows(reads: &[(Instant, UnitName)]) -> Vec<(Instant, usize)> {
 }
 
 /// ADR-189: a band that fails at every trigger runs once per trigger, with no backoff and no spin.
-/// Before S3.02 the only trigger after the start is the periodic observe, so a provisioned node
-/// whose every action has no port reads both units at each observe and after each run: at the
-/// start, and once per `PERIODIC_OBSERVE`.
+/// Before S3.02 the only trigger after the start is the periodic observe, and no link is read, so
+/// a provisioned node's bands whose units run are stopped first (ADR-196 item 4, ADR-225 item 2):
+/// the stop has no port, so both units are read at each observe and after each run, at the start
+/// and once per `PERIODIC_OBSERVE`.
 #[tokio::test(start_paused = true)]
 async fn a_band_that_fails_at_every_trigger_runs_once_per_periodic_observe() {
-    let units = FakeUnits::inactive();
+    let units = FakeUnits::active();
     let periods = 3_u32;
     let run_for = PERIODIC_OBSERVE
         .saturating_mul(periods)
@@ -220,22 +219,21 @@ async fn a_band_that_fails_at_every_trigger_runs_once_per_periodic_observe() {
     let snapshot = snapshot.expect("started");
     let state = snapshot.borrow();
     assert_eq!(state.plan.outcome(), OutcomeKind::Unconverged);
-    // Each band's new interface, IPv6 off on it, its start a trigger later (ADR-180 item 9).
-    let new_interface = acting(&[
-        Action::CreateInterface(CreateInterfaceReasonKind::NotPresent),
-        Action::Ipv6Off(Ipv6OffReasonKind::NewInterface),
-    ]);
-    assert_eq!(state.plan.bands()[Band::Mesh24], new_interface);
-    assert_eq!(state.plan.bands()[Band::Mesh5], new_interface);
+    // Each band's running unit stopped, again at every trigger; its interface waits for the
+    // link (ADR-225 item 2).
+    let stop = acting(&[Action::Stop(StopReasonKind::UnitMayRun)]);
+    assert_eq!(state.plan.bands()[Band::Mesh24], stop);
+    assert_eq!(state.plan.bands()[Band::Mesh5], stop);
 }
 
 /// One snapshot per step (#659): after the first plan's, each step publishes once, a verification
 /// and an observe included.
 #[tokio::test(start_paused = true)]
 async fn each_step_publishes_one_snapshot() {
-    let inactive = Answer::State(ActiveState::Inactive);
-    // A read that takes time lets the counter see each snapshot before the next.
-    let units = FakeUnits::answering(inactive, inactive, Duration::from_millis(100));
+    let active = Answer::State(ActiveState::Active);
+    // A read that takes time lets the counter see each snapshot before the next; running units
+    // are stopped at every trigger (ADR-225 item 2), so each trigger plans, runs and verifies.
+    let units = FakeUnits::answering(active, active, Duration::from_millis(100));
     let mut counter = None;
     let outcome = supervise(
         RecordingNotifier::default(),
@@ -283,9 +281,10 @@ async fn the_stop_ends_the_loop_with_stopping() {
 /// included when the stop comes while radiod makes it.
 #[tokio::test(start_paused = true)]
 async fn a_stop_during_the_start_runs_no_command() {
-    let inactive = Answer::State(ActiveState::Inactive);
-    // The first plan's two reads take 200 ms; the stop comes after 50.
-    let units = FakeUnits::answering(inactive, inactive, Duration::from_millis(100));
+    let active = Answer::State(ActiveState::Active);
+    // The first plan's two reads take 200 ms; the stop comes after 50. Running units are stopped
+    // (ADR-225 item 2), so the first plan asks for a run.
+    let units = FakeUnits::answering(active, active, Duration::from_millis(100));
     let (outcome, snapshot) = lived(
         &ground(),
         units.clone(),
@@ -407,7 +406,7 @@ async fn the_passphrase_is_in_neither_the_log_nor_the_snapshot(#[case] passphras
     let (captured, _logging) = logging(Level::TRACE);
     let (outcome, snapshot) = lived(
         &ground_with(passphrase),
-        FakeUnits::inactive(),
+        FakeUnits::active(),
         RecordingNotifier::default(),
         WatchdogTimeout::OFF,
         sleep(PERIODIC_OBSERVE.saturating_add(Duration::from_secs(1))),
@@ -430,7 +429,7 @@ async fn the_log_of_a_start_a_run_and_its_verification() {
     let (captured, _logging) = logging(Level::DEBUG);
     let (outcome, _) = lived(
         &ground(),
-        FakeUnits::inactive(),
+        FakeUnits::active(),
         RecordingNotifier::default(),
         WatchdogTimeout::OFF,
         sleep(Duration::from_secs(1)),

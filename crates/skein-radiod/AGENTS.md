@@ -13,6 +13,8 @@ it observes through its ports and publishes one snapshot per step. The root `AGE
 - No command raced or cancelled: each port call is awaited, bounded by its connection (`Bound::Within(COMMAND_BOUND)`,
   ADR-208). No command starts once the stop is requested.
 - No adoption yet (`Adopted::checked` is never called): ADR-191 item 1's reads come with S3.02 and S3.04.
+- No TX level bounds yet: every observation is `Observation::new`'s, whose bounds are `Unread` (ADR-226 item 7). The
+  shell's part of ADR-226, the file in `/run/skein/radiod` and its writes around each `set-tx-power`, is #969.
 - No secret in a snapshot, a log or a metric: snapshots are skein-api bodies, and the core's `Display` names none.
 - No error kind as text: each of radiod's errors has a `…Kind` enum with strum text forms, which its `kind()` gives
   and its logs take (ADR-216). `Failure` holds the leaf causes, each its own label, and implements skein-common's
@@ -31,4 +33,5 @@ it observes through its ports and publishes one snapshot per step. The root `AGE
   label (ADR-189; #659, 2027-01-01): a run is never reported done that did not happen, and each trigger runs a band's
   plan once.
 - The bands' units are the ones `radios.nix` names (`skein.radios.supplicantUnits`, internal and read-only), held to
-  them by the fixture `tests/fixtures/supplicant-units.json` (`nix/fixtures.nix`, `checks.rust-fixtures`).
+  them by the fixture `tests/fixtures/supplicant-units.json` (`nix/checks/rust-fixtures/fixtures.nix`,
+  `checks.rust-fixtures`).

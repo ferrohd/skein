@@ -123,6 +123,12 @@ impl FakeUnits {
         Self::answering(inactive, inactive, Duration::ZERO)
     }
 
+    /// Both units active, as on a node whose bands run, answered at once.
+    pub(crate) fn active() -> Self {
+        let active = Answer::State(ActiveState::Active);
+        Self::answering(active, active, Duration::ZERO)
+    }
+
     /// The reads so far, each with its instant, in their order.
     #[track_caller]
     pub(crate) fn reads(&self) -> Vec<(Instant, UnitName)> {

@@ -269,7 +269,8 @@ impl<U: UnitStates> Ports<U> {
     }
 
     /// An observe: what the shell reads of each band, with no band adopted (ADR-191's reads come
-    /// with S3.02 and S3.04).
+    /// with S3.02 and S3.04) and no TX level bound handed: `Observation::new`'s are `Unread`, which
+    /// the core reads only on an adoption (ADR-226 item 7); the shell's part is #969.
     async fn observe<N: Notifier>(&self, daemon: &mut Daemon<N>) -> Result<Observation, TaskEnd> {
         Ok(Observation::new(self.read(daemon).await?))
     }
@@ -342,7 +343,7 @@ fn log_loaded(loaded: &Loaded) {
     match loaded.assessment().config() {
         Ok(_) => info!(revision, "configuration loaded"),
         Err(error) => warn!(
-            kind = %error.error_kind(),
+            kind = %error.kind(),
             error = %ErrorChain(error),
             revision,
             "the configuration keeps both bands down"

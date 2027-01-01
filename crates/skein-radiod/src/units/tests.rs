@@ -8,7 +8,7 @@ use strum::VariantArray;
 use super::*;
 
 /// `tests/fixtures/supplicant-units.json`: each band's unit as `radios.nix` names it
-/// (`skein.radios.supplicantUnits`, `nix/fixtures.nix`).
+/// (`skein.radios.supplicantUnits`, `nix/checks/rust-fixtures/fixtures.nix`).
 fn fixture() -> BTreeMap<String, String> {
     serde_json::from_str(include_str!("../../tests/fixtures/supplicant-units.json"))
         .expect("the fixture")

@@ -44,7 +44,7 @@ in
     internal = true;
     readOnly = true;
     default = lib.genAttrs bands (band: "${supplicantTemplate}${band}.service");
-    description = "Each band's wpa_supplicant unit, the template's instance named by the band: the units radiod reads and starts; its test reads them (nix/fixtures.nix).";
+    description = "Each band's wpa_supplicant unit, the template's instance named by the band: the units radiod reads and starts; its test reads them (nix/checks/rust-fixtures/fixtures.nix).";
   };
 
   # The wpa_supplicant of both meshes: 2.12.2 with the patches of 04 §4.2 (ADR-084). Its first user
