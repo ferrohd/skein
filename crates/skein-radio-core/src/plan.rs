@@ -474,9 +474,8 @@ enum Lifecycle {
     Runs {
         /// The TX power radiod set since it started the band, if it did.
         recorded: Option<TxLevel>,
-        /// Its link as read: its interface, not joined yet, or joined with the TX power and
-        /// `mesh_nolearn` read of it.
-        link: MeshLink,
+        /// Its interface, as its link reads it.
+        interface: Interface,
     },
     /// Its link is unread, so the core cannot tell whether its interface exists (ADR-217): no
     /// interface is created, and none of the actions on the interface after a creation comes,
@@ -486,6 +485,16 @@ enum Lifecycle {
         /// Why it stops, if it does.
         stop: Option<StopReason>,
     },
+}
+
+/// The interface of a band that runs, as its link reads it: a link with no interface is none, as
+/// the band gets a new one ([`CreateInterfaceReason::Gone`]).
+#[derive(Debug, Clone, Copy)]
+enum Interface {
+    /// It has not joined yet.
+    NotJoined,
+    /// It has joined, with the TX power and `mesh_nolearn` read of it.
+    Joined(Joined),
 }
 
 /// A band that should run with `plan`; while its link is unread, it creates no interface and acts
@@ -531,16 +540,17 @@ fn run_steps<R: BandRules>(
         let reason = match &lifecycle {
             Lifecycle::NewInterface { .. } | Lifecycle::LinkUnread { .. } => None,
             Lifecycle::Start { .. } => proof.map(|_| TxPowerReason::BeforeStart),
-            Lifecycle::Runs { recorded, link } => {
-                tx_power_reason(power.level(), readings.card_max, *link, *recorded)
-            }
+            Lifecycle::Runs {
+                recorded,
+                interface,
+            } => tx_power_reason(power.level(), readings.card_max, *interface, *recorded),
         };
         reason.map(|reason| (power, reason))
     });
     // The kernel refuses `mesh_nolearn` before the join, so a plan that starts the band never sets
     // it: the observe after the join does.
     let set_mesh_nolearn = match &lifecycle {
-        Lifecycle::Runs { link, .. } => mesh_nolearn_reason(*link),
+        Lifecycle::Runs { interface, .. } => mesh_nolearn_reason(*interface),
         Lifecycle::NewInterface { .. } | Lifecycle::Start { .. } | Lifecycle::LinkUnread { .. } => {
             None
         }
@@ -613,15 +623,23 @@ fn lifecycle<R: BandRules>(
                 stop: Some(StopReason::Changed(changes)),
                 create: CreateInterfaceReason::AfterStop,
             },
-            None if interface_gone => on_new_interface(CreateInterfaceReason::Gone),
-            // Its supplicant ended: started again on its interface, its TX power first; the next
-            // trigger retries a start that fails, with no backoff (ADR-189).
-            None if readings.unit_is_stopped() => Lifecycle::Start {
-                start: StartReason::UnitStopped,
-            },
-            None => Lifecycle::Runs {
-                recorded: *tx_power,
-                link,
+            None => match link {
+                MeshLink::NoInterface => on_new_interface(CreateInterfaceReason::Gone),
+                // Its supplicant ended: started again on its interface, its TX power first; the
+                // next trigger retries a start that fails, with no backoff (ADR-189).
+                MeshLink::NotJoined(_) | MeshLink::Joined(_) if readings.unit_is_stopped() => {
+                    Lifecycle::Start {
+                        start: StartReason::UnitStopped,
+                    }
+                }
+                MeshLink::NotJoined(_) => Lifecycle::Runs {
+                    recorded: *tx_power,
+                    interface: Interface::NotJoined,
+                },
+                MeshLink::Joined(joined) => Lifecycle::Runs {
+                    recorded: *tx_power,
+                    interface: Interface::Joined(joined),
+                },
             },
         },
     }
@@ -746,19 +764,18 @@ const fn ipv6_off_reason(lifecycle: &Lifecycle, ipv6: Reading<Ipv6>) -> Option<I
 }
 
 /// Why a running band's `mesh_nolearn` is set, if it is (04 §4.2, ADR-210): from its read-back,
-/// which only a joined `link` holds.
-const fn mesh_nolearn_reason(link: MeshLink) -> Option<MeshNolearnReason> {
-    match link {
-        MeshLink::Joined(Joined {
+/// which only a joined `interface` holds.
+const fn mesh_nolearn_reason(interface: Interface) -> Option<MeshNolearnReason> {
+    match interface {
+        Interface::Joined(Joined {
             nolearn: Reading::Known(MeshNolearn::Off),
             ..
         }) => Some(MeshNolearnReason::ReadOff),
-        MeshLink::Joined(Joined {
+        Interface::Joined(Joined {
             nolearn: Reading::Known(MeshNolearn::On) | Reading::Unknown,
             ..
         })
-        | MeshLink::NotJoined(_)
-        | MeshLink::NoInterface => None,
+        | Interface::NotJoined => None,
     }
 }
 
@@ -843,27 +860,24 @@ pub(crate) fn desired_tx_power(ceiling: &TxCeiling, card_max: Reading<TxLevel>) 
 
 /// Why a running band's TX power is set again to `level`, if it is. A read-back is compared only
 /// after the join, as mac80211 reports no level before it (ADR-193 item 1, A12): only a joined
-/// `link` holds one, and a link not joined yet changes nothing; and only with the card's maximum,
+/// `interface` holds one, and one not joined yet changes nothing; and only with the card's maximum,
 /// `card_max`, read too, as without it the formula's level may be one the driver caps, which would
 /// never read back as set (ADR-183 item 5). Otherwise radiod's record decides.
 fn tx_power_reason(
     level: TxLevel,
     card_max: Reading<TxLevel>,
-    link: MeshLink,
+    interface: Interface,
     recorded: Option<TxLevel>,
 ) -> Option<TxPowerReason> {
-    let read_back = match (card_max, link) {
+    let read_back = match (card_max, interface) {
         (
             Reading::Known(_),
-            MeshLink::Joined(Joined {
+            Interface::Joined(Joined {
                 tx_power: Reading::Known(read),
                 ..
             }),
         ) => Some(read),
-        (
-            Reading::Known(_) | Reading::Unknown,
-            MeshLink::Joined(_) | MeshLink::NotJoined(_) | MeshLink::NoInterface,
-        ) => None,
+        (Reading::Known(_) | Reading::Unknown, Interface::Joined(_) | Interface::NotJoined) => None,
     };
     match (read_back, recorded) {
         (Some(read), _) => (read != level).then_some(TxPowerReason::ReadBack(read)),
