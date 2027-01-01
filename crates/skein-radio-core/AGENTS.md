@@ -8,8 +8,8 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   the `now` argument. Its tests take their one instant from `testing::start()`.
 - No dependency on `skein-api`, `skein-proto` or an adapter crate (`skein-netlink`): skein-api depends on the core and
   converts its plan into `/state`'s body (ADR-198), and kernel types are converted in the shell (ADR-175 item 6). No
-  serde either: the body writes the core's kinds by their text forms. Its dependencies are its list in `nix/rust.nix`
-  (`checks.crate-deps`).
+  serde either: the body writes the core's kinds by their text forms. Its dependencies are its list in
+  `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`).
 - No hash map whose iteration order reaches a plan, an outcome, a command or the status.
 - No secret in a reason, an outcome, the status or any `Debug` or `Display` output. The passphrase stays inside the
   validator's plans, shared through their `Arc` (ADR-115), and is compared only by `Passphrase::is_same_as`.

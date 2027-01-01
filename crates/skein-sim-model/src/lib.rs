@@ -11,7 +11,7 @@
 //! `skein-sim` builds a run on simhost and writes its directory.
 //!
 //! Pure and synchronous, as `skein-common` (ADR-075): no async runtime, netlink, D-Bus, namespaces
-//! or run output, and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`).
+//! or run output, and only the dependencies listed in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`).
 //!
 //! The modules are layers, each using only those of the layers before it:
 //!

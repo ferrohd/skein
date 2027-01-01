@@ -7,8 +7,8 @@ their errors (`SettingsError`, `SettingsErrorKind`) and their `load`. Every daem
 - **Not here:** no Skein crate but skein-common; no async runtime, sockets, threads or clock reads. It never reads the
   mesh passphrase (ADR-076 item 3): `Paths` has no field for it, a `compile_fail` doc test pins that. No profile data,
   no validator: the checks of 05 §4 and the verdicts are skein-config's.
-- **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`): `skein-common`, `serde`, `toml`,
-  `strum`, `thiserror`.
+- **Dependencies:** only those on its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`): `skein-common`,
+  `serde`, `toml`, `strum`, `thiserror`.
 - **Service sections:** they stay raw tables (`Section`), which each service types in its own crate (ADR-076 item 7).
 - **Errors:** every `kind()` label and message stays as it is, and so does the order in which errors are reported
   (ADR-190 item 8): `defaults.toml` before `node.toml`, then the missing values in the order of `RadioKey`. Each

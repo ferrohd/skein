@@ -6,7 +6,7 @@ golden vectors.
 
 Independent of the Rust code on purpose: Python standard library only, SHA-256 from hashlib and ChaCha20 written from
 RFC 8439. It checks itself against RFC 8439's test vectors and a hand calculation, then prints the vectors as JSON
-(crates/skein-sim-model/tests/fixtures/link-budget-v1.json, via nix/fixtures.nix).
+(crates/skein-sim-model/tests/fixtures/link-budget-v1.json, via nix/checks/rust-fixtures/fixtures.nix).
 
 The traffic's draws (ADR-121), each from its flow's node's stream, purpose "traffic", parts the flow's index (u32 LE)
 and the node's ID:

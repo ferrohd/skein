@@ -8,7 +8,7 @@ Independent of the Rust code on purpose: Python standard library only, SHA-256 f
 ChaCha20 written from RFC 8439, sim-rng-v1 as ADR-101 defines it. It repeats the Rust code's
 floating-point operations one by one (IEEE 754 rounds each the same way) and Rust's Duration
 arithmetic in whole nanoseconds, so times match exactly. Prints JSON
-(crates/skein-sim-model/tests/fixtures/mobility-v1.json, via nix/fixtures.nix).
+(crates/skein-sim-model/tests/fixtures/mobility-v1.json, via nix/checks/rust-fixtures/fixtures.nix).
 
 Random waypoint, per trip, four uniforms in this order from the node's stream (purpose "mobility",
 parts = its node ID):

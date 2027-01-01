@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The test fixtures Nix writes (`nix/fixtures.nix`, ADR-077) of the node settings and the
+//! The test fixtures Nix writes (`nix/checks/rust-fixtures/fixtures.nix`, ADR-077) of the node settings and the
 //! validator (ADR-200): `checks.rust-fixtures` keeps them equal to the Nix output and
 //! `nix run .#update-fixtures` rewrites them. Other crates' tests take the reference node's
 //! `defaults.toml` from here (feature `test-util`), never by a path into this crate; the golden

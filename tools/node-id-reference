@@ -6,7 +6,7 @@ golden vectors.
 
 Independent of the Rust code on purpose: Python standard library only (SHA-256 from hashlib). It
 prints the vectors as JSON (crates/skein-config/tests/fixtures/node-id-v1.json, via
-nix/fixtures.nix).
+nix/checks/rust-fixtures/fixtures.nix).
 """
 
 import hashlib

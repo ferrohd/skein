@@ -117,7 +117,7 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
 - **Secrets** (mesh passphrase, keys) get a type without `Display`/`Serialize` and with a redacted `Debug`
   (`obs-no-sensitive-data`), wiped on drop with `zeroize` and not `Clone`: shared by reference or `Arc`; buffers
   that hold one are `Zeroizing` and sized before they are filled, so they never grow (ADR-115). The passphrase's
-  crate, `skein-passphrase`, reaches only the binaries `passphraseBinaries` in `nix/pkgs/rust/default.nix` lists
+  crate, `skein-passphrase`, reaches only the binaries `nix/pkgs/rust/passphrase-binaries.nix` lists
   (`checks.passphrase-binaries`, ADR-190 item 9, ADR-198 item 5).
 - **Exhaustive matches** on our own enums (`pat-exhaustive-enum`): no `_` arm, so a new variant fails to compile
   wherever it must be handled. No `#[non_exhaustive]` on an enum our own crates match, which would force a `_` arm
@@ -148,7 +148,7 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   reason.
 - **Crate dependencies** (ADR-188, ADR-190): the pure crates and the daemon cores (`skein-common`, `skein-settings`,
   `skein-profiles`, `skein-passphrase`, `skein-config`, `skein-proto`, `skein-sim-model`, `skein-api`, `skein-http`,
-  each `skein-*-core`) have their dependency lists in `nix/pkgs/rust/default.nix`
+  each `skein-*-core`) have their dependency lists in `nix/pkgs/rust/allowed-deps.nix`
   (`checks.crate-deps`), so no async runtime, socket or I/O crate reaches them; a new one joins with its list. Each
   binary is built from the crates it compiles, so an edit rebuilds only the binaries that compile its crate
   (ADR-176). A crate is split off only for a reason its PR names: a second consumer, isolating code that can be pure,
@@ -183,8 +183,8 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   in `disallowed-methods` too).
 - **Daemons are a pure core and a thin shell** (ADR-175): a daemon with decision logic (radiod, gossipd, linkd; later
   pttd, videod, cotd) is a library `skein-<name>-core` and a binary `skein-<name>d`. The core is synchronous and pure:
-  no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/pkgs/rust/default.nix`; no
-  production file of a `skein-*-core` names std's `fs`, `net`, `thread`, `process`, `env` or `os` (addresses are
+  no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/pkgs/rust/allowed-deps.nix`;
+  no production file of a `skein-*-core` names std's `fs`, `net`, `thread`, `process`, `env` or `os` (addresses are
   `core::net`'s; kept by review, ADR-221). Its `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome
   with its reason and the commands for the shell; `next_deadline()` says when it wants to run again, `status()` is plain
   data and never holds a secret. Its outputs depend on its inputs alone: hash maps are fine, but no iteration order of
@@ -232,7 +232,7 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   crates' tests use them), `#[track_caller]` and `const` where they can be; tests use them and never write their own
   copy. Long rendered output (a report, a configuration file, a printout) is an `insta` snapshot, reviewed with `cargo
   insta review` and committed in `snapshots/`; short expectations stay inline. Test-only files have the names the binaries'
-  Nix source leaves out (`testOnlyDirs`/`testOnlyFiles` in `nix/pkgs/rust/default.nix`: `tests.rs`, `testing.rs`,
+  Nix source leaves out (`testOnlyDirs`/`testOnlyFiles` in `nix/pkgs/rust/sources.nix`: `tests.rs`, `testing.rs`,
   `fixtures.rs`, `examples.rs`, `fake_net.rs`, `recorded.rs`, `test_support.rs`, `tests/`, `fakes/`, `snapshots/`,
   `proptest-regressions/`), so a change to them rebuilds no binary and no VM test; new unit tests go in a `tests.rs`
   file, not an inline `mod tests` block (ADR-176). A production file holds no test-gated item but the declarations of

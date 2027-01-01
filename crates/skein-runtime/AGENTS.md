@@ -7,7 +7,8 @@ ADR-192, ADR-206). The Unix-socket HTTP server and client and the Prometheus hel
 
 ## What it never has
 - No netlink, zbus or skein-systemd, GStreamer, skein-api, skein-config or skein-passphrase: a daemon's shell takes
-  those itself. No daemon's types. Its dependencies are its list in `nix/rust.nix` (`checks.crate-deps`).
+  those itself. No daemon's types. Its dependencies are its list in `nix/pkgs/rust/allowed-deps.nix`
+  (`checks.crate-deps`).
 - No clock read but tokio's, which paused tests control; no environment read but `sd-notify`'s, behind the
   `Notifier` port and `WatchdogTimeout::from_env`.
 - No detached task (ADR-157 item 4): a `Task` dropped requests its work's stop, and a `Supervisor` dropped aborts its

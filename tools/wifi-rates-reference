@@ -16,7 +16,8 @@ them, frequency, frame length, SNR over 20 MHz) whether the rate exists, its dur
 and the frame error probability. nix/pkgs/wmediumd/check runs the C code on them in the package's check phase.
 
 With --txtime it prints only durations, of a grid that covers every PHY and preamble: skein-sim's airtime accounting
-(ADR-112) replays them (crates/skein-sim/tests/fixtures/wifi-txtime-v1.json, nix/fixtures.nix).
+(ADR-112) replays them (crates/skein-sim/tests/fixtures/wifi-txtime-v1.json,
+nix/checks/rust-fixtures/fixtures.nix).
 """
 
 import json

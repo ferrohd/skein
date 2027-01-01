@@ -14,7 +14,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# Only the dependencies on its list in `nix/rust.nix` (`checks.crate-deps`): no netlink, zbus or GStreamer.
+# Only the dependencies on its list in `nix/pkgs/rust/allowed-deps.nix`
+# (`checks.crate-deps`): no netlink, zbus or GStreamer.
 [dependencies]
 sd-notify.workspace = true
 skein-common.workspace = true
