@@ -1,4 +1,4 @@
-# ADR-217 skein-radio-core creates no interface while the band's link is unread
+# ADR-217 skein-radio-core creates no interface while the band's link is unread **[Amended by ADR-225: items 1 and 2, stops and the card's settings still plan, `link-unread` only with nothing else planned, a lower TX power stops a running band]**
 
 - **Status:** Accepted
 - **Date:** 2027-01-01

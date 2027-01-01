@@ -107,9 +107,20 @@ pub enum StopReason {
     /// may bring the interface up and join at the driver's default power before its TX power is
     /// set: it is stopped first, whatever radiod's record says (ADR-196 item 4). So is one radiod
     /// has no record of whose link is unread, which may need one: the stop needs no reading of
-    /// the link, and the creation waits for it (ADR-217).
+    /// the link, and the creation waits for it (ADR-225 item 2).
     #[strum_discriminants(strum(to_string = "unit-may-run"))]
     UnitMayRun(MayRun),
+    /// It runs at a TX power radiod set, the formula now gives a lower one (its antenna data or
+    /// power request changed, 05 §5.3), and its link is unread, so the level cannot be set on its
+    /// interface. The stop goes through its unit, not the interface, and the band starts again at
+    /// the formula's level, set before the join (ADR-193), once the link is read (ADR-225 item 3).
+    #[strum_discriminants(strum(to_string = "tx-power-lowered"))]
+    TxPowerLowered {
+        /// The level radiod set.
+        recorded: TxLevel,
+        /// The formula's level, below it.
+        level: TxLevel,
+    },
 }
 
 impl StopReason {
@@ -133,6 +144,7 @@ impl fmt::Display for StopReason {
             Self::Changed(changes) => write!(f, "{kind} ({changes})"),
             Self::UnitMayRun(unit) => write!(f, "{kind} ({unit})"),
             Self::Unrecorded => write!(f, "{kind}"),
+            Self::TxPowerLowered { recorded, level } => write!(f, "{kind} ({recorded} to {level})"),
         }
     }
 }
@@ -441,7 +453,8 @@ pub enum Settled {
     /// It should run, and its link is unread, so the core cannot tell whether its interface
     /// exists: no interface is created nor acted on until an observation reads the link
     /// (ADR-217), as a creation over an interface that exists would fail at every trigger, and
-    /// nothing else is left to do.
+    /// nothing else is left to do: no stop is due and the card is as the node sets it. A running
+    /// band gets it in place of [`Settled::Runs`], which the readings cannot show (ADR-225 item 1).
     #[strum_discriminants(strum(to_string = "link-unread"))]
     LinkUnread,
 }

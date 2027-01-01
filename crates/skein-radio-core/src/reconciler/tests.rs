@@ -248,6 +248,54 @@ fn a_first_run_leaves_each_start_to_the_next_trigger() {
     }
 }
 
+/// ADR-225 item 1 (the owner's of 2027-01-01): a run after which a band's link is unread, and
+/// nothing else is left for it, converges with that band's reason `link-unread`: the core is
+/// level-triggered, so it waits for an input, and the next observation that reads the link plans
+/// the band again (ADR-217 item 2). Here `mesh24`'s supplicant ended after its start, so its
+/// restart waits for the link (ADR-196 item 5 as ADR-225 amends it).
+#[test]
+fn a_run_that_leaves_a_link_unread_converges_with_link_unread_and_the_next_reading_plans_the_band()
+{
+    let t0 = testing::start();
+    let (mut core, step) = ready_to_start(t0);
+    let stopped = Reading::Known(UnitState::Inactive);
+    let after = PerBand::new(
+        Readings {
+            link: Reading::Unknown,
+            unit: stopped,
+            ..testing::READY_TO_START
+        },
+        testing::READY_TO_START,
+    );
+    let ran = run_of(step)
+        .ran(BandResult::Done, BandResult::Done, after)
+        .expect("every action done");
+    let step = core.handle(Input::Ran(ran), t0);
+    assert_eq!(
+        step.outcome(),
+        &Outcome::Converged(PerBand::new(Settled::LinkUnread, Settled::Runs))
+    );
+    assert!(step.command().is_none(), "{step:?}");
+
+    let source = EventSource::Rtnetlink;
+    observes(&core.handle(Input::Event(source), t0), Wake::Event(source));
+    let read = PerBand::new(
+        Readings {
+            unit: stopped,
+            ..testing::READY_TO_START
+        },
+        testing::READY_TO_START,
+    );
+    let step = core.handle(Input::Observed(read.into()), t0);
+    assert_eq!(step.outcome(), &Outcome::Planned(Bands::Mesh24));
+    assert_eq!(
+        run_of(step).to_string(),
+        "mesh24: set-tx-power 15 dBm: before-start\n\
+         mesh24: start: unit-stopped\n\
+         mesh5: nothing to do: runs\n"
+    );
+}
+
 #[test]
 fn a_run_is_recorded_and_verified_without_running_again() {
     let t0 = testing::start();

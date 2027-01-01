@@ -327,7 +327,7 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
     RUNS
 )]
 // ADR-217: the band waits for its link's reading.
-#[case::a_read_back_with_the_link_unread_is_not_compared(
+#[case::a_running_band_whose_link_is_unread_waits(
     Readings { link: Reading::Unknown, ..joined_at(18) },
     LINK_UNREAD
 )]
@@ -627,6 +627,19 @@ fn link_unread(unit: Reading<UnitState>) -> Readings {
     link_unread(RUNNING),
     &["stop: plan-changed (passphrase)"]
 )]
+#[case::a_stop_and_the_cards_settings(
+    Before::Nothing,
+    Readings {
+        regdomain: Reading::Known(testing::regdomain("DE")),
+        coverage: Reading::Known(Coverage::Class(CoverageClass::new(0))),
+        ..link_unread(Reading::Unknown)
+    },
+    &[
+        "stop: unit-may-run (unread)",
+        "set-regdomain IT: read-back-differs (DE)",
+        "set-coverage-class 12: read-back-differs (0)",
+    ]
+)]
 #[case::its_card_reads_other_settings(
     Before::Started,
     Readings {
@@ -644,6 +657,36 @@ fn while_its_link_is_unread_a_band_creates_no_interface_and_acts_on_none(
     let mut observed = before.observed();
     observed.read(PerBand::new(mesh24, JOINED));
     let plan = plan_of(&testing::desired(GROUND), &observed);
+    assert_eq!(lines(plan.mesh24()), to_strings(expected));
+}
+
+/// ADR-225 item 3 (owner decision of 2027-01-01): a running band whose link is unread cannot be
+/// set a lower TX power, so where the formula's level falls below the one radiod set, as after an
+/// `/apply` that raises the antenna gain (05 §5.3), it is stopped through its unit, and starts
+/// again at the new level, set before the join, once its link is read (ADR-193). An equal or
+/// higher level stops nothing, and nor does a lower one where the unit is read stopped: nothing
+/// transmits. Here the card's maximum is unread, so the formula gives 15 dBm as `GROUND` applied.
+#[rstest]
+#[case::a_lower_level("[radio.mesh24]\nantenna_gain_dbi = 7.0\n", RUNNING, &["stop: tx-power-lowered (15 dBm to 13 dBm)"])]
+#[case::a_lower_level_its_unit_unread(
+    "[radio.mesh24]\nantenna_gain_dbi = 7.0\n",
+    Reading::Unknown,
+    &["stop: tx-power-lowered (15 dBm to 13 dBm)"]
+)]
+#[case::a_lower_level_its_unit_stopped(
+    "[radio.mesh24]\nantenna_gain_dbi = 7.0\n",
+    INACTIVE,
+    LINK_UNREAD
+)]
+#[case::the_same_level("", RUNNING, LINK_UNREAD)]
+#[case::a_higher_level("[radio.mesh24]\nfeed_loss_db = 2.0\n", RUNNING, LINK_UNREAD)]
+fn a_running_band_whose_link_is_unread_is_stopped_for_a_lower_tx_power_alone(
+    #[case] radio: &str,
+    #[case] unit: Reading<UnitState>,
+    #[case] expected: &[&str],
+) {
+    let observed = applied_and_read(GROUND, link_and_unit(Reading::Unknown, unit), JOINED);
+    let plan = plan_of(&testing::desired(&ground_with(radio)), &observed);
     assert_eq!(lines(plan.mesh24()), to_strings(expected));
 }
 
@@ -679,15 +722,15 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
                 observed.read(PerBand::new(Readings::UNKNOWN, readings));
                 let desired = testing::desired(node_toml);
                 let plan = plan_of(&desired, &observed);
-                assert_invariants(before, readings, &desired, &plan, node_toml);
+                assert_invariants(before, &observed, &desired, &plan, node_toml);
                 cases = cases.saturating_add(1);
             }
         }
     }
-    // Every combination: 4 records × 4 links × 4 unit states × 2 card maxima × 5 IPv6 readings
+    // Every combination: 4 records × 4 links × 4 unit states × 3 card maxima × 5 IPv6 readings
     // (of the band's interface, or of the one a driver reload replaced) × 3 `mesh_nolearn`
     // readings × 5 coverage-class readings × 2 verdicts.
-    assert_eq!(cases, 19_200);
+    assert_eq!(cases, 28_800);
 }
 
 /// The index of the interface an IPv6 reading from before a driver reload names: not the one the
@@ -712,7 +755,12 @@ fn every_reading() -> Vec<Readings> {
         .into_iter()
         .chain(UnitState::VARIANTS.iter().copied().map(Reading::Known))
         .collect();
-    let card_maxima = [Reading::Unknown, Reading::Known(TxLevel::from_dbm(23))];
+    // Above `mesh5`'s 22 dBm, and below it: a formula's level lower than the one radiod set.
+    let card_maxima = [
+        Reading::Unknown,
+        Reading::Known(TxLevel::from_dbm(23)),
+        Reading::Known(TxLevel::from_dbm(20)),
+    ];
     let ipv6 = [
         Reading::Unknown,
         IPV6_ON,
@@ -757,20 +805,25 @@ fn every_reading() -> Vec<Readings> {
     every
 }
 
-/// The invariants of the generated test above, on `mesh5`'s steps in `plan`.
+/// The invariants of the generated test above, on `mesh5`'s steps in `plan`, the plan of
+/// `desired` over `observed`, which radiod's record `before` left.
 #[track_caller]
 fn assert_invariants(
     before: Before,
-    readings: Readings,
+    observed: &Observed,
     desired: &Desired,
     plan: &Plan,
     node_toml: &str,
 ) {
+    let readings = *observed.mesh5().readings();
     let case = format!("{before:?}, {readings:?}, {node_toml:?}:\n{plan}");
-    let gives_level = match desired.mesh5() {
-        BandVerdict::Run(run) => desired_tx_power(run.tx_ceiling(), readings).is_some(),
-        BandVerdict::Down(_) => false,
+    let level = match desired.mesh5() {
+        BandVerdict::Run(run) => {
+            desired_tx_power(run.tx_ceiling(), readings).map(|power| power.level())
+        }
+        BandVerdict::Down(_) => None,
     };
+    let gives_level = level.is_some();
     let actions = plan.mesh5().actions();
     let unit_stopped = readings.unit_is_stopped();
     let link_unread = readings.link == Reading::Unknown;
@@ -815,7 +868,7 @@ fn assert_invariants(
                 "the coverage class set where, and only where, the card reads another: {case}"
             );
             if link_unread {
-                assert_link_unread(before, readings, plan.mesh5(), &case);
+                assert_link_unread(observed, desired, level, plan.mesh5(), &case);
             }
         }
     }
@@ -835,21 +888,42 @@ fn assert_invariants(
     assert_each_action(actions, readings, gives_level, &case);
 }
 
-/// The invariants of the generated test on a band that should run whose link is unread, its
-/// record `before` (ADR-217): no creation nor any action after one; `link-unread` where nothing
-/// else is left; and no stop held back, which needs no reading of the link: the stop of a unit
-/// that may run where radiod has no record of the band (ADR-196 item 4), and a changed plan's.
+/// The kinds of a band's `actions` that set its card, in their order.
+fn card_settings<P>(actions: &[BandAction<P>]) -> Vec<BandActionKind> {
+    actions
+        .iter()
+        .map(BandAction::kind)
+        .filter(|&kind| {
+            matches!(
+                kind,
+                BandActionKind::SetRegdomain | BandActionKind::SetCoverageClass
+            )
+        })
+        .collect()
+}
+
+/// The invariants of the generated test on `mesh5`'s `steps`, a band that should run whose link
+/// is unread in `observed`, the formula's level `level` (ADR-225). No creation, nor any action
+/// after one in the run order (ADR-217 item 1); `link-unread` where nothing else is left. Measured
+/// against the plans of the same state with each link the shell could have read: a stop exactly
+/// where each of them has one, as an unread link holds back none and adds none, but where the
+/// formula's level is below the one radiod set on a band whose unit may run, which is stopped for
+/// it; and the card's settings as in each of them.
 #[track_caller]
-fn assert_link_unread<P>(before: Before, readings: Readings, steps: &BandSteps<P>, case: &str) {
+fn assert_link_unread<P>(
+    observed: &Observed,
+    desired: &Desired,
+    level: Option<TxLevel>,
+    steps: &BandSteps<P>,
+    case: &str,
+) {
     let actions = steps.actions();
     let has = |kind| actions.iter().any(|action| action.kind() == kind);
-    for waits in [
-        BandActionKind::CreateInterface,
-        BandActionKind::Ipv6Off,
-        BandActionKind::SetTxPower,
-        BandActionKind::Start,
-        BandActionKind::SetMeshNolearn,
-    ] {
+    let after_a_creation = BandActionKind::VARIANTS
+        .iter()
+        .copied()
+        .skip_while(|&kind| kind != BandActionKind::CreateInterface);
+    for waits in after_a_creation {
         assert!(!has(waits), "no {waits} on an unread link: {case}");
     }
     assert_eq!(
@@ -857,16 +931,61 @@ fn assert_link_unread<P>(before: Before, readings: Readings, steps: &BandSteps<P
         actions.is_empty(),
         "link-unread where an unread link leaves nothing else: {case}"
     );
-    let stop_due = match before {
-        Before::Nothing => !readings.unit_is_stopped(),
-        Before::InterfaceCreated | Before::Started => false,
-        Before::StartedWithAnotherPassphrase => true,
+    let readings = *observed.mesh5().readings();
+    let read_links = [
+        NO_INTERFACE,
+        Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
+        Reading::Known(MeshLink::Joined(testing::INTERFACE)),
+    ]
+    .map(|link| {
+        let mut read = observed.clone();
+        read.read(PerBand::new(
+            *observed.mesh24().readings(),
+            Readings { link, ..readings },
+        ));
+        plan_of(desired, &read)
+    });
+    let each_read_link_stops = read_links.iter().all(|plan| {
+        plan.mesh5()
+            .actions()
+            .iter()
+            .any(|action| action.kind() == BandActionKind::Stop)
+    });
+    let recorded = match observed.mesh5().applied() {
+        Applied::Started { tx_power, .. } => *tx_power,
+        Applied::Stopped | Applied::InterfaceCreated => None,
     };
+    let lowered = !readings.unit_is_stopped()
+        && matches!((recorded, level), (Some(recorded), Some(level)) if level < recorded);
     assert_eq!(
         has(BandActionKind::Stop),
-        stop_due,
-        "an unread link holds back no stop, and adds none: {case}"
+        each_read_link_stops || lowered,
+        "a stop exactly where each reading of the link has one, or the formula's level is below \
+         the one radiod set on a band whose unit may run: {case}"
     );
+    for action in actions {
+        if let BandAction::Stop {
+            reason:
+                StopReason::TxPowerLowered {
+                    recorded: set,
+                    level: lower,
+                },
+        } = action
+        {
+            assert!(
+                lowered && recorded == Some(*set) && level == Some(*lower),
+                "a stop for a lower TX power only for the formula's level below the recorded one: \
+                 {case}"
+            );
+        }
+    }
+    for plan in &read_links {
+        assert_eq!(
+            card_settings(actions),
+            card_settings(plan.mesh5().actions()),
+            "the card's settings as with the link read: {case}"
+        );
+    }
 }
 
 /// The invariants of the generated test on each of a band's `actions`, in their order.

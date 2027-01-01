@@ -83,6 +83,7 @@ fn every_reasons_kind_has_a_text_form() {
         "plan-changed",
         "unrecorded",
         "unit-may-run",
+        "tx-power-lowered",
     ]);
     assert_text_forms::<CreateInterfaceReasonKind>(&["not-present", "gone", "after-stop"]);
     assert_text_forms::<Ipv6OffReasonKind>(&["new-interface", "read-on", "unread"]);

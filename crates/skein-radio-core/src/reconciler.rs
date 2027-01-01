@@ -70,8 +70,8 @@ pub enum Outcome {
     /// The readings leave every band nothing to do, each for its reason.
     #[strum_discriminants(strum(to_string = "nothing-to-do"))]
     NothingToDo(PerBand<Settled>),
-    /// After a run, every band is as desired, or waits for a reading (ADR-217), each for its
-    /// reason.
+    /// After a run, every band is as desired, or waits for a reading (ADR-225 item 1), each for
+    /// its reason.
     #[strum_discriminants(strum(to_string = "converged"))]
     Converged(PerBand<Settled>),
     /// After a run, these bands still have something to do: an action failed, or a reading

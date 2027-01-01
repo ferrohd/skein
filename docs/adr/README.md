@@ -148,3 +148,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-219](0219-tokio-util-join-map.md) | tokio-util's `join-map` feature: the supervisor keeps task names in a `JoinMap` | Accepted | 2027-01-01 |
 | [ADR-220](0220-defaults-toml-fixture-in-skein-settings.md) | The `defaults.toml` fixture moves to skein-settings | Accepted | 2027-01-01 |
 | [ADR-222](0222-skein-http-strong-etag-and-precondition.md) | `skein-http`: one `StrongETag` and one `Precondition` for the daemons' conditional requests | Accepted | 2027-01-01 |
+| [ADR-225](0225-unread-link-waits-only-for-the-interface.md) | An unread link holds back only the interface's actions; a lower TX power stops a running band | Accepted | 2027-01-01 |

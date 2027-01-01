@@ -82,7 +82,7 @@ pub fn desired(node_toml: &str) -> Desired {
 /// What the core knows once radiod has applied `desired` from its start, every action done: its
 /// first plan, on each band read [`FRESH`], which gives each band that runs a new interface with
 /// IPv6 off, and its second, which starts the band once IPv6 is read off (ADR-180 item 9). Then
-/// the shell read each band it started [`JOINED`] and each other [`FRESH`], and nothing else.
+/// the shell read each band as radiod left it, and nothing else: [`JOINED`] where it started it.
 #[must_use]
 pub fn applied(desired: &Desired) -> Observed {
     let mut observed = read_at_start(fresh());
@@ -98,11 +98,12 @@ pub fn applied(desired: &Desired) -> Observed {
 }
 
 /// What the shell reads of a band radiod left as `applied` says: [`JOINED`] if it started it,
-/// [`FRESH`] otherwise.
+/// [`READY_TO_START`] if it created its interface, [`FRESH`] if it stopped it.
 const fn read_as_left<P>(applied: &Applied<P>) -> Readings {
     match applied {
         Applied::Started { .. } => JOINED,
-        Applied::Stopped | Applied::InterfaceCreated => FRESH,
+        Applied::InterfaceCreated => READY_TO_START,
+        Applied::Stopped => FRESH,
     }
 }
 

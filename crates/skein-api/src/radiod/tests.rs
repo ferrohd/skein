@@ -354,9 +354,9 @@ fn every_action_with_each_of_its_reasons_is_its_kinds_and_parses_back() {
             count = count.saturating_add(1);
         }
     }
-    // Each action's reasons: 4 stop, 1 regdomain, 1 coverage class, 3 create-interface, 3 IPv6
+    // Each action's reasons: 5 stop, 1 regdomain, 1 coverage class, 3 create-interface, 3 IPv6
     // off, 4 TX power, 2 start, 1 `mesh_nolearn`.
-    assert_eq!(count, 19);
+    assert_eq!(count, 20);
 }
 
 #[rstest]
@@ -585,6 +585,28 @@ fn a_core_plan_is_its_steps_outcome_with_each_bands_steps() {
         Action::Ipv6Off(Ipv6OffReasonKind::NewInterface),
     ]));
     assert_eq!(plan.bands(), &PerBand::new(expected.clone(), expected));
+}
+
+/// ADR-225 item 1: a run after which each band's link is unread, and nothing else is left for it,
+/// converges, each band with its reason `link-unread`, and `/state` carries the pair.
+#[test]
+fn a_run_that_leaves_each_link_unread_is_a_converged_plan_of_link_unread_bands() {
+    use skein_radio_core::{BandResult, Command};
+
+    let t0 = core_testing::start();
+    let (mut core, _observe) = RadioCore::start(core_testing::desired(core_testing::GROUND), t0);
+    let step = core.handle(Input::Observed(core_testing::fresh().into()), t0);
+    let Some(Command::Run(plan)) = step.into_command() else {
+        panic!("the first plan runs")
+    };
+    let ran = plan
+        .ran(BandResult::Done, BandResult::Done, core_testing::unread())
+        .expect("each band's own actions");
+    let step = core.handle(Input::Ran(ran), t0);
+    let plan = LastPlan::try_from((step.outcome(), &core.status())).expect("a plan");
+    assert_eq!(plan.outcome(), OutcomeKind::Converged);
+    let waits = BandSteps::Settled(SettledKind::LinkUnread);
+    assert_eq!(plan.bands(), &PerBand::new(waits.clone(), waits));
 }
 
 /// Every band settled, each running.
