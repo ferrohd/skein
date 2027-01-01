@@ -465,6 +465,8 @@ fn an_estimate_no_pair_defines_has_no_point_and_says_so() {
 #[case::a_small_number_of_fewer_digits(0.025, "0.025")]
 #[case::a_negative_number(-2.5, "-2.5")]
 #[case::rounding_up_to_a_power_of_ten(99_999.4, "100000")]
+#[case::a_tie_rounds_down_to_even(12_345.0, "12340")]
+#[case::a_tie_rounds_up_to_even(12_355.0, "12360")]
 #[case::above_1e21(3.333e21, "3333000000000000000000")]
 #[case::avogadros_number(6.022_140_76e23, "602200000000000000000000")]
 #[case::above_1e25(1.234e25, "12340000000000000000000000")]
@@ -597,11 +599,18 @@ proptest! {
             text
         );
         prop_assert!(significant_digits(&text) <= 4, "{} written {}", value, text);
+        // One shape for each number, which `compare.csv` keeps byte for byte: no zero or bare point
+        // ends a fraction, and no zero starts a whole part but a lone 0.
+        let ends_a_fraction = unsigned.ends_with('0') || unsigned.ends_with('.');
+        prop_assert!(!unsigned.contains('.') || !ends_a_fraction, "{} written {}", value, text);
+        let leads = unsigned == "0" || unsigned.starts_with("0.") || !unsigned.starts_with('0');
+        prop_assert!(leads, "{} written {}", value, text);
         let read: f64 = text.parse().expect("a number");
         if read.is_finite() {
             // Half a unit of the fourth significant digit, at most 5e-4 of the value; and the
-            // parse's own rounding: relative for a normal `f64`, and for a subnormal, half the
-            // smallest one's step.
+            // parse's own rounding: relative for a normal `f64`, and for a subnormal up to half the
+            // smallest one's step, allowed as one whole step, the least slack an `f64` can be (half
+            // a step is no `f64`: it rounds to 0).
             let within = 5e-4 * value.abs() * (1.0 + 1e-9) + f64::from_bits(1);
             prop_assert!((read - value).abs() <= within, "{} read as {}", value, read);
         } else {
