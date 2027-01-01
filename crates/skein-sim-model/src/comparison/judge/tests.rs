@@ -462,13 +462,36 @@ fn an_estimate_no_pair_defines_has_no_point_and_says_so() {
 #[case::a_whole_number(2.0, "2")]
 #[case::more_digits_than_four(1_234.6, "1235")]
 #[case::a_small_number(0.001_234_6, "0.001235")]
+#[case::a_small_number_of_fewer_digits(0.025, "0.025")]
 #[case::a_negative_number(-2.5, "-2.5")]
 #[case::rounding_up_to_a_power_of_ten(99_999.4, "100000")]
+#[case::above_1e21(3.333e21, "3333000000000000000000")]
+#[case::avogadros_number(6.022_140_76e23, "602200000000000000000000")]
+#[case::above_1e25(1.234e25, "12340000000000000000000000")]
+#[case::rounding_up_to_a_power_of_ten_above_1e21(9.9995e22, "100000000000000000000000")]
 #[case::zero(0.0, "0")]
+#[case::minus_zero(-0.0, "-0")]
 #[case::infinity(f64::INFINITY, "inf")]
 #[case::minus_infinity(f64::NEG_INFINITY, "-inf")]
 #[case::not_a_number(f64::NAN, "NaN")]
 fn a_rounded_number_has_four_significant_digits(#[case] value: f64, #[case] expected: &str) {
+    assert_eq!(Rounded(value).to_string(), expected);
+}
+
+/// `n` zeros, for the expectations too long to write out.
+fn zeros(n: usize) -> String {
+    "0".repeat(n)
+}
+
+#[rstest]
+#[case::the_largest(f64::MAX, format!("1798{}", zeros(305)))]
+#[case::the_most_negative(-f64::MAX, format!("-1798{}", zeros(305)))]
+#[case::the_smallest_normal(f64::MIN_POSITIVE, format!("0.{}2225", zeros(307)))]
+#[case::the_smallest_subnormal(f64::from_bits(1), format!("0.{}4941", zeros(323)))]
+fn a_rounded_number_at_the_ends_of_f64_is_written_out_with_its_four_digits(
+    #[case] value: f64,
+    #[case] expected: String,
+) {
     assert_eq!(Rounded(value).to_string(), expected);
 }
 
@@ -524,11 +547,13 @@ fn runs_by_seed() -> impl Strategy<Value = BTreeMap<Seed, Option<f64>>> {
     prop::collection::btree_map(seed, prop::option::of(-1e6_f64..1e6), 0..16)
 }
 
-/// A normal `f64` of either sign, below 1e21 in size: above it [`Rounded`] writes digits the value
-/// does not have, and `±f64::MAX` as `±inf` (#973, which widens this to every finite value).
-fn normal_below_1e21() -> impl Strategy<Value = f64> {
-    use prop::num::f64::{NEGATIVE, NORMAL, POSITIVE};
-    (POSITIVE | NEGATIVE | NORMAL).prop_filter("below 1e21 (#973)", |value| value.abs() < 1e21)
+/// A finite `f64` of either sign: normal, subnormal or zero; as often as one in five, one of the
+/// largest, from 1.797e308, where some round past `f64::MAX`.
+fn finite_f64() -> impl Strategy<Value = f64> {
+    use prop::num::f64::{NEGATIVE, NORMAL, POSITIVE, SUBNORMAL, ZERO};
+    let largest = (any::<bool>(), 1.797e308..=f64::MAX)
+        .prop_map(|(negative, value)| if negative { -value } else { value });
+    prop_oneof![4 => POSITIVE | NEGATIVE | NORMAL | SUBNORMAL | ZERO, 1 => largest]
 }
 
 /// The significant digits of a decimal text: without its sign, its point and its leading zeros,
@@ -561,7 +586,7 @@ fn the_significant_digits_of_a_text_leave_out_its_sign_point_and_zeros_that_plac
 proptest! {
     #[test]
     fn a_rounded_number_is_a_decimal_of_four_significant_digits_within_half_a_unit_of_the_last(
-        value in normal_below_1e21(),
+        value in finite_f64(),
     ) {
         let text = Rounded(value).to_string();
         let unsigned = text.strip_prefix('-').unwrap_or(&text);
@@ -573,10 +598,16 @@ proptest! {
         );
         prop_assert!(significant_digits(&text) <= 4, "{} written {}", value, text);
         let read: f64 = text.parse().expect("a number");
-        // Half a unit of the fourth significant digit, at most 5e-4 of the value; and the
-        // parse's own rounding.
-        let within = 5e-4 * value.abs() * (1.0 + 1e-9);
-        prop_assert!((read - value).abs() <= within, "{} read as {}", value, read);
+        if read.is_finite() {
+            // Half a unit of the fourth significant digit, at most 5e-4 of the value; and the
+            // parse's own rounding: relative for a normal `f64`, and for a subnormal, half the
+            // smallest one's step.
+            let within = 5e-4 * value.abs() * (1.0 + 1e-9) + f64::from_bits(1);
+            prop_assert!((read - value).abs() <= within, "{} read as {}", value, read);
+        } else {
+            // Past `f64::MAX`, where no `f64` reads it back: the values that round up to 1.798e308.
+            prop_assert_eq!(unsigned, format!("1798{}", zeros(305)), "{}", value);
+        }
     }
 
     #[test]

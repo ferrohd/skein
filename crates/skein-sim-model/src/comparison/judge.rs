@@ -453,7 +453,8 @@ impl fmt::Display for Reason<'_> {
     }
 }
 
-/// A number as the report writes a statistic: four significant digits, `inf`, `-inf` or `NaN`.
+/// A number as the report writes a statistic: four significant digits, written out without an
+/// exponent; or `inf`, `-inf` or `NaN`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rounded(pub f64);
 
@@ -463,30 +464,55 @@ const SIGNIFICANT: usize = 4;
 impl fmt::Display for Rounded {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = self.0;
-        // Rounded to SIGNIFICANT digits in scientific notation (`1.833e0`), then written out with
-        // the decimals they need: none for a number of SIGNIFICANT digits or more.
+        // Rounded to SIGNIFICANT digits in scientific notation (`-1.833e-3`), whose digits are then
+        // written out around the point their exponent places (`-0.001833`). They stay text: above
+        // 1e21 most decimals of SIGNIFICANT digits are no `f64`, and `f64::MAX`'s, 1.798e308, is
+        // past every one (#973).
         let scientific = format!("{value:.prec$e}", prec = SIGNIFICANT.saturating_sub(1));
-        let parsed = scientific.split_once('e').and_then(|(_, exponent)| {
-            Some((
-                scientific.parse::<f64>().ok()?,
-                exponent.parse::<i32>().ok()?,
-            ))
-        });
-        let Some((rounded, exponent)) = parsed.filter(|_| value.is_finite() && value != 0.0) else {
+        let parsed = scientific
+            .split_once('e')
+            .and_then(|(mantissa, exponent)| Some((mantissa, exponent.parse::<i32>().ok()?)));
+        let Some((mantissa, exponent)) = parsed.filter(|_| value.is_finite()) else {
             return write!(f, "{value}");
         };
-        let decimals = i32::try_from(SIGNIFICANT.saturating_sub(1))
-            .unwrap_or(0)
-            .saturating_sub(exponent)
-            .max(0);
-        let decimals = usize::try_from(decimals).unwrap_or(0);
-        let text = format!("{rounded:.decimals$}");
-        let text = if text.contains('.') {
-            text.trim_end_matches('0').trim_end_matches('.')
-        } else {
-            &text
+        let unsigned = match mantissa.strip_prefix('-') {
+            Some(unsigned) => {
+                f.write_str("-")?;
+                unsigned
+            }
+            None => mantissa,
         };
-        f.write_str(text)
+        let digits: String = unsigned.chars().filter(|&c| c != '.').collect();
+        write_decimal(f, &digits, exponent)
+    }
+}
+
+/// Writes `digits`, whose first is at 10^`exponent`, as a decimal without an exponent: zeros place
+/// the point, and none ends a fraction. `1833` at 10^-3 is `0.001833`, `2500` at 10^0 is `2.5`,
+/// `1235` at 10^5 is `123500`.
+fn write_decimal(f: &mut fmt::Formatter<'_>, digits: &str, exponent: i32) -> fmt::Result {
+    match usize::try_from(exponent) {
+        // Below 1: the point, then a zero for each place before the first digit.
+        Err(_) => {
+            let zeros = usize::try_from(exponent.saturating_neg().saturating_sub(1)).unwrap_or(0);
+            let digits = digits.trim_end_matches('0');
+            write!(
+                f,
+                "0.{digits:0>width$}",
+                width = zeros.saturating_add(digits.len())
+            )
+        }
+        // The point after the first `exponent + 1` digits, or zeros up to it.
+        Ok(exponent) => {
+            let whole = exponent.saturating_add(1);
+            match digits.split_at_checked(whole) {
+                Some((whole, fraction)) => match fraction.trim_end_matches('0') {
+                    "" => f.write_str(whole),
+                    fraction => write!(f, "{whole}.{fraction}"),
+                },
+                None => write!(f, "{digits:0<whole$}"),
+            }
+        }
     }
 }
 
