@@ -221,6 +221,26 @@ async fn the_first_failure_stays_reported_to_every_later_ask() {
     assert_eq!(start.elapsed(), Duration::ZERO, "at once");
 }
 
+#[rstest]
+#[case::returned(End::Returns, TaskEndKind::Returned)]
+#[case::failed(End::Fails, TaskEndKind::Failed)]
+#[case::panicked(End::Panics, TaskEndKind::Panicked)]
+#[tokio::test(start_paused = true)]
+async fn a_task_that_ended_before_the_stop_unread_is_a_failure_in_the_drain(
+    #[case] end: End,
+    #[case] kind: TaskEndKind,
+) {
+    let mut supervisor = Supervisor::new();
+    spawn_ending(&mut supervisor, READER, end, secs(1.0));
+    // Nobody asks: the end is read first in the drain, after the stop.
+    sleep(secs(2.0)).await;
+    let Drained::Failed(failed) = supervisor.shut_down().await else {
+        panic!("the reader ended before the stop");
+    };
+    let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
+    assert_eq!(ends, [(READER, kind)]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_drain_waits_for_each_tasks_cleanup_and_leaves_no_task() {
     let mut supervisor = Supervisor::new();

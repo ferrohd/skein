@@ -32,6 +32,34 @@ struct TaskError {
     error: Arc<dyn Error + Send + Sync + 'static>,
 }
 
+/// How a task's work ended, and when: the end a supervisor reads from its join.
+#[derive(Debug)]
+struct WorkEnd {
+    result: Result<(), TaskError>,
+    finished: Finished,
+}
+
+/// When a task's work returned, against the daemon's stop: told in the task as it returns, since
+/// its end may be read only after the stop, in the drain (#1005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Finished {
+    /// The stop had not been requested: a work that returns then is the daemon's failure.
+    BeforeTheStop,
+    /// The stop had been requested.
+    AfterTheStop,
+}
+
+impl Finished {
+    /// When a work that returns now returns, against `stop`.
+    fn now(stop: &Stop) -> Self {
+        if stop.is_requested() {
+            Self::AfterTheStop
+        } else {
+            Self::BeforeTheStop
+        }
+    }
+}
+
 /// A failed task's own error kind, as its label (ADR-216): its error's `HasKind::Kind`, which its
 /// text form names (`bus-gone`), so the daemon's log and metrics tell a reader that lost its bus
 /// from one whose netlink socket failed. Only the supervisor makes one, from the kind itself, so
@@ -67,7 +95,7 @@ impl fmt::Display for TaskCause {
 /// supervisor (ADR-157 item 4); no `TaskTracker`, which reports no end.
 #[derive(Debug)]
 pub struct Supervisor {
-    tasks: JoinMap<TaskName, Result<(), TaskError>>,
+    tasks: JoinMap<TaskName, WorkEnd>,
     stop: CancellationToken,
     /// The first failure, once seen: the end every later ask returns.
     failed: Option<TaskEnd>,
@@ -109,12 +137,17 @@ impl Supervisor {
             !self.tasks.contains_key(&name),
             "a task named {name} is on the supervisor already"
         );
-        let work = task(self.stop());
+        let stop = self.stop();
+        let work = task(stop.clone());
         let shared = async move {
-            work.await.map_err(|error| TaskError {
+            let result = work.await.map_err(|error| TaskError {
                 cause: TaskCause::of(error.kind()),
                 error: Arc::new(error),
-            })
+            });
+            WorkEnd {
+                result,
+                finished: Finished::now(&stop),
+            }
         };
         self.tasks.spawn(name, shared.instrument(name.span()));
     }
@@ -130,7 +163,7 @@ impl Supervisor {
             let Some((task, joined)) = self.tasks.join_next().await else {
                 return future::pending().await;
             };
-            if let Some(end) = self.end_of(task, joined) {
+            if let Some(end) = Self::end_of(task, joined) {
                 return self.failed.insert(end).clone();
             }
         }
@@ -143,7 +176,7 @@ impl Supervisor {
             return Err(end.clone());
         }
         while let Some((task, joined)) = self.tasks.try_join_next() {
-            if let Some(end) = self.end_of(task, joined) {
+            if let Some(end) = Self::end_of(task, joined) {
                 return Err(self.failed.insert(end).clone());
             }
         }
@@ -158,7 +191,7 @@ impl Supervisor {
         self.stop.cancel();
         let mut drained = Vec::new();
         while let Some((task, joined)) = self.tasks.join_next().await {
-            drained.extend(self.end_of(task, joined));
+            drained.extend(Self::end_of(task, joined));
         }
         match self.failed.take() {
             Some(first) => Drained::SeenBefore { first, drained },
@@ -168,17 +201,20 @@ impl Supervisor {
 
     /// What the end `joined` of `task` is: a failure, or nothing for a task that returned after
     /// the stop.
-    fn end_of(
-        &self,
-        task: TaskName,
-        joined: Result<Result<(), TaskError>, JoinError>,
-    ) -> Option<TaskEnd> {
+    fn end_of(task: TaskName, joined: Result<WorkEnd, JoinError>) -> Option<TaskEnd> {
         match Ended::of(joined) {
-            Ended::Returned(Ok(())) if self.stop.is_cancelled() => None,
-            Ended::Returned(Ok(())) => Some(TaskEnd::Returned { task }),
-            Ended::Returned(Err(TaskError { cause, error })) => {
-                Some(TaskEnd::Failed { task, cause, error })
-            }
+            Ended::Returned(WorkEnd {
+                result: Ok(()),
+                finished: Finished::AfterTheStop,
+            }) => None,
+            Ended::Returned(WorkEnd {
+                result: Ok(()),
+                finished: Finished::BeforeTheStop,
+            }) => Some(TaskEnd::Returned { task }),
+            Ended::Returned(WorkEnd {
+                result: Err(TaskError { cause, error }),
+                ..
+            }) => Some(TaskEnd::Failed { task, cause, error }),
             Ended::Panicked(message) => Some(TaskEnd::Panicked { task, message }),
             Ended::Aborted => Some(TaskEnd::Aborted { task }),
         }

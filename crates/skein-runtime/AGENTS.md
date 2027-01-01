@@ -35,6 +35,8 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   with the daemon and a counter would restart at zero before any scrape saw it. A task's name is lowercase words
   joined by `-`, checked at compile time in a constant. Release builds unwind, so a panic in a task is its end
   (ADR-206). A `Task` is for a job its owner waits for (a driver reload, ADR-192 item 3; a recorder, S3.02f).
+- Whether a task ended before the stop is told as it returns, inside the task, not when its end is read: an end read
+  only in the drain, after the stop, is still the failure it was (#1005).
 - Only the main loop pings the watchdog, every half of the unit's `WatchdogSec=` and before each command, and only
   with `Healthy`, the proof every task runs, which only `Supervisor::healthy` makes (ADR-192 item 1). Only the daemon
   makes its supervisor, and only `run` makes an `SdNotify`: no other task can ping. A `WATCHDOG=1` that cannot be

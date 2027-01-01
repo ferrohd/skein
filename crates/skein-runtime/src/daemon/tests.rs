@@ -311,6 +311,29 @@ fn the_exit_is_a_success_only_for_a_clean_stop(
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_task_that_returned_before_the_stop_unseen_makes_the_exit_a_failure() {
+    let outcome = supervise(
+        RecordingNotifier::default(),
+        WatchdogTimeout::OFF,
+        sleep(secs(2.0)),
+        async |daemon: &mut Daemon<RecordingNotifier>| {
+            spawn_ending(daemon, End::Returns, secs(1.0));
+            // A main loop that waits for the stop alone: the return is read in the drain.
+            daemon.stop().requested().await;
+            Ok::<_, LoopError>(())
+        },
+    )
+    .await;
+    assert!(matches!(outcome.main, MainEnd::Stopped));
+    let Drained::Failed(failed) = &outcome.drained else {
+        panic!("the reader returned before the stop: {:?}", outcome.drained);
+    };
+    let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
+    assert_eq!(ends, [(READER, TaskEndKind::Returned)]);
+    assert_eq!(outcome.exit(), Exit::Failure);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failure_seen_before_the_stop_leads_the_drains_report() {
     let outcome = supervise(
         RecordingNotifier::default(),
