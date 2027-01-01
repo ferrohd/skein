@@ -3,6 +3,7 @@
 
 //! Tests of a link's index by its name, against the kernel of the namespace the tests run in.
 
+use skein_common::radio::IfName;
 use skein_common::testing::if_index;
 use tokio::runtime::Handle;
 
@@ -21,11 +22,13 @@ async fn a_link_is_found_by_its_name_and_a_name_no_link_has_is_no_link() {
         .expect("an rtnetlink socket")
         .spawn();
     assert_eq!(
-        link_index(&connection, "lo").await.expect("a reply"),
+        link_index(&connection, IfName::new("lo"))
+            .await
+            .expect("a reply"),
         Some(if_index(LOOPBACK))
     );
     assert_eq!(
-        link_index(&connection, "skein-none")
+        link_index(&connection, IfName::new("skein-none"))
             .await
             .expect("a reply"),
         None

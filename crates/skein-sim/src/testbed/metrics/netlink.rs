@@ -11,7 +11,7 @@
 //! the same sockets (ADR-132).
 
 use skein_common::identity::{MacAddress, NodeId};
-use skein_common::radio::IfIndex;
+use skein_common::radio::{IfIndex, IfName};
 
 use super::{NodeState, NodeStates, OpenError, ScrapeError};
 use crate::testbed::netns::in_netns;
@@ -26,7 +26,7 @@ use skein_netlink::route;
 use skein_netlink::{Connection, GONE, GenericNetlink, NetlinkError, Opened, Rtnetlink};
 
 /// The node's mesh interface (ADR-100, 04 §5).
-const MESH_INTERFACE: &str = "bat0";
+const MESH_INTERFACE: IfName = IfName::new("bat0");
 
 /// The nodes' states in their namespaces, each entered through its entrance.
 #[derive(Debug, Clone)]

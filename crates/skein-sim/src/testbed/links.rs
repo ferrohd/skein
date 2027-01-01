@@ -19,7 +19,7 @@ use std::os::fd::{AsFd as _, AsRawFd as _};
 use futures::TryStreamExt as _;
 use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth, LinkAttribute, LinkMessage};
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
-use skein_common::radio::IfIndex;
+use skein_common::radio::{IfIndex, IfName};
 use tokio::runtime::Handle;
 
 use super::netns::in_netns;
@@ -98,7 +98,7 @@ impl LinkEvents for Rtnl {
 }
 
 /// The loopback, which every namespace has from its start.
-const LOOPBACK: &str = "lo";
+const LOOPBACK: IfName = IfName::new("lo");
 
 /// `builder` for the veth end `end`, made in its namespace, down.
 fn end<T>(builder: LinkMessageBuilder<T>, end: Placed<'_, VethEnd>) -> LinkMessageBuilder<T> {
@@ -202,8 +202,7 @@ impl Socket {
     /// Removes every link of its namespace but the loopback and `eud`.
     async fn clear(self, eud: Option<VethEnd>) -> Result<(), NetlinkError> {
         let links = self.links().await?;
-        let keep =
-            |name: &str| name == LOOPBACK || eud.is_some_and(|end| end.name().as_str() == name);
+        let keep = |name: IfName| name == LOOPBACK || eud.is_some_and(|end| end.name() == name);
         for link in links {
             // The attributes grow with the kernel's: `if let` takes the one wanted.
             let named = link.attributes.iter().find_map(|attribute| {
@@ -213,7 +212,11 @@ impl Socket {
                     None
                 }
             });
-            if named.is_some_and(keep) {
+            // A name that is no IfName is none the testbed made, so not one it keeps.
+            if named
+                .and_then(|name| IfName::try_from(name).ok())
+                .is_some_and(keep)
+            {
                 continue;
             }
             let removed = self
