@@ -1,4 +1,4 @@
-# ADR-178 `skein-netlink`: the shared netlink adapters, on rust-netlink **[Amended by ADR-190: item 4, the `radio` module also holds `TxLevel`, `Regdomain` and `ProfileName`]**
+# ADR-178 `skein-netlink`: the shared netlink adapters, on rust-netlink **[Amended by ADR-190: item 4, the `radio` module also holds `TxLevel`, `Regdomain` and `ProfileName`; ADR-212: item 5, `strum` on the list]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30

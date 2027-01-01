@@ -8,9 +8,9 @@
 - **Issue / PR:** #45 (S3.02)
 
 ## Decision
-Owner decision of 2026-12-31; the start a trigger after `ipv6-off`, mt7996e's coverage class and the distance check
-(items 4 and 6) from the owner's follow-up answers (2026-12-31/2027-01-01). Each of items 1–3 is an action
-skein-radio-core plans from its readings, with its reasons, shown in `/state`:
+Owner decision of 2026-12-31; the start a trigger after `ipv6-off` with the TX power in its plan, mt7996e's coverage
+class and the distance check (items 4 and 6) from the owner's follow-up answers (2026-12-31/2027-01-01). Each of items
+1–3 is an action skein-radio-core plans from its readings, with its reasons, shown in `/state`:
 1. **`ipv6-off`:** `disable_ipv6` = 1 on a band's interface before the interface comes up (ADR-180 items 3 and 9),
    planned after the interface is created and for an interface the shell reads with IPv6 on.
 2. **`set-coverage-class`:** one value per node (04 §4.2), set when the value read from the wiphy differs.
@@ -28,10 +28,14 @@ skein-radio-core plans from its readings, with its reasons, shown in `/state`:
      only the observation mints, so the plan that writes `ipv6-off` does not start the band. The next observation
      reads IPv6 off and mints the proof, and the plan after it starts the band; ADR-183's observation after radiod's
      own actions makes that one cycle.
+   - **The TX power goes in the start's plan,** set right before the start (ADR-193 items 1 and 2). A new interface
+     therefore takes two plans: plan N creates the interface and writes `ipv6-off`; plan N+1, after the observation
+     that reads IPv6 off, sets the TX power and starts the band.
    - **`set-coverage-class` stays before the first start,** per node: a wiphy setting, it needs no interface. mt7996e
      drops a class set while its phy is not running (Linux 7.4 `mt7996/mac.c:2139-2140`), so its coverage-class field
-     reads `Unverified` (ADR-211), and its place, after the join, is decided at WPR.
-   - `set-mesh-nolearn` follows each band's join. The TX power stays before the start (ADR-193 item 1).
+     reads `Unverified` (ADR-211): an `Unverified` class is not planned, with its reason, and mt7996e's place, after
+     the join, is decided at WPR.
+   - `set-mesh-nolearn` follows each band's join.
 5. **S3.02 adds them,** with their nl80211 requests in skein-netlink and the sysctl write behind a port of radiod's
    shell (ADR-180 item 9).
 6. **A profile distance above 114 750 m fails the build:** a Nix assertion on the profile data (A18, 05 §4) refuses a

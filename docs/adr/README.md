@@ -138,3 +138,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-209](0209-radiod-wpa-supplicant-files.md) | radiod's wpa_supplicant files: configurations in `/run/skein/radiod`, a shared control directory kept, `scan_freq`, a 16-byte `id_str` | Accepted | 2026-12-31 |
 | [ADR-210](0210-radio-core-ipv6-coverage-class-mesh-nolearn.md) | skein-radio-core plans IPv6 off, the coverage class and `mesh_nolearn` as actions of their own | Accepted | 2026-12-31 |
 | [ADR-211](0211-quirk-modules-closed-enum-of-descriptors.md) | Quirk modules are a closed enum of const descriptors; a TX power path the plan does not give starts no band | Accepted | 2026-12-31 |
+| [ADR-212](0212-skein-netlink-lists-strum.md) | skein-netlink's dependency list gains `strum`, so `NetlinkSocket` derives `VariantArray` in every build | Accepted | 2027-01-01 |
