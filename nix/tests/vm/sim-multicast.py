@@ -633,14 +633,20 @@ with subtest("on the wire: each datagram in the packet type, one frame per next 
     for row in rows(f"{run}/metrics/originators.csv"):
         hops[(int(row["node"]), row["originator"])].append((float(row["t_s"]), row["next_hop"]))
 
-    def hop(node: int, originator: str, at: float) -> str | None:
-        """The node's next hop to the originator at run time `at`, if its dumps on either side of `at` agree."""
-        before = [next_hop for t, next_hop in hops[(node, originator)] if at - 1.5 <= t <= at]
-        after = [next_hop for t, next_hop in hops[(node, originator)] if at <= t <= at + 1.5]
-        return before[-1] if before and after and before[-1] == after[0] else None
+    def next_hops(node: int, originator: str, window: Window) -> set[str]:
+        """The next hops the node's dumps gave to the originator while the window sent, and a dump either side (they
+        come every second, metrics::PERIOD). The relay takes the one in force when it sends, which no dump may see:
+        where two routes nearly tie, the best can change bands and back between two dumps (#1015)."""
+        began, ended = spans[window]
+        return {next_hop for t, next_hop in hops[(node, originator)] if began - 1.5 <= t <= ended + 1.5}
 
     destinations = sorted(mac(node, "mesh24") for node in (4, 7))
-    checked: Counter[bool] = Counter()
+    # A frame checked against its window's one next hop, or either of two, or none: no dump; by the node that sent it.
+    checked: Counter[tuple[int, str]] = Counter()
+    seen: dict[tuple[str, int, str], set[str]] = {}
+    # Frames whose next hop is not the one the node's last dump before them gave, by window and node: how often the
+    # relay runs ahead of the dumps, which the windows' sets let pass.
+    ahead: Counter[tuple[str, int]] = Counter()
     split: Counter[tuple[str, int]] = Counter()
     for number, window in datagrams.items():
         ones, fours = carried[(1, number)], carried[(4, number)]
@@ -666,13 +672,18 @@ with subtest("on the wire: each datagram in the packet type, one frame per next 
             looked_up = [(1, frame) for frame in ones]
         for node, frame in looked_up:
             for destination in frame.destinations:
-                route = hop(node, destination, frame.at - start)
-                assert route in (None, frame.receiver), (window.name, number, node, destination, route, frame)
-                checked[route is not None] += 1
+                routes = seen.setdefault((window.name, node, destination), next_hops(node, destination, window))
+                assert not routes or frame.receiver in routes, (window.name, number, node, destination, routes, frame)
+                checked[(node, ("none", "one", "either")[min(len(routes), 2)])] += 1
+                last = [next_hop for t, next_hop in hops[(node, destination)] if t <= frame.at - start]
+                if last and last[-1] != frame.receiver:
+                    ahead[(window.name, node)] += 1
         split[(window.name, len(ones))] += 1
-    # Each next hop checked against the default table but where a route changed within a dump of the datagram.
-    assert checked[True] > 0, checked
+    # The sender's and the relay's next hops each checked against the default table, where every dump of a window
+    # agrees: the relay's, node 4's, can be either band in no more than some windows.
+    assert checked[(1, "one")] > 0 and checked[(4, "one")] > 0, checked
     machine.log(f"next hops checked against originators.csv: {dict(checked)}; frames from node 1: {dict(split)}")
+    machine.log(f"each window's next hops in the dumps: {seen}; frames ahead of the last dump: {dict(ahead)}")
 
 with subtest("bat0's counters: batman-adv counts the packet type at node 1, across node 4 and at node 7"):
     for window in (TREE, LARGEST, SWITCHED_ON):
