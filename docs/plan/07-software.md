@@ -57,7 +57,7 @@ Platform modules:
 
 | Platform | Hardware | Notes |
 |---|---|---|
-| `sim` | systemd-nspawn container inside `simhost` with 2 `mac80211_hwsim` phys (08 §2) | no image/boot; shares simhost's store, no Nix daemon, dashboard off by default (`platform/sim.nix`, S1.12; closure reported by `checks.sim-node-closure`); ALSA loopback, `videotestsrc`; EUD = veth namespace instead of USB gadget |
+| `sim` | systemd-nspawn container inside `simhost` with 2 `mac80211_hwsim` phys (08 §2) | no image/boot; shares simhost's store, no Nix daemon, dashboard off by default (`platform/sim.nix`, S1.12; closure reported by `reports.sim-node-closure`); ALSA loopback, `videotestsrc`; EUD = veth namespace instead of USB gadget |
 | `x86-bench` | x86 mini PC + candidate Wi-Fi card (AW7916 and AW7990 benched in WPR.1; WPR, 06) | UEFI → systemd-boot → UKI, same A/B image design; EUD port = Ethernet NIC (phone via USB-C Ethernet adapter); node ID set at provisioning, suggested from `/etc/machine-id` (persisted in `/persist`; ADR-079); kept as a regression rig after MR |
 | `evk` | AM67A evaluation kit (vendor at G1) | TI boot chain (§5); Wi-Fi card on an externally powered mini-PCIe/M.2 riser (ADR-067); 24AA02E48 EEPROM breakout on I²C (§7.4) |
 | `carrier-reva` | v2 custom carrier | as `evk` + knobs/LED, PD, I2S codec |
@@ -324,8 +324,8 @@ records, wserver's messages, the flows' datagram header and RTP's), tokio-util (
 drop and the supervisor's `JoinMap`, ADR-157, ADR-219), quick-xml, sd-notify (readiness and watchdog, ADR-206). This is
 the starting point, not a closed list: further crates are added once they pass the ADR-081 vetting (fit, guarantees,
 boundary, health, cost). Every dependency is declared once in the root `[workspace.dependencies]`; crates inherit it
-(`name.workspace = true`, `checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl. `clippy::pedantic`),
-every warning an error in the checks; `unsafe` only in FFI wrappers.
+(`name.workspace = true`; cargo-deny's `[bans.workspace-dependencies]`). Lints: the `[workspace.lints]` table (incl.
+`clippy::pedantic`), every warning an error in the checks; `unsafe` only in FFI wrappers.
 
 ### 6.3 Crates
 
@@ -363,9 +363,8 @@ every warning an error in the checks; `unsafe` only in FFI wrappers.
 v2 adds `skein-uid` (knobs + status LED, WP10.5).
 
 The pure crates and the daemon cores have dependency lists (`checks.crate-deps`, ADR-188), a core's production code
-names none of std's `fs`, `net`, `thread`, `process`, `env` and `os` (`checks.core-purity`), and each binary is built
-from its own crates without their test code, which no production file holds (`checks.test-code-placement`,
-ADR-176). A daemon with decision logic is a pure core and a thin shell (ADR-175): the core takes inputs
+names none of std's `fs`, `net`, `thread`, `process`, `env` and `os`, and each binary is built from its own crates
+without their test code, which no production file holds (ADR-176; both rules kept by review, ADR-221). A daemon with decision logic is a pure core and a thin shell (ADR-175): the core takes inputs
 and the time and returns an outcome with its reason and the commands its shell runs; the shell owns the sockets, the
 clock and the ports.
 

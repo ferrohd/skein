@@ -21,5 +21,5 @@ radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
   its source.
 - **Numbers from C headers** (`nl80211.h`, `batman_adv.h`) are one-line constants whose doc comment starts with the C
   name; `checks.header-numbers` asserts each against the pinned header.
-- **Test code** sits in `tests.rs` and `testing.rs` (`checks.test-code-placement`); recorded replies keep the hex
+- **Test code** sits in `tests.rs` and `testing.rs` (AGENTS.md *Tests*); recorded replies keep the hex
   the kernel sent, with where they were recorded.
