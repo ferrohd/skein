@@ -22,14 +22,14 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use crate::name::{TextForm, UnknownName};
-use crate::units::Dbm;
+use crate::units::{Dbm, Metres};
 
 mod freq;
 pub mod groups;
 mod rate;
 
 pub use freq::{Channel5, Channel24, ChannelError, FreqRange, Khz, Pair40, PairError};
-pub use rate::{Bitrate, Throughput};
+pub use rate::{Bitrate, Mbps, Throughput};
 
 /// Hundredths of a dBm (mBm) per dBm.
 const MBM_PER_DBM: u32 = 100;
@@ -282,23 +282,24 @@ const METRES_PER_COVERAGE_CLASS: u64 = 450;
 pub struct CoverageClass(u8);
 
 impl CoverageClass {
+    /// The largest class, the most nl80211's `u8` holds: it covers 114 750 m (04 §4.2, ADR-210).
+    pub const LARGEST: Self = Self(u8::MAX);
+
     /// The class `class`, as nl80211 reads it.
     #[must_use]
     pub const fn new(class: u8) -> Self {
         Self(class)
     }
 
-    /// The class for a link `metres` long, as `iw phy <phy> set distance` computes it (04 §4.2,
+    /// The class for a link `distance` long, as `iw phy <phy> set distance` computes it (04 §4.2,
     /// ADR-210): the distance over 450 m, rounded up, `(distance + 449) / 450` (iw 6.17
-    /// `phy.c:685`).
-    ///
-    /// # Errors
-    /// [`DistanceTooLong`] beyond class 255, 114 750 m, which iw refuses too (`phy.c:686-687`).
-    pub fn for_distance(metres: u64) -> Result<Self, DistanceTooLong> {
-        u8::try_from(metres.div_ceil(METRES_PER_COVERAGE_CLASS))
-            .ok()
-            .map(Self)
-            .ok_or(DistanceTooLong(metres))
+    /// `phy.c:685`). Past 114 750 m, where iw refuses (`phy.c:686-687`) and A18 fails the build
+    /// (05 §4), the largest class (owner decision of 2027-01-01, #974): profile data the node
+    /// trusts never gets there, and no caller is left with an error it can only drop.
+    #[must_use]
+    pub fn for_distance(distance: Metres) -> Self {
+        u8::try_from(distance.get().get().div_ceil(METRES_PER_COVERAGE_CLASS))
+            .map_or(Self::LARGEST, Self)
     }
 
     /// The class, as nl80211 sets it.
@@ -360,14 +361,6 @@ impl fmt::Display for IfIndex {
         write!(f, "{}", self.0)
     }
 }
-
-/// A link distance beyond coverage class 255 (114 750 m), which no card can be set to.
-///
-/// No kind: it reaches no log or metric, as skein-radio-core's plan takes it as no action
-/// (ADR-216 item 1); #867 decides whether that discard stays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("a distance of {0} m is beyond coverage class 255 (114750 m)")]
-pub struct DistanceTooLong(u64);
 
 /// A channel's width: one of nl80211's (`enum nl80211_chan_width`, in its order). The text form is
 /// the `width` column's: the MHz, `20-noht` or `80+80` (ADR-111).

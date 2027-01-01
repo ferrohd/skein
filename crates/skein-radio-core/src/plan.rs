@@ -39,9 +39,7 @@ use std::time::Instant;
 use skein_common::error::is_kind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
-use skein_common::radio::{
-    Band, CoverageClass, DistanceTooLong, IfIndex, PerBand, Regdomain, TxLevel,
-};
+use skein_common::radio::{CoverageClass, IfIndex, PerBand, Regdomain, TxLevel};
 use skein_config::tx_power::{TxCeiling, TxPower};
 use skein_config::{
     self as config, BandRules, BandVerdict, DownReason, LinkProfile, Mesh5Plan, Mesh24Plan,
@@ -752,39 +750,24 @@ fn formula_level<R: BandRules>(
     desired_tx_power(plan.tx_ceiling(), card_max).map(|power| power.level())
 }
 
-/// The node's coverage class (04 §4.2, ADR-063): one value for the card, for the longer of the
-/// profile's two band distances whichever bands run, as `iw phy set distance` computes it
-/// (ADR-210).
-fn node_coverage_class(link: &LinkProfile) -> Result<CoverageClass, DistanceTooLong> {
-    let settings = link.settings();
-    let longest = settings
-        .distance_m(Band::Mesh24)
-        .max(settings.distance_m(Band::Mesh5));
-    CoverageClass::for_distance(longest.get())
-}
-
-/// The coverage class a band's card is set, and why, if it is (04 §4.2, ADR-210): the node's,
-/// where the card reads another. Like the regdomain, an unread class is not set. Nor is one the
-/// card's quirk module rules out, its reason in the readings (ADR-210 item 2, ADR-211): a card
-/// without one ([`Coverage::Unsupported`], `mac80211_hwsim`), whose refusal would fail the band's
-/// actions at every trigger, and one it reads [`Coverage::Unverified`] (mt7996e). A distance past
-/// class 255, which iw refuses too, is set none either; A18 refuses it at build time (05 §4), so
-/// no profile the node trusts has one (ADR-076).
+/// The coverage class a band's card is set, and why, if it is (04 §4.2, ADR-210): the node's, one
+/// value for the card, for the longer of the profile's two band distances whichever bands run
+/// (ADR-063), as its link settings give it (`LinkSettings::coverage_class`), where the card reads
+/// another. Like the regdomain, an unread class is not set. Nor is one the card's quirk module
+/// rules out, its reason in the readings (ADR-210 item 2, ADR-211): a card without one
+/// ([`Coverage::Unsupported`], `mac80211_hwsim`), whose refusal would fail the band's actions at
+/// every trigger, and one it reads [`Coverage::Unverified`] (mt7996e).
 fn coverage_class_to_set(
     link: &LinkProfile,
     coverage: Reading<Coverage>,
 ) -> Option<(CoverageClass, CoverageClassReason)> {
-    match (node_coverage_class(link), coverage) {
-        (Ok(class), Reading::Known(Coverage::Class(read))) if read != class => {
+    let class = link.settings().coverage_class();
+    match coverage {
+        Reading::Known(Coverage::Class(read)) if read != class => {
             Some((class, CoverageClassReason::ReadBack(read)))
         }
-        (
-            Ok(_),
-            Reading::Known(Coverage::Class(_) | Coverage::Unsupported | Coverage::Unverified)
-            | Reading::Unknown,
-        )
-        // Unreachable for a profile the node trusts (ADR-076): A18 refuses it at build time.
-        | (Err(_), Reading::Known(_) | Reading::Unknown) => None,
+        Reading::Known(Coverage::Class(_) | Coverage::Unsupported | Coverage::Unverified)
+        | Reading::Unknown => None,
     }
 }
 

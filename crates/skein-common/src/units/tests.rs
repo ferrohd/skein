@@ -164,6 +164,27 @@ fn json_integers_and_fractions_parse() {
     assert_eq!(half.hundredths(), 2050);
 }
 
+/// A distance reads as the count of metres it wraps, the profile's `distanceM` as before it had a
+/// type of its own: the same values, the same refusals and messages (ADR-076: no new refusal).
+#[rstest]
+#[case::one_metre("1")]
+#[case::the_plans_distance("5000")]
+#[case::the_longest("18446744073709551615")]
+#[case::zero("0")]
+#[case::negative("-1")]
+#[case::a_fraction("1.5")]
+#[case::a_string("\"5000\"")]
+#[case::past_u64("18446744073709551616")]
+fn a_distance_reads_as_its_count_of_metres(#[case] json: &str) {
+    let read = |json| {
+        serde_json::from_str::<Metres>(json)
+            .map(Metres::get)
+            .map_err(|e| e.to_string())
+    };
+    let count = serde_json::from_str::<NonZeroU64>(json).map_err(|e| e.to_string());
+    assert_eq!(read(json), count);
+}
+
 #[test]
 fn beacon_interval_of_200_tu_is_204_8_ms() {
     let tu: TimeUnits = serde_json::from_str("200").expect("200 TU parses");

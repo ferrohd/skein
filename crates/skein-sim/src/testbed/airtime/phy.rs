@@ -841,7 +841,7 @@ pub(crate) const fn sifs(spectrum: Spectrum) -> Duration {
     })
 }
 
-/// A BSS's basic rates (the profile's `basic_rates_mbps`, 04 §4.1): those a control response may use,
+/// A BSS's basic rates (the profile's `basicRatesMbps`, 04 §4.1): those a control response may use,
 /// each once, ordered by speed, as the response takes the highest at or below a rate.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct BasicRates {
