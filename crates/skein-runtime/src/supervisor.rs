@@ -64,6 +64,7 @@ impl Supervisor {
     /// Outside a tokio runtime, as `tokio::spawn` does; and if a task of this name is on the
     /// supervisor already, running or ended but not yet reported: `JoinMap::spawn` would abort it
     /// without a report, and two tasks of one name are a daemon's bug.
+    #[track_caller]
     pub fn spawn<F, Fut, E>(&mut self, name: TaskName, task: F)
     where
         F: FnOnce(Stop) -> Fut,

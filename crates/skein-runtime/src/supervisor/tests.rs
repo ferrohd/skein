@@ -228,6 +228,19 @@ async fn a_task_that_ended_unreported_keeps_its_name() {
     spawn_ending_after_the_stop(&mut supervisor, READER, End::Returns, Duration::ZERO);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_name_is_free_again_once_its_end_is_reported() {
+    let mut supervisor = Supervisor::new();
+    spawn_ending(&mut supervisor, READER, End::Returns, secs(1.0));
+    assert_eq!(supervisor.ended().await.task(), READER);
+    spawn_ending_after_the_stop(&mut supervisor, READER, End::Fails, secs(1.0));
+    let Drained::Failed(failed) = supervisor.shut_down().await else {
+        panic!("the second reader failed in the drain");
+    };
+    let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
+    assert_eq!(ends, [(READER, TaskEndKind::Failed)]);
+}
+
 /// Sets its flag when dropped.
 struct Dropped(Arc<AtomicBool>);
 
