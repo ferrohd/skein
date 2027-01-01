@@ -63,9 +63,11 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
-    /// `node.toml`'s revision, which `POST /apply` sends in `If-Match`; `None` while there is no
-    /// `node.toml` (a fresh node, or after a factory reset, ADR-079), and `POST /apply` sends
-    /// `If-None-Match: *` instead (RFC 9110 §13.1.2).
+    /// `node.toml`'s revision, which `POST /apply` sends in `If-Match`: the SHA-256 of the bytes
+    /// radiod read, whatever they hold. `None` while there is no `node.toml` (a fresh node, or after
+    /// a factory reset, ADR-079), when `POST /apply` sends `If-None-Match: *` instead (RFC 9110
+    /// §13.1.2), or while it cannot be read, as `desired` then says; S3.01w decides what `/apply`
+    /// accepts then.
     #[serde(deserialize_with = "crate::nullable::deserialize")]
     pub revision: Option<Revision>,
     /// The desired state: the configuration radiod plans from, and what it lets each band do.

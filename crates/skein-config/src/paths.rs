@@ -94,7 +94,7 @@ fn read_all(
     let defaults = settings::read_defaults(&paths.defaults)?;
     let profiles = read_text(&paths.profiles)?;
     let node = node?;
-    let node_toml = node.as_ref().map(NodeBytes::text).transpose()?;
+    let node_toml = node.as_ref().map(NodeBytes::to_str).transpose()?;
     // Wiped once assessed (ADR-115).
     let passphrase =
         skein_passphrase::read(&paths.passphrase).map_err(|e| io_error(&paths.passphrase, e))?;

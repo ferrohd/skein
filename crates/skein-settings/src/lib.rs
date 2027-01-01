@@ -191,7 +191,7 @@ pub fn parse(defaults_toml: &str, node_toml: Option<&str>) -> Result<NodeSetting
 pub fn load(paths: &Paths) -> Result<NodeSettings, SettingsError> {
     let defaults = read_defaults(&paths.defaults)?;
     let node = read_node(&paths.node)?;
-    parse(&defaults, node.as_ref().map(NodeBytes::text).transpose()?)
+    parse(&defaults, node.as_ref().map(NodeBytes::to_str).transpose()?)
 }
 
 /// Reads `defaults.toml` at `path`, for [`load`] and for a reader that reads other files between
@@ -237,7 +237,7 @@ impl NodeBytes {
     ///
     /// # Errors
     /// [`SettingsError::Io`] (`InvalidData`) if they are not UTF-8.
-    pub fn text(&self) -> Result<&str, SettingsError> {
+    pub fn to_str(&self) -> Result<&str, SettingsError> {
         str::from_utf8(&self.bytes)
             .map_err(|e| io_error(&self.path, io::Error::new(io::ErrorKind::InvalidData, e)))
     }

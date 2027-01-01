@@ -9,23 +9,10 @@
 use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{self as config, DownReasonKind, Inputs, MissingItemKind};
 
-use crate::radiod::{Assessment, BandState, Down, MissingItems, Revision};
+use crate::radiod::{Assessment, BandState, Down, MissingItems};
 
 /// The test nodes' `mesh-passphrase` file: test data, not a secret.
 pub const PASSPHRASE: &[u8] = b"correct horse battery\n";
-
-/// The revision `text`.
-///
-/// # Panics
-/// If `text` is not a [`Revision`], at the caller's line.
-#[track_caller]
-#[must_use]
-pub fn revision(text: &str) -> Revision {
-    match Revision::try_from(text.to_owned()) {
-        Ok(revision) => revision,
-        Err(e) => panic!("{e}"),
-    }
-}
 
 /// The validator's [`config::assess`] of the reference node (its `defaults.toml` and
 /// `profiles.json`, skein-config's `fixtures`) with this `node.toml` and `mesh-passphrase` file,

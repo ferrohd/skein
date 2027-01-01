@@ -135,11 +135,11 @@ fn node_toml_is_read_as_its_bytes_and_their_text() {
     std::fs::write(&path, b"id = \xff").expect("write");
     let node = read_node(&path).expect("read").expect("a node.toml");
     assert_eq!(node.as_bytes(), b"id = \xff");
-    let error = node.text().expect_err("not UTF-8");
-    assert_eq!(error.kind(), "config-io");
+    let error = node.to_str().expect_err("not UTF-8");
+    assert_eq!(error.error_kind(), SettingsErrorKind::Io);
     std::fs::write(&path, "[node]\nid = 7\n").expect("write");
     let node = read_node(&path).expect("read").expect("a node.toml");
-    assert_eq!(node.text().ok(), Some("[node]\nid = 7\n"));
+    assert_eq!(node.to_str().ok(), Some("[node]\nid = 7\n"));
 }
 
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.

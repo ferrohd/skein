@@ -4,6 +4,8 @@
 //! Tests of the node configuration on the real `defaults.toml` and `profiles.json` written by Nix
 //! (fixtures kept equal to the Nix output by `checks.rust-fixtures`).
 
+use std::path::Path;
+
 use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::Value as Json;
@@ -1360,15 +1362,15 @@ enum DefaultsFile {
 #[rstest]
 #[case::absent(NodeFile::Absent, DefaultsFile::Present, None, Ok(()))]
 #[case::valid(NodeFile::Bytes(b"[node]\nid = 7\n"), DefaultsFile::Present, Some(&b"[node]\nid = 7\n"[..]), Ok(()))]
-#[case::not_utf8(NodeFile::Bytes(b"[node]\nid = \xff\n"), DefaultsFile::Present, Some(&b"[node]\nid = \xff\n"[..]), Err("config-io"))]
-#[case::not_toml(NodeFile::Bytes(b"[node"), DefaultsFile::Present, Some(&b"[node"[..]), Err("node-toml-invalid"))]
-#[case::defaults_unreadable(NodeFile::Bytes(b"[node]\nid = 7\n"), DefaultsFile::Absent, Some(&b"[node]\nid = 7\n"[..]), Err("config-io"))]
-#[case::unreadable(NodeFile::Directory, DefaultsFile::Present, None, Err("config-io"))]
+#[case::not_utf8(NodeFile::Bytes(b"[node]\nid = \xff\n"), DefaultsFile::Present, Some(&b"[node]\nid = \xff\n"[..]), Err(UNREADABLE))]
+#[case::not_toml(NodeFile::Bytes(b"[node"), DefaultsFile::Present, Some(&b"[node"[..]), Err(ConfigErrorKind::Settings(SettingsErrorKind::Node)))]
+#[case::defaults_unreadable(NodeFile::Bytes(b"[node]\nid = 7\n"), DefaultsFile::Absent, Some(&b"[node]\nid = 7\n"[..]), Err(UNREADABLE))]
+#[case::unreadable(NodeFile::Directory, DefaultsFile::Present, None, Err(UNREADABLE))]
 fn load_takes_node_tomls_revision_from_the_bytes_it_reads(
     #[case] node: NodeFile,
     #[case] defaults: DefaultsFile,
     #[case] revised: Option<&[u8]>,
-    #[case] config: Result<(), &str>,
+    #[case] config: Result<(), ConfigErrorKind>,
 ) {
     let tmp = tempfile::tempdir().expect("a directory");
     let dir = tmp.path();
@@ -1399,9 +1401,52 @@ fn load_takes_node_tomls_revision_from_the_bytes_it_reads(
             .assessment()
             .config()
             .map(|_| ())
-            .map_err(ConfigError::kind),
+            .map_err(ConfigError::error_kind),
         config
     );
+}
+
+/// A file that cannot be read, whichever.
+const UNREADABLE: ConfigErrorKind = ConfigErrorKind::Settings(SettingsErrorKind::Io);
+
+/// The paths of the reference node's files in `dir`, its defaults and profiles written and its
+/// `node.toml` holding `node_toml`.
+fn node_files(dir: &Path, node_toml: &[u8]) -> Paths {
+    let paths = Paths {
+        defaults: dir.join("defaults.toml"),
+        node: dir.join("node.toml"),
+        passphrase: dir.join("mesh-passphrase"),
+        profiles: dir.join("profiles.json"),
+    };
+    std::fs::write(&paths.defaults, DEFAULTS_TOML).expect("write");
+    std::fs::write(&paths.profiles, PROFILES_JSON).expect("write");
+    std::fs::write(&paths.node, node_toml).expect("write");
+    paths
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// ADR-182 item 4: the same `node.toml` loads with the same revision, as after a restart of
+    /// radiod, and one byte changed with another, so a client's `If-Match` is refused after any
+    /// change of the file.
+    #[test]
+    fn a_revision_stands_while_the_file_does_and_changes_with_any_byte(
+        bytes in proptest::collection::vec(any::<u8>(), 1..256),
+        at in any::<proptest::sample::Index>(),
+        flip in 1_u8..,
+    ) {
+        let tmp = tempfile::tempdir().expect("a directory");
+        let paths = node_files(tmp.path(), &bytes);
+        let first = load(&paths).revision();
+        prop_assert!(first.is_some());
+        prop_assert_eq!(load(&paths).revision(), first);
+        let mut changed = bytes.clone();
+        let byte = &mut changed[at.index(bytes.len())];
+        *byte ^= flip;
+        std::fs::write(&paths.node, &changed).expect("write");
+        prop_assert_ne!(load(&paths).revision(), first);
+    }
 }
 
 /// The settings never read the passphrase (ADR-076 item 3, ADR-190): a passphrase file that

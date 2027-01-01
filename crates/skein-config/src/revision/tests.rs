@@ -27,11 +27,4 @@ proptest! {
         prop_assert_eq!(text.len(), 64);
         prop_assert!(text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{}", text);
     }
-
-    #[test]
-    fn the_same_bytes_have_the_same_revision_and_one_more_byte_another(bytes: Vec<u8>, extra: u8) {
-        prop_assert_eq!(Revision::of(&bytes), Revision::of(&bytes.clone()));
-        let longer = [bytes.as_slice(), &[extra]].concat();
-        prop_assert_ne!(Revision::of(&bytes), Revision::of(&longer));
-    }
 }
