@@ -127,6 +127,20 @@
     # ADR-206: journald, and sd_notify(3) for READY, STOPPING and the watchdog.
     "tracing-journald"
     "sd-notify"
+    # ADR-184, ADR-206 item 7 (S3.01l): the server, the client and the metrics, behind the features `server` and
+    # `client`; serde for the bodies, futures for the event streams.
+    "axum"
+    "futures"
+    "http-body-util"
+    "hyper"
+    "hyper-util"
+    "prometheus-client"
+    "serde"
+    "serde_json"
+    # ADR-214: the client's entity tags, typed.
+    "headers"
+    # The feature `test-util` alone: the temporary socket of the daemons' tests (`testing::temp_socket`).
+    "tempfile"
   ];
   # ADR-186: systemd over D-Bus, for skein-sim and radiod; no netlink and nothing of the simulator.
   skein-systemd = [

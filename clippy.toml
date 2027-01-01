@@ -12,6 +12,7 @@ doc-valid-idents = [
   "FeatureCollection",
   "GeographicLib",
   "BonnMotion",
+  "OpenMetrics",
   "..",
 ]
 # unwrap/expect are fine in tests, where a panic is the failure report (Cargo.toml, unwrap_used/expect_used).

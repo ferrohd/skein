@@ -1,0 +1,19 @@
+---
+source: crates/skein-runtime/src/metrics/tests.rs
+expression: "sorted_series(&metrics.text().expect(\"the text\"))"
+---
+# HELP skein_radiod_plans The plans made, by outcome.
+# TYPE skein_radiod_plans counter
+skein_radiod_plans_total{kind="acted"} 0
+skein_radiod_plans_total{kind="settled"} 0
+# HELP skein_radiod_bands The bands, by their last outcome.
+# TYPE skein_radiod_bands gauge
+skein_radiod_bands{kind="acted"} 0
+skein_radiod_bands{kind="settled"} 0
+# HELP skein_radiod_task_ends The tasks' ends, by kind.
+# TYPE skein_radiod_task_ends counter
+skein_radiod_task_ends_total{kind="task-aborted"} 0
+skein_radiod_task_ends_total{kind="task-failed"} 0
+skein_radiod_task_ends_total{kind="task-panicked"} 0
+skein_radiod_task_ends_total{kind="task-returned"} 0
+# EOF

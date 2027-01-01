@@ -2,13 +2,19 @@
 
 What the Skein daemons share (ADR-075 item 2, 07 §6.3): a daemon's process around its main loop (`run`), its
 supervised tasks and their shutdown, its watchdog, its notices to the service manager and its logs (ADR-157,
-ADR-192, ADR-206). The Unix-socket HTTP server and client and the Prometheus helpers join with S3.01l. The root
-`AGENTS.md` applies; this file adds to it.
+ADR-192, ADR-206); its API on its Unix socket and its metrics (feature `server`), and its requests to another
+daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this file adds to it.
 
 ## What it never has
 - No netlink, zbus or skein-systemd, GStreamer, skein-api, skein-config or skein-passphrase: a daemon's shell takes
-  those itself. No daemon's types. Its dependencies are its list in `nix/pkgs/rust/allowed-deps.nix`
-  (`checks.crate-deps`).
+  those itself (skein-api only in its tests: a normal dependency would put the passphrase's code into every client,
+  ADR-198 item 5). No daemon's types: the bodies are generic (`Serialize`, `DeserializeOwned`). Its dependencies are
+  its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`).
+- No axum or prometheus-client without the feature `server`, no hyper client or `headers` without `client` (ADR-206
+  item 7): neither is on by default, so a client-only binary compiles no axum. `checks.cargo-features` lints none,
+  each alone, and documents both, warnings denied. axum's, hyper's and prometheus-client's types stay inside (hyper's
+  errors behind `TransportError`), but the daemon's own routes (`Api::routes`) and their `Router`, which the shells
+  write (ADR-184 item 1), `StatusCode` (http 1.x, re-exported) and `headers`' `ETag` under `StrongETag` (ADR-214).
 - No clock read but tokio's, which paused tests control; no environment read but `sd-notify`'s, behind the
   `Notifier` port and `WatchdogTimeout::from_env`.
 - No detached task (ADR-157 item 4): a `Task` dropped requests its work's stop, and a `Supervisor` dropped aborts its
@@ -39,3 +45,18 @@ ADR-192, ADR-206). The Unix-socket HTTP server and client and the Prometheus hel
   (`self.into()`); a kind keyed by something else (`NotifyErrorKind`, by the notice) an exhaustive match. `run`'s own
   errors are `RunError` (`RunErrorKind`: runtime, signals); what it logs that is no error value (panic,
   main-returned) is `RunFailure`.
+- Both ends read at most `BODY_LIMIT`, 2 MiB, one constant (ADR-215), and name the built-in routes by the
+  same `ApiPath` constants (`STATUS`, `METRICS`, `EVENTS`), checked at compile time; a daemon names its own routes by
+  `ApiPath` constants too, which its clients share.
+- The server (`Api` → `Listening` → `serve`) binds only a `SocketPath` (absolute, a socket address), replaces a stale
+  socket file (one nobody listens on) and never deletes a file that is no socket or a socket someone listens on (a
+  full listen queue counts as listened on). Its access is a `SocketMode` (read and write bits only) and a `Gid`, the
+  group set before the mode. Every `/events` stream ends at the stop or an abort, so axum's graceful shutdown drains
+  every connection and no task is left either way (ADR-157 item 4, ADR-206 item 5).
+- The client opens a connection (`Client::open`, no request sent) and exchanges one request on it (`Opened::exchange`,
+  consumed): the split the retries need (ADR-184 item 4, ADR-207). It drives the connection in the same task, joined
+  with the exchange, never raced (a race loses the reply), so it spawns no task; each exchange at most
+  `REQUEST_TIMEOUT`, 10 s. A conditional POST carries a `StrongETag`, never `*` or a weak tag, and a reply's `ETag`
+  is parsed into one or fails the exchange. A `Body` is opaque (`EMPTY`, `json`, `toml`) and never prints its bytes.
+- Metrics: every name a `MetricName` (checked at compile time, registered once) prefixed `skein_<service>_`, every
+  series labelled `kind` with an outcome's or an error's kind enum, each at zero from the start (ADR-206 item 6).
