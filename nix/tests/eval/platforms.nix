@@ -105,6 +105,18 @@ let
       error = "skein.staticMesh.debug is for sim nodes only (#278).";
     }
     {
+      # ADR-221: a NixOS module in another module system fails with the class it expects.
+      name = "nixosModules.skein in a module system of another class";
+      expr =
+        (lib.evalModules {
+          class = "flake";
+          modules = [ skeinModule ];
+        }).config;
+      error = [
+        "(class: \"nixos\") cannot be imported into a module evaluation that expects class \"flake\""
+      ];
+    }
+    {
       # ADR-221 item 1: the kernel modules Skein builds are options a host can replace, the
       # fast-repair patch's route (S5.03, ADR-085 item 7).
       name = "a node boots the batman-adv and cfg80211 its package options name";

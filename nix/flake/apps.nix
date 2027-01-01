@@ -33,7 +33,7 @@
             };
           in
           {
-            program = "${script}/bin/update-fixtures";
+            program = lib.getExe script;
             meta.description = "Rewrite the files generated from Nix: the Rust test fixtures and the NixOS options reference";
           };
       };

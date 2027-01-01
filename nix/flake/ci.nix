@@ -21,11 +21,12 @@
   self,
   lib,
   config,
-  packageChecks,
   ...
 }:
 let
   inherit (config) systems;
+  # checks.nix's option.
+  inherit (config.skein) packageChecks;
 in
 {
   perSystem =
