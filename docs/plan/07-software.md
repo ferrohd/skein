@@ -314,7 +314,7 @@ return (ADR-064, N16).
 
 ### 6.2 Common stack
 tokio, tracing (+ journald through tracing-journald, ADR-206), serde/toml, prost, axum + askama + htmx, hyper (the
-daemons' clients, ADR-184), prometheus-client, clap, thiserror/anyhow,
+daemons' clients, ADR-184), headers (typed entity tags, ADR-214), prometheus-client, clap, thiserror/anyhow,
 netlink crates (rust-netlink: `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`; ADR-093, ADR-168; Skein's
 requests, the batman-adv generic-netlink module among them, in `skein-netlink`, ADR-178), `zbus` (`skein-systemd`,
 ADR-097, ADR-186),
@@ -627,7 +627,10 @@ Protocol in `04-networking.md` (gossip section); summary:
   state of 05 §5.2 step 7 join with S3.02 and S3.06); `GET /state` is the reconciler's view (`node.toml`'s revision for
   `If-Match`, the desired state, the last plan: skein-radio-core's outcome and each band's actions with their reasons
   or why it has none, as the core's kinds, ADR-198; the observed state joins with S3.02); `POST /apply` replies with
-  the assessment after the write (ADR-182).
+  the assessment after the write (ADR-182). The revision is skein-config's: `load` returns it with the configuration, a
+  `Revision` newtype, the SHA-256 of the same `node.toml` bytes it parsed, so a revision and a missing file cannot
+  disagree (no file, no revision, no `ETag`). `ETag`, `If-Match` and `If-None-Match` are `headers`' typed values,
+  compared as RFC 9110 says (ADR-214).
 
 ### 7.7 `skein-linkd`
 Behaviour in `04-networking.md` (link manager). Inputs: nl80211, batman netlink, wpa_supplicant events, kernel log.

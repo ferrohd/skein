@@ -140,3 +140,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-211](0211-quirk-modules-closed-enum-of-descriptors.md) | Quirk modules are a closed enum of const descriptors; a TX power path the plan does not give starts no band | Accepted | 2026-12-31 |
 | [ADR-212](0212-skein-netlink-lists-strum.md) | skein-netlink's dependency list gains `strum`, so `NetlinkSocket` derives `VariantArray` in every build | Accepted | 2027-01-01 |
 | [ADR-213](0213-gray-zone.md) | gray-zone: the diamond's link gray for five minutes, on two bands and on one; a gray link is a route-switch cause | Accepted | 2027-01-01 |
+| [ADR-214](0214-http-entity-tags-typed-with-headers.md) | HTTP entity tags are typed values of hyperium's `headers` crate | Accepted | 2027-01-01 |

@@ -120,7 +120,9 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   crate, `skein-passphrase`, reaches only the binaries `passphraseBinaries` in `nix/rust.nix` lists
   (`checks.passphrase-binaries`, ADR-190 item 9, ADR-198 item 5).
 - **Exhaustive matches** on our own enums (`pat-exhaustive-enum`): no `_` arm, so a new variant fails to compile
-  wherever it must be handled.
+  wherever it must be handled. No `#[non_exhaustive]` on an enum our own crates match, which would force a `_` arm
+  outside its crate: exhaustive matches win. It may stay on a variant or a struct, where it only blocks construction
+  from outside the crate.
 - **Constants** come from `docs/plan` as named `const`s whose doc comment cites the section (see *Never guess values*). A
   number from a C header of a pinned source (kernel, batman-adv, wmediumd) is a one-line `const` whose doc comment
   starts with its C name, optionally followed by the header (``/// `IFNAMSIZ` (`include/uapi/linux/if.h`): …``); a
@@ -161,8 +163,11 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   a bounded count, an error with nothing to keep; `#[allow(…, reason = "…")]` only for generated code, whose lints
   vary with its input, under `#[expect(clippy::allow_attributes, reason = "…")]`.
 - **Errors** (`err-thiserror-lib`, `err-source-chain`): `thiserror` enums; keep the source (`#[source]`/`#[from]`),
-  never turn an error into a string inside another error; `anyhow` only in `main` and development tools. Errors that
-  reach logs or metrics have `fn kind(&self) -> &'static str`, a stable low-cardinality label.
+  never turn an error into a string inside another error; `anyhow` only in `main` and development tools. An error that
+  reaches logs or metrics has a `…Kind` enum (`SettingsErrorKind`), an enum with a text form (below: strum's derives,
+  `IntoStaticStr` and `VariantArray` among them, an explicit `to_string` per variant, a round-trip test with
+  `assert_text_forms`), and its `kind()` is an exhaustive `match` returning it. Logs and metrics take the enum, never
+  a string, so every series starts at zero and no label can be misspelt; the text label comes from the enum.
 - **Time is a parameter:** decision logic takes `now: Instant` (or an elapsed `Duration`) as an argument and never
   reads the clock; only the loop or adapter calls `Instant::now()`, tokio's (`tokio::time::Instant`), which paused
   tests control. A daemon's core reads no clock at all (ADR-175). Clippy checks it: the root `clippy.toml`'s
@@ -203,7 +208,8 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   `assert_text_forms` with every text. The kind enum of an enum with data (`PurposeKind`) is its strum
   `EnumDiscriminants`: the same derives, parse error and enum doc in `#[strum_discriminants(…)]`, an explicit
   `#[strum_discriminants(strum(to_string = "…"))]` on every variant, whose doc strum copies to the kind's variant, so it
-  describes the variant, not its data. Error `kind()` labels stay an exhaustive `match`.
+  describes the variant, not its data. An error's `kind()` stays an exhaustive `match` onto its `…Kind` enum
+  (*Errors*).
 - **External systems behind ports:** netlink, wpa_supplicant, nftables, systemd and GStreamer sit behind narrow traits,
   one per consumer, with `impl Future<Output = …> + Send` methods, used through generics, not `dyn`
   (`async-fn-in-trait`, `trait-dyn-vs-generic`). The traits live in the shell crate that consumes them; an adapter
