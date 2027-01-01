@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Check rust-fixtures (ADR-077): every fixture in nix/fixtures.nix equals, as data, the file Nix generates.
+"""Check rust-fixtures (ADR-077): every fixture in fixtures.nix (beside it) equals, as data, the file Nix generates.
 
-Usage: rust-fixtures.py <fixtures.json written by rust-fixtures.nix: [{path, format, committed, generated}]>
+Usage: rust-fixtures.py <fixtures.json written by default.nix beside it: [{path, format, committed, generated}]>
 """
 
 import json

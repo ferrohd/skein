@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Rules over the workspace's crates (ADR-176, ADR-188, ADR-190), pure functions of their manifests,
-# so nix/rust.nix applies them to the workspace and nix/tests/eval-crates.nix to seeded ones. The
+# so nix/pkgs/rust applies them to the workspace and nix/tests/eval/crates.nix to seeded ones. The
 # rules take
 # - `manifests`: each crate's parsed Cargo.toml, keyed by its directory under crates/ (members =
 #   ["crates/*"]);
@@ -153,7 +153,7 @@ in
   # checks.passphrase-binaries (ADR-190 item 9 as amended by ADR-198 item 5): the passphrase's code
   # reaches only the binaries allowed to hold it. Takes, beside the manifests, `binaries` (the
   # crates Nix builds a binary of) and `allowed` (those that may contain skein-passphrase), both
-  # from nix/rust.nix. Rules:
+  # from nix/pkgs/rust. Rules:
   # - passphrase-binary: a binary's closure (`closure`, its build dependencies' included) holds
   #   skein-passphrase and the binary is not allowed. The message gives one shortest chain of
   #   dependencies to it, and says so when the binary uses skein-api, each of whose clients joins

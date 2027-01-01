@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Eval test (S3.01e, ADR-176): the rules of nix/lib/crates.nix on a seeded workspace shaped like
+# Eval test (S3.01e, ADR-176): the rules of nix/pkgs/rust/crates.nix on a seeded workspace shaped like
 # Skein's, two of its crates executables.
 # - As seeded, it keeps every rule: its dev-dependencies turn on test-util, skein-sim-model's on
 #   itself included, and skein-sim-model's test-util turns on skein-common's.
@@ -14,7 +14,7 @@
 #   passphrase (passphrase-binary), or the list's entries that no binary needs (passphrase-list).
 { pkgs, lib }:
 let
-  crates = import ../lib/crates.nix { inherit lib; };
+  crates = import ../../pkgs/rust/crates.nix { inherit lib; };
 
   inherited = {
     workspace = true;

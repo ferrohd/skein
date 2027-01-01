@@ -3,7 +3,7 @@
 """Eval test eval-profiles (S1.02): profile data matches the tables of 05 §3 (etsi) and 05 §6 (L5 reference),
 restated here independently of profiles.nix.
 
-Usage: eval-profiles.py <profiles.json written by eval-profiles.nix>
+Usage: profiles.py <profiles.json written by profiles.nix beside it>
 """
 
 import json

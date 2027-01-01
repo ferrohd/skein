@@ -3,7 +3,7 @@
 """Eval test eval-defaults (S1.01): the reference node's /etc/skein/defaults.toml carries the 07 §4 defaults in the node.toml schema
 (07 §9), and SSH uses the dedicated login (ADR-071).
 
-Environment (set by eval-defaults.nix): `defaults` = the generated defaults.toml, `customised` = the one with some
+Environment (set by defaults.nix beside it): `defaults` = the generated defaults.toml, `customised` = the one with some
 settings set, `ssh` = JSON of the SSH settings.
 """
 

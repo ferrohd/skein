@@ -26,7 +26,7 @@
         # #278: node 4's neighbours peer with its new instance again after a reboot, a crash or a
         # lost CLOSE, each cycle's outcome recorded with the static mesh's debug log. It becomes a
         # check with #278's fix and a reproducer of the path that fails.
-        sim-reboot = lib.makeOverridable (import ../tests/vm/sim-reboot.nix) {
+        sim-reboot = lib.makeOverridable (import ../tests/vm/experiments/sim-reboot.nix) {
           inherit pkgs;
           skeinSim = skeinPkgs.rust.packages.skein-sim;
           simhostModule = self.nixosModules.simhost;
@@ -38,7 +38,7 @@
         };
         # #420 (S2.28): which of a rebooted node's broadcasts its neighbours drop, and why (batman's
         # broadcast window, its reset protection, BLA's hold); evidence for #421 (S3.06b) and #164.
-        sim-bcast-restart = lib.makeOverridable (import ../tests/vm/sim-bcast-restart.nix) {
+        sim-bcast-restart = lib.makeOverridable (import ../tests/vm/experiments/sim-bcast-restart.nix) {
           inherit pkgs;
           skeinSim = skeinPkgs.rust.packages.skein-sim;
           simhostModule = self.nixosModules.simhost;
@@ -47,7 +47,7 @@
         # S2.14b (ADR-195, ADR-173): the library's chain-k comparison, T2's dual band against mesh24
         # alone on a chain of `size` - 1 hops (5 nodes by default), each variant once per seed; the
         # verdict recorded. It replaces sim-band-gain (#385).
-        sim-chain-k = lib.makeOverridable (import ../tests/vm/sim-chain-k.nix) {
+        sim-chain-k = lib.makeOverridable (import ../tests/vm/experiments/sim-chain-k.nix) {
           inherit pkgs;
           skeinSim = skeinPkgs.rust.packages.skein-sim;
           simhostModule = self.nixosModules.simhost;
@@ -56,7 +56,7 @@
         # S2.14a (ADR-187): every scenario of the library (sim/scenarios) at 5 nodes, about 45 min, its
         # verdicts and what it measures; `size` runs the scalable ones at another size, `scenarios`
         # another directory.
-        sim-library = lib.makeOverridable (import ../tests/vm/sim-library.nix) {
+        sim-library = lib.makeOverridable (import ../tests/vm/experiments/sim-library.nix) {
           inherit pkgs;
           skeinSim = skeinPkgs.rust.packages.skein-sim;
           simhostModule = self.nixosModules.simhost;
@@ -64,7 +64,7 @@
         };
         # #408: a dead link backs up wmediumd's medium; each run's files, hwsim's counters and a summary,
         # for the fix to be judged by.
-        medium-backlog = import ../tests/vm/medium-backlog.nix {
+        medium-backlog = import ../tests/vm/experiments/medium-backlog.nix {
           inherit pkgs;
           skeinSim = skeinPkgs.rust.packages.skein-sim;
           simhostModule = self.nixosModules.simhost;

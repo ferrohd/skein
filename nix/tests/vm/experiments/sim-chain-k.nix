@@ -29,11 +29,11 @@ in
 assert lib.assertMsg (size >= 3 && size <= 9) "sim-chain-k: a chain of 3 to 9 nodes (ADR-195)";
 pkgs.testers.runNixOSTest {
   name = "sim-chain-k";
-  imports = [ ./defaults.nix ];
+  imports = [ ../lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ../lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -47,10 +47,10 @@ pkgs.testers.runNixOSTest {
     };
   };
 
-  testScript = import ./script.nix ./sim-chain-k.py {
+  testScript = import ../lib/script.nix ./sim-chain-k.py {
     inherit size seeds;
     # The library's files, scenarios and comparisons side by side, as the comparison names them.
-    sim = "${../../../sim}";
-    guest_files = "${./guest_files.py}";
+    sim = "${../../../../sim}";
+    guest_files = "${../lib/guest_files.py}";
   };
 }

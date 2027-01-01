@@ -36,11 +36,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "simhost";
-  imports = [ ./defaults.nix ];
+  imports = [ ./lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ./lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -48,12 +48,12 @@ pkgs.testers.runNixOSTest {
     };
   };
 
-  testScript = import ./script.nix ./simhost.py {
+  testScript = import ./lib/script.nix ./simhost.py {
     inherit radios;
     wmediumd_config = "${wmediumdConfig}";
     probe = "${probe}";
     kernel = "${linuxSkein.kernel}";
     kernel_release = linuxSkein.kernel.modDirVersion;
-    guest_files = "${./guest_files.py}";
+    guest_files = "${./lib/guest_files.py}";
   };
 }

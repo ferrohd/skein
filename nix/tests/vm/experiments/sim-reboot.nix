@@ -86,11 +86,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-reboot";
-  imports = [ ./defaults.nix ];
+  imports = [ ../lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ../lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -99,11 +99,11 @@ pkgs.testers.runNixOSTest {
     };
   };
 
-  testScript = import ./script.nix ./sim-reboot.py {
+  testScript = import ../lib/script.nix ./sim-reboot.py {
     scenario = "${scenario}";
     inherit cycles check;
     cycle_starts = map at (pkgs.lib.range 0 (builtins.length cycles - 1));
-    node_state = "${./node_state.py}";
-    guest_files = "${./guest_files.py}";
+    node_state = "${../lib/node_state.py}";
+    guest_files = "${../lib/guest_files.py}";
   };
 }

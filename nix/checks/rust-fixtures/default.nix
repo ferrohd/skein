@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Check (ADR-077): every fixture in nix/fixtures.nix equals, as data, the file Nix generates.
+# Check (ADR-077): every fixture in ./fixtures.nix equals, as data, the file Nix generates.
 {
   pkgs,
   src,

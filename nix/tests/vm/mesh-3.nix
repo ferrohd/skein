@@ -36,11 +36,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "mesh-3";
-  imports = [ ./defaults.nix ];
+  imports = [ ./lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ./lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -49,14 +49,14 @@ pkgs.testers.runNixOSTest {
     };
   };
 
-  testScript = import ./script.nix ./mesh-3.py {
+  testScript = import ./lib/script.nix ./mesh-3.py {
     scenario = "${scenario}";
     nodes = [
       1
       4
       7
     ];
-    node_state = "${./node_state.py}";
-    guest_files = "${./guest_files.py}";
+    node_state = "${./lib/node_state.py}";
+    guest_files = "${./lib/guest_files.py}";
   };
 }

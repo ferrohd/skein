@@ -3,7 +3,7 @@
 # The module arguments the other flake modules use. Top level: `skeinRustInputs`, the flake inputs the
 # Rust build needs (crane, rust-overlay's `mkRustBin`; ADR-099), and `flakeNixpkgs`, a NixOS module
 # that gives a configuration the flake's nixpkgs. Per system: `pkgs`, `skeinPkgs`, Skein's package
-# scope (nix/pkgs, ADR-085), and `rust`, its crane build of the workspace (nix/rust.nix, 07 §3).
+# scope (nix/pkgs, ADR-085), and `rust`, its crane build of the workspace (nix/pkgs/rust, 07 §3).
 { inputs, ... }:
 let
   skeinRustInputs = {

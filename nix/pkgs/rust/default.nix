@@ -13,23 +13,23 @@ let
 
   # ADR-074: the latest stable release, pinned by the rust-overlay revision in flake.lock. A function, so crane can
   # build it for any package set (cross builds); mkRustBin makes it without an overlay on nixpkgs (ADR-099).
-  toolchainFor = p: (mkRustBin { } p).fromRustupToolchainFile ../rust-toolchain.toml;
+  toolchainFor = p: (mkRustBin { } p).fromRustupToolchainFile ../../../rust-toolchain.toml;
   toolchain = toolchainFor pkgs;
   craneLib = (crane.mkLib pkgs).overrideToolchain toolchainFor;
 
-  inherit (lib.importTOML ../Cargo.toml) workspace;
+  inherit (lib.importTOML ../../../Cargo.toml) workspace;
   workspaceDependencies = workspace.dependencies;
-  crates = import ./lib/crates.nix { inherit lib; };
+  crates = import ./crates.nix { inherit lib; };
 
   src = lib.fileset.toSource {
-    root = ../.;
+    root = ../../..;
     fileset = lib.fileset.unions [
-      ../Cargo.toml
-      ../Cargo.lock
-      ../clippy.toml
-      ../deny.toml
-      ../.config/nextest.toml
-      ../crates
+      ../../../Cargo.toml
+      ../../../Cargo.lock
+      ../../../clippy.toml
+      ../../../deny.toml
+      ../../../.config/nextest.toml
+      ../../../crates
     ];
   };
   # What `cargo build --release -p NAME` never reads of a crate: test code and test data (ADR-176 item 5). The modules
@@ -59,13 +59,13 @@ let
     names:
     lib.cleanSourceWith {
       src = lib.fileset.toSource {
-        root = ../.;
+        root = ../../..;
         fileset = lib.fileset.unions (
           [
-            ../Cargo.toml
-            ../Cargo.lock
+            ../../../Cargo.toml
+            ../../../Cargo.lock
           ]
-          ++ map (name: ../crates + "/${name}") names
+          ++ map (name: ../../../crates + "/${name}") names
         );
       };
       filter =
@@ -174,7 +174,7 @@ let
         pname = name;
         # The source is a derivation: crane would read its lock file (for the vendored dependencies) and its manifest
         # (for the description) at evaluation, an import from derivation. Both come from the tree instead.
-        cargoToml = ../crates + "/${name}/Cargo.toml";
+        cargoToml = ../../../crates + "/${name}/Cargo.toml";
         cargoExtraArgs = binaryCargoArgs name;
         doCheck = false;
       }
@@ -194,8 +194,8 @@ let
   rustVersion = lib.versions.majorMinor toolchain.version;
 
   # Every crate's manifest, keyed by directory name (members = ["crates/*"]).
-  manifests = lib.mapAttrs (crate: _: lib.importTOML (../crates + "/${crate}/Cargo.toml")) (
-    lib.filterAttrs (_: type: type == "directory") (builtins.readDir ../crates)
+  manifests = lib.mapAttrs (crate: _: lib.importTOML (../../../crates + "/${crate}/Cargo.toml")) (
+    lib.filterAttrs (_: type: type == "directory") (builtins.readDir ../../../crates)
   );
   inherit (crates) depTables;
 
@@ -358,7 +358,7 @@ let
     lib.mapAttrs (crate: allowed: lib.subtractLists allowed (directDeps crate)) allowedDeps
   );
 
-  # A check of rules over the manifests or sources (nix/lib/crates.nix): its summary when none fails, else each
+  # A check of rules over the manifests or sources (crates.nix): its summary when none fails, else each
   # failure and what the rules ask.
   manifestCheck =
     name:
@@ -454,7 +454,7 @@ in
         src = craneLib.mkDummySrc {
           inherit src;
           cleanCargoTomlFilter = _: true;
-          extraDummyScript = "cp ${../deny.toml} $out/deny.toml";
+          extraDummyScript = "cp ${../../../deny.toml} $out/deny.toml";
         };
         # From the source: reading the dummy source's Cargo.lock would be an import from derivation.
         inherit cargoVendorDir;

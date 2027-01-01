@@ -84,7 +84,7 @@ let
       };
     '';
   };
-  meshConfig = import ./mesh-config.nix { inherit pkgs; };
+  meshConfig = import ./lib/mesh-config.nix { inherit pkgs; };
   meshes = {
     mesh24 = meshConfig {
       frequency = 2412;
@@ -99,7 +99,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "wmediumd";
-  imports = [ ./defaults.nix ];
+  imports = [ ./lib/defaults.nix ];
   nodes.machine = {
     imports = modules;
     skein = {
@@ -120,14 +120,14 @@ pkgs.testers.runNixOSTest {
 
   testScript =
     { nodes, ... }:
-    import ./script.nix ./wmediumd.py {
+    import ./lib/script.nix ./wmediumd.py {
       inherit (wmediumd.passthru.pin) version;
       inherit stations;
       configs = builtins.mapAttrs (_: config: "${config}") configs;
       meshes = builtins.mapAttrs (_: config: "${config}") meshes;
-      wserver = "${./wserver.py}";
-      frames = "${./frames.py}";
-      guest_files = "${./guest_files.py}";
+      wserver = "${./lib/wserver.py}";
+      frames = "${./lib/frames.py}";
+      guest_files = "${./lib/guest_files.py}";
       # The kernel the machine boots, whichever module selects it.
       kernel_release = nodes.machine.boot.kernelPackages.kernel.modDirVersion;
     };

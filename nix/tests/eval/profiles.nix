@@ -10,11 +10,11 @@ let
       selected = skein.profile.data;
       etsi = skein.profiles.etsi;
       batmanOption = skein.batman;
-      l5 = import ../modules/skein/profiles-l5.nix;
+      l5 = import ../../lib/profiles-l5.nix;
     }
   );
 in
 pkgs.runCommand "eval-profiles" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-  python3 ${./eval-profiles.py} ${data}
+  python3 ${./profiles.py} ${data}
   touch $out
 ''

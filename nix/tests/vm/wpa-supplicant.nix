@@ -23,7 +23,7 @@
   wpaSupplicant,
 }:
 let
-  meshConfig = import ./mesh-config.nix { inherit pkgs; };
+  meshConfig = import ./lib/mesh-config.nix { inherit pkgs; };
   mesh5 = meshConfig {
     frequency = 5500;
     rssi = -82;
@@ -79,7 +79,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "wpa-supplicant";
-  imports = [ ./defaults.nix ];
+  imports = [ ./lib/defaults.nix ];
   nodes.machine = {
     imports = [ kernelModule ];
     skein.kernel.enable = true;
@@ -95,14 +95,14 @@ pkgs.testers.runNixOSTest {
     ];
   };
 
-  testScript = import ./script.nix ./wpa-supplicant.py {
+  testScript = import ./lib/script.nix ./wpa-supplicant.py {
     inherit (wpaSupplicant.passthru.pin) version;
     mesh5 = "${mesh5}";
     mesh24 = "${mesh24}";
     obss_mesh = "${obssMesh}";
     neighbour_ap = "${neighbourAp}";
     obss_ap = "${obssAp}";
-    netlink_release = "${./netlink_release.py}";
-    guest_files = "${./guest_files.py}";
+    netlink_release = "${./lib/netlink_release.py}";
+    guest_files = "${./lib/guest_files.py}";
   };
 }
