@@ -4,6 +4,7 @@
 //! Tests of a daemon's life on paused time: the watchdog's ping gated on every task running, the
 //! stop by a signal and its drain, and the ends that are failures.
 
+use std::backtrace::{Backtrace, BacktraceStatus};
 use std::future;
 use std::io;
 use std::time::Duration;
@@ -519,7 +520,7 @@ fn logged_panics(panics: impl FnOnce()) -> String {
 }
 
 #[test]
-fn a_panic_is_logged_with_its_payload_and_location_as_fields() {
+fn a_panic_is_logged_with_its_payload_location_thread_and_backtrace_as_fields() {
     let mut line = 0;
     let log = logged_panics(|| {
         line = line!() + 1;
@@ -532,6 +533,16 @@ fn a_panic_is_logged_with_its_payload_and_location_as_fields() {
         .collect();
     let file = file!();
     let (boom, not_text) = (line, line.saturating_add(1));
+    // The panics unwind this test's thread; its name is libtest's, and none on an unnamed thread.
+    let thread = std::thread::current()
+        .name()
+        .map_or_else(String::new, |name| format!(" thread={name:?}"));
+    // Backtraces follow `RUST_BACKTRACE`, which this test does not set but its runner may.
+    let backtrace = if Backtrace::capture().status() == BacktraceStatus::Disabled {
+        " backtrace=disabled backtrace"
+    } else {
+        " backtrace="
+    };
     assert_eq!(events.len(), 2, "{log}");
     for (event, (payload, at)) in events.iter().zip([
         ("\"boom\"", boom),
@@ -541,6 +552,13 @@ fn a_panic_is_logged_with_its_payload_and_location_as_fields() {
             "skein_runtime::daemon: a panic kind=panic payload={payload} location={file}:{at}:"
         );
         assert!(event.starts_with(&expected), "{event}\nwanted {expected}");
+        let fields = event
+            .split_once(&format!(":{at}:"))
+            .map_or("", |(_, rest)| rest);
+        assert!(
+            fields.contains(&format!("{thread}{backtrace}")),
+            "{event}\nwanted{thread}{backtrace}"
+        );
     }
 }
 

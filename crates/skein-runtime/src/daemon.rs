@@ -4,6 +4,7 @@
 //! [`run`]: a daemon's process, from its logging to its exit status, around its main loop; and
 //! [`Daemon`], what the main loop holds of it (ADR-175 item 5, ADR-192 item 1, ADR-206).
 
+use std::backtrace::Backtrace;
 use std::error::Error;
 use std::future::Future;
 use std::io;
@@ -11,6 +12,7 @@ use std::iter;
 use std::panic::PanicHookInfo;
 use std::pin::pin;
 use std::process::ExitCode;
+use std::thread;
 
 use skein_common::error::{ErrorChain, HasKind, is_kind};
 use skein_common::name::{TextForm, UnknownName};
@@ -103,7 +105,8 @@ pub enum Readied {
 
 /// Runs a daemon's process around its main loop `main` (ADR-206):
 /// - its logs go to the journal (stderr without it), INFO and above unless `RUST_LOG` says
-///   otherwise (ADR-218), and a panic is logged at error level with its payload and location;
+///   otherwise (ADR-218), and a panic is logged at error level with its payload, location, thread
+///   and backtrace;
 /// - one `current_thread` runtime runs it;
 /// - SIGTERM or SIGINT sends `STOPPING=1` and requests the stop, at which `main` returns;
 /// - then every supervised task is drained, and the runtime dropped.
@@ -200,14 +203,21 @@ impl TextForm for RunFailure {
 
 const _: () = is_kind::<RunFailure>();
 
-/// Logs a panic at error level, in any thread, before it unwinds: its payload and its location as
-/// fields of their own (`F_PAYLOAD`, `F_LOCATION` in the journal), which a query can select, and
-/// a fixed message. The event's own code location is this hook's, so the panic's is a field.
+/// Logs a panic at error level, in any thread, before it unwinds: its payload, its location, the
+/// thread it unwinds (a task's panic is a worker's, the main loop's the main thread's) and the stack
+/// to it, as fields of their own (`F_PAYLOAD`, `F_LOCATION`, `F_THREAD`, `F_BACKTRACE` in the
+/// journal), which a query can select, and a fixed message. The event's own code location is this
+/// hook's, so the panic's is a field. The backtrace follows std's rule: captured only with
+/// `RUST_BACKTRACE` (or `RUST_LIB_BACKTRACE`) set, a unit's drop-in as for `RUST_LOG`; else it
+/// reads `disabled backtrace` and costs nothing.
 fn log_panic(panic: &PanicHookInfo<'_>) {
+    let thread = thread::current();
     error!(
         kind = %RunFailure::Panic,
         payload = panic.payload_as_str().unwrap_or(PanicMessage::NOT_TEXT),
         location = panic.location().map(tracing::field::display),
+        thread = thread.name(),
+        backtrace = %Backtrace::capture(),
         "a panic"
     );
 }
