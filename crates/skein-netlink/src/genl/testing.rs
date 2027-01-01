@@ -8,7 +8,7 @@
 use netlink_packet_core::{Emitable as _, ParseableParametrized as _};
 use netlink_packet_generic::GenlHeader;
 
-use super::Message;
+use super::{Command, Message};
 
 /// A reply as the kernel sent it, written in hex: its generic netlink header (command, version, two
 /// reserved bytes), then its attributes. For the tests that replay recorded replies.
@@ -50,9 +50,9 @@ pub fn recorded_bytes(text: &str) -> Vec<u8> {
 /// The reply to `command` whose attributes are `bytes`, what follows its generic netlink header;
 /// `None` if they are no attributes.
 #[must_use]
-pub fn reply_of<F>(command: u8, bytes: &[u8]) -> Option<Message<F>> {
+pub fn reply_of<F>(command: Command<F>, bytes: &[u8]) -> Option<Message<F>> {
     let header = GenlHeader {
-        cmd: command,
+        cmd: command.number(),
         version: 1,
     };
     Message::parse_with_param(bytes, header).ok()

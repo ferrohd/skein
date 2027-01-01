@@ -24,33 +24,35 @@ use skein_common::radio::{Band, IfIndex, Throughput};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use crate::genl::{Dump, Family, Message, Reader, ReplyError, sealed, u32_attr};
+use crate::genl::{
+    Attribute, AttributeType, Command, Dump, Family, Message, Reader, ReplyError, sealed,
+};
 
 /// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
 const BATADV_FAMILY: &str = "batadv";
 const BATADV_VERSION: u8 = 1;
 /// `BATADV_CMD_GET_TRANSTABLE_LOCAL`.
-const BATADV_CMD_GET_TRANSTABLE_LOCAL: u8 = 6;
+const BATADV_CMD_GET_TRANSTABLE_LOCAL: Command<Batadv> = Command::new(6);
 /// `BATADV_CMD_GET_ORIGINATORS`.
-const BATADV_CMD_GET_ORIGINATORS: u8 = 8;
+const BATADV_CMD_GET_ORIGINATORS: Command<Batadv> = Command::new(8);
 /// `BATADV_CMD_GET_NEIGHBORS`.
-const BATADV_CMD_GET_NEIGHBORS: u8 = 9;
+const BATADV_CMD_GET_NEIGHBORS: Command<Batadv> = Command::new(9);
 /// `BATADV_ATTR_MESH_IFINDEX` (u32): the mesh interface asked about.
-const BATADV_ATTR_MESH_IFINDEX: u16 = 3;
+const BATADV_ATTR_MESH_IFINDEX: AttributeType<Batadv> = AttributeType::new(3);
 /// `BATADV_ATTR_HARD_IFNAME` (string): the interface an entry goes out of.
-const BATADV_ATTR_HARD_IFNAME: u16 = 7;
+const BATADV_ATTR_HARD_IFNAME: AttributeType<Batadv> = AttributeType::new(7);
 /// `BATADV_ATTR_ORIG_ADDRESS` (6 bytes).
-const BATADV_ATTR_ORIG_ADDRESS: u16 = 9;
+const BATADV_ATTR_ORIG_ADDRESS: AttributeType<Batadv> = AttributeType::new(9);
 /// `BATADV_ATTR_TT_ADDRESS` (6 bytes): a client's MAC.
-const BATADV_ATTR_TT_ADDRESS: u16 = 16;
+const BATADV_ATTR_TT_ADDRESS: AttributeType<Batadv> = AttributeType::new(16);
 /// `BATADV_ATTR_FLAG_BEST` (flag): the route batman uses.
-const BATADV_ATTR_FLAG_BEST: u16 = 22;
+const BATADV_ATTR_FLAG_BEST: AttributeType<Batadv> = AttributeType::new(22);
 /// `BATADV_ATTR_LAST_SEEN_MSECS` (u32).
-const BATADV_ATTR_LAST_SEEN_MSECS: u16 = 23;
+const BATADV_ATTR_LAST_SEEN_MSECS: AttributeType<Batadv> = AttributeType::new(23);
 /// `BATADV_ATTR_NEIGH_ADDRESS` (6 bytes).
-const BATADV_ATTR_NEIGH_ADDRESS: u16 = 24;
+const BATADV_ATTR_NEIGH_ADDRESS: AttributeType<Batadv> = AttributeType::new(24);
 /// `BATADV_ATTR_THROUGHPUT` (u32, kbit/s).
-const BATADV_ATTR_THROUGHPUT: u16 = 26;
+const BATADV_ATTR_THROUGHPUT: AttributeType<Batadv> = AttributeType::new(26);
 
 /// `batadv`.
 #[derive(Debug)]
@@ -90,10 +92,10 @@ pub struct Neighbour {
 }
 
 /// The dump `command` of the mesh interface at `mesh`.
-fn request(command: u8, mesh: IfIndex) -> Message<Batadv> {
+fn request(command: Command<Batadv>, mesh: IfIndex) -> Message<Batadv> {
     Message::new(
         command,
-        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh.into())],
+        vec![Attribute::u32(BATADV_ATTR_MESH_IFINDEX, mesh.into())],
     )
 }
 
@@ -283,17 +285,17 @@ impl BatmanError {
 }
 
 /// The band of an entry's hard interface, whose name is the band's.
-fn band(entry: &Reader<'_>) -> Result<Band, BatmanError> {
+fn band(entry: &Reader<'_, Batadv>) -> Result<Band, BatmanError> {
     let name = entry.required(BATADV_ATTR_HARD_IFNAME, Reader::text)?;
     name.parse().map_err(BatmanError::Interface)
 }
 
-fn last_seen(entry: &Reader<'_>) -> Result<Duration, BatmanError> {
+fn last_seen(entry: &Reader<'_, Batadv>) -> Result<Duration, BatmanError> {
     let ms = entry.required(BATADV_ATTR_LAST_SEEN_MSECS, Reader::u32)?;
     Ok(Duration::from_millis(u64::from(ms)))
 }
 
-fn throughput(entry: &Reader<'_>) -> Result<Throughput, BatmanError> {
+fn throughput(entry: &Reader<'_, Batadv>) -> Result<Throughput, BatmanError> {
     Ok(Throughput::from_kbps(
         entry.required(BATADV_ATTR_THROUGHPUT, Reader::u32)?,
     ))

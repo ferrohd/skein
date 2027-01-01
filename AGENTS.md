@@ -132,6 +132,9 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   `checks.header-numbers` asserts it against the one header of `nix/checks/header-numbers.nix` that defines it. A
   `const`'s doc comment that starts with any other backticked ALL_CAPS name, or with `sizeof` or `offsetof` in any
   other form (a sum, a member of a `sizeof`), fails the check.
+  A generic netlink family's command or attribute type is typed by its family, its number the argument of its `new`
+  (`const BATADV_CMD_GET_ORIGINATORS: Command<Batadv> = Command::new(8);`), which the check reads as it reads an
+  integer constant's value; a message of one family then takes no other's.
 
 **Code conventions.**
 - **Crates before own code** (ADR-081, ADR-048): `std`, then a crate the workspace already uses, then a new crate, then

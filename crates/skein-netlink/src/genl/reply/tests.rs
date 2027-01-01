@@ -8,12 +8,14 @@ use skein_common::testing::assert_text_forms;
 
 use super::*;
 use crate::genl::testing::TestFamily;
-use crate::genl::u32_attr;
+use crate::genl::{Attribute, AttributeType, Command};
 
 /// The command the replies below answer.
-const COMMAND: u8 = 2;
+const COMMAND: Command<TestFamily> = Command::new(2);
+/// Another.
+const ANOTHER: Command<TestFamily> = Command::new(3);
 /// The `u32` attribute they must have.
-const ATTRIBUTE: u16 = 7;
+const ATTRIBUTE: AttributeType<TestFamily> = AttributeType::new(7);
 
 /// [`ATTRIBUTE`] of `reply`, read as a reply to [`COMMAND`] that must have it.
 fn required_u32(reply: &Message<TestFamily>) -> Result<u32, ReplyError> {
@@ -22,7 +24,7 @@ fn required_u32(reply: &Message<TestFamily>) -> Result<u32, ReplyError> {
 
 #[rstest]
 #[case::a_reply_to_another_command(
-    Message::new(COMMAND + 1, vec![u32_attr(ATTRIBUTE, 1)]),
+    Message::new(ANOTHER, vec![Attribute::u32(ATTRIBUTE, 1)]),
     Err(ReplyErrorKind::Command)
 )]
 #[case::a_reply_without_the_attribute(
@@ -30,10 +32,10 @@ fn required_u32(reply: &Message<TestFamily>) -> Result<u32, ReplyError> {
     Err(ReplyErrorKind::Missing)
 )]
 #[case::a_two_byte_u32(
-    Message::new(COMMAND, vec![DefaultNla::new(ATTRIBUTE, vec![1, 2])]),
+    Message::new(COMMAND, vec![Attribute::of(ATTRIBUTE, vec![1, 2])]),
     Err(ReplyErrorKind::Malformed)
 )]
-#[case::the_attribute(Message::new(COMMAND, vec![u32_attr(ATTRIBUTE, 1)]), Ok(1))]
+#[case::the_attribute(Message::new(COMMAND, vec![Attribute::u32(ATTRIBUTE, 1)]), Ok(1))]
 fn a_reply_is_read_or_refused_with_the_kind_of_its_reason(
     #[case] reply: Message<TestFamily>,
     #[case] expected: Result<u32, ReplyErrorKind>,

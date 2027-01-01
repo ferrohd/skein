@@ -22,17 +22,17 @@ use wl_nl80211::{
 };
 
 use crate::NetlinkError;
-use crate::genl::{Family, Message, acknowledged, u32_attr};
+use crate::genl::{Attribute, AttributeType, Command, Family, Message, acknowledged};
 
 /// nl80211's generic netlink family and its version (`nl80211_fam`).
 const NL80211_FAMILY: &str = "nl80211";
 const NL80211_VERSION: u8 = 1;
 /// `NL80211_CMD_SET_WIPHY_NETNS`.
-const NL80211_CMD_SET_WIPHY_NETNS: u8 = 49;
+const NL80211_CMD_SET_WIPHY_NETNS: Command<Nl80211> = Command::new(49);
 /// `NL80211_ATTR_WIPHY` (u32).
-const NL80211_ATTR_WIPHY: u16 = 1;
+const NL80211_ATTR_WIPHY: AttributeType<Nl80211> = AttributeType::new(1);
 /// `NL80211_ATTR_NETNS_FD` (u32).
-const NL80211_ATTR_NETNS_FD: u16 = 219;
+const NL80211_ATTR_NETNS_FD: AttributeType<Nl80211> = AttributeType::new(219);
 
 /// A radio's wiphy index, which nl80211 names it by: read from its decimal text, as sysfs gives it
 /// (`FromStr`), and used only by the requests here.
@@ -226,8 +226,8 @@ fn set_wiphy_netns(wiphy: Wiphy, netns: BorrowedFd<'_>) -> Message<Nl80211> {
     Message::new(
         NL80211_CMD_SET_WIPHY_NETNS,
         vec![
-            u32_attr(NL80211_ATTR_WIPHY, wiphy.0),
-            u32_attr(NL80211_ATTR_NETNS_FD, fd),
+            Attribute::u32(NL80211_ATTR_WIPHY, wiphy.0),
+            Attribute::u32(NL80211_ATTR_NETNS_FD, fd),
         ],
     )
 }

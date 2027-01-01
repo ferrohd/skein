@@ -17,6 +17,7 @@ use netlink_packet_core::{
     ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
+use skein_common::identity::MacAddress;
 
 pub(crate) use self::reply::Reader;
 pub use self::reply::{ReplyError, ReplyErrorKind};
@@ -33,8 +34,147 @@ pub trait Family: fmt::Debug {
     const VERSION: u8;
 }
 
-/// A request to a family, or its reply. Its attributes are netlink-packet-core's: a request's
-/// built with [`u32_attr`], [`text_attr`] and the like, a reply's kept as they came.
+/// A command of the family `F`, by its number in the family's header: a constant whose doc comment
+/// cites its C name (`*_CMD_*`), so `checks.header-numbers` asserts the number `new` is given. A
+/// message of `F` takes only `F`'s commands.
+pub struct Command<F> {
+    number: u8,
+    family: PhantomData<fn() -> F>,
+}
+
+impl<F> Command<F> {
+    /// The command numbered `number` in `F`'s header.
+    #[must_use]
+    pub const fn new(number: u8) -> Self {
+        Self {
+            number,
+            family: PhantomData,
+        }
+    }
+
+    /// Its number, as a message carries it.
+    pub(crate) const fn number(self) -> u8 {
+        self.number
+    }
+}
+
+impl<F> Clone for Command<F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F> Copy for Command<F> {}
+
+impl<F> PartialEq for Command<F> {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number
+    }
+}
+
+impl<F> Eq for Command<F> {}
+
+impl<F> fmt::Debug for Command<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Command").field(&self.number).finish()
+    }
+}
+
+/// An attribute type of the family `F`, by its number in the family's header: a constant whose doc
+/// comment cites its C name (`*_ATTR_*`), so `checks.header-numbers` asserts the number `new` is
+/// given. An attribute of `F` takes only `F`'s types, and a reply of `F` is read by them.
+pub struct AttributeType<F> {
+    number: u16,
+    family: PhantomData<fn() -> F>,
+}
+
+impl<F> AttributeType<F> {
+    /// The attribute type numbered `number` in `F`'s header.
+    #[must_use]
+    pub const fn new(number: u16) -> Self {
+        Self {
+            number,
+            family: PhantomData,
+        }
+    }
+
+    /// Its number, as an attribute carries it.
+    pub(crate) const fn number(self) -> u16 {
+        self.number
+    }
+}
+
+impl<F> Clone for AttributeType<F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F> Copy for AttributeType<F> {}
+
+impl<F> PartialEq for AttributeType<F> {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number
+    }
+}
+
+impl<F> Eq for AttributeType<F> {}
+
+impl<F> fmt::Debug for AttributeType<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("AttributeType").field(&self.number).finish()
+    }
+}
+
+/// An attribute of a request to the family `F`: its type, one of `F`'s, and its value, in the form
+/// the kernel reads it in.
+pub struct Attribute<F> {
+    nla: DefaultNla,
+    family: PhantomData<fn() -> F>,
+}
+
+impl<F> Attribute<F> {
+    /// A 32-bit number, in host order, as `nla_put_u32` puts it.
+    #[must_use]
+    pub fn u32(kind: AttributeType<F>, value: u32) -> Self {
+        Self::of(kind, value.to_ne_bytes().to_vec())
+    }
+
+    /// `text` and its terminating NUL, as `nla_put_string` puts it.
+    #[must_use]
+    pub fn text(kind: AttributeType<F>, text: &str) -> Self {
+        Self::of(kind, [text.as_bytes(), &[0]].concat())
+    }
+
+    /// A flag, set: present, without a value (`nla_put_flag`).
+    #[must_use]
+    pub fn flag(kind: AttributeType<F>) -> Self {
+        Self::of(kind, Vec::new())
+    }
+
+    /// A MAC address, its six octets (`nla_put(…, ETH_ALEN, …)`).
+    #[must_use]
+    pub fn mac(kind: AttributeType<F>, address: MacAddress) -> Self {
+        Self::of(kind, address.octets().to_vec())
+    }
+
+    /// The attribute `kind` holding `value` as it is.
+    pub(crate) fn of(kind: AttributeType<F>, value: Vec<u8>) -> Self {
+        Self {
+            nla: DefaultNla::new(kind.number(), value),
+            family: PhantomData,
+        }
+    }
+}
+
+impl<F> fmt::Debug for Attribute<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Attribute").field(&self.nla).finish()
+    }
+}
+
+/// A request to a family, or its reply: its command and its attributes, a request's of the family's
+/// types ([`Attribute`]), a reply's kept as they came.
 #[derive(Debug)]
 pub struct Message<F> {
     command: u8,
@@ -43,8 +183,49 @@ pub struct Message<F> {
 }
 
 impl<F> Message<F> {
-    /// A request of `command` to the family, with `attributes` in their order.
-    pub const fn new(command: u8, attributes: Vec<DefaultNla>) -> Self {
+    /// A request of `command` to the family, with `attributes` in their order. Both are the
+    /// family's own: another family's command does not compile,
+    ///
+    /// ```compile_fail,E0308
+    /// # use skein_netlink::batman::Batadv;
+    /// # use skein_netlink::genl::{Command, Family, Message};
+    /// # #[derive(Debug)]
+    /// # struct Other;
+    /// # impl Family for Other {
+    /// #     const NAME: &'static str = "other";
+    /// #     const VERSION: u8 = 1;
+    /// # }
+    /// let other: Command<Other> = Command::new(8);
+    /// let request = Message::<Batadv>::new(other, Vec::new());
+    /// ```
+    ///
+    /// nor another family's attribute:
+    ///
+    /// ```compile_fail,E0308
+    /// # use skein_netlink::batman::Batadv;
+    /// # use skein_netlink::genl::{Attribute, AttributeType, Command, Family, Message};
+    /// # #[derive(Debug)]
+    /// # struct Other;
+    /// # impl Family for Other {
+    /// #     const NAME: &'static str = "other";
+    /// #     const VERSION: u8 = 1;
+    /// # }
+    /// let other: Attribute<Other> = Attribute::u32(AttributeType::new(3), 7);
+    /// let request = Message::<Batadv>::new(Command::new(8), vec![other]);
+    /// ```
+    #[must_use]
+    pub fn new(command: Command<F>, attributes: Vec<Attribute<F>>) -> Self {
+        Self::reply(
+            command.number(),
+            attributes
+                .into_iter()
+                .map(|attribute| attribute.nla)
+                .collect(),
+        )
+    }
+
+    /// A reply as it came: its command's number and its attributes, whatever their types.
+    pub(crate) const fn reply(command: u8, attributes: Vec<DefaultNla>) -> Self {
         Self {
             command,
             attributes,
@@ -180,21 +361,6 @@ fn dumped<F>(
     }
 }
 
-/// The attribute `kind` holding a 32-bit number, in host order, as `nla_put_u32` puts it.
-pub fn u32_attr(kind: u16, value: u32) -> DefaultNla {
-    DefaultNla::new(kind, value.to_ne_bytes().to_vec())
-}
-
-/// The attribute `kind` holding `text` and its terminating NUL, as `nla_put_string` puts it.
-pub fn text_attr(kind: u16, text: &str) -> DefaultNla {
-    DefaultNla::new(kind, [text.as_bytes(), &[0]].concat())
-}
-
-/// The flag `kind`, set: present, without a value (`nla_put_flag`).
-pub fn flag(kind: u16) -> DefaultNla {
-    DefaultNla::new(kind, Vec::new())
-}
-
 impl<F: Family> GenlFamily for Message<F> {
     fn family_name() -> &'static str {
         F::NAME
@@ -217,7 +383,7 @@ impl<F> Emitable for Message<F> {
 
 impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
     fn parse_with_param(buffer: &[u8], header: GenlHeader) -> Result<Self, DecodeError> {
-        Ok(Self::new(header.cmd, attributes_of(buffer)?))
+        Ok(Self::reply(header.cmd, attributes_of(buffer)?))
     }
 }
 
