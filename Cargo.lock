@@ -1798,6 +1798,7 @@ dependencies = [
 name = "skein-passphrase"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "rstest",
  "tempfile",
  "thiserror",

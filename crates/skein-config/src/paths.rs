@@ -7,7 +7,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use skein_passphrase::PASSPHRASE_PATH;
+use skein_passphrase::{FileContent, PASSPHRASE_PATH};
 use skein_profiles::PROFILES_PATH;
 use skein_settings::{self as settings, DEFAULTS_PATH, NODE_PATH, NodeBytes, SettingsError};
 
@@ -130,7 +130,7 @@ fn read_all(
     Ok(assess(&Inputs {
         defaults_toml: &defaults,
         node_toml,
-        passphrase: passphrase.as_deref().map(Vec::as_slice),
+        passphrase: passphrase.as_ref().map(FileContent::as_bytes),
         profiles_json: &profiles,
     }))
 }

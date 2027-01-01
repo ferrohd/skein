@@ -1587,6 +1587,27 @@ fn a_passphrase_file_that_cannot_be_read_stops_the_configuration_and_not_the_set
     );
 }
 
+/// `load` reads the passphrase file no further than its bound (skein-passphrase, ADR-115): one
+/// longer than any passphrase file keeps both bands down as not provisioned, as a short one does,
+/// and is no read failure.
+#[rstest]
+#[case::valid(PASSPHRASE.to_vec(), (Ok(()), Ok(())))]
+#[case::short(b"short".to_vec(), both_down(not_provisioned(&[MissingItem::Passphrase(
+    PassphraseProblem::Invalid(PassphraseError::WrongLength(5)),
+)])))]
+#[case::a_mebibyte(vec![b'a'; 1 << 20], both_down(not_provisioned(&[MissingItem::Passphrase(
+    PassphraseProblem::Invalid(PassphraseError::TooLong),
+)])))]
+fn load_reads_the_passphrase_file_up_to_its_bound(
+    #[case] file: Vec<u8>,
+    #[case] expected: (Outcome, Outcome),
+) {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let paths = node_files(tmp.path(), format!("{MESH}{GROUND}").as_bytes());
+    std::fs::write(&paths.passphrase, file).expect("write");
+    assert_eq!(outcomes(load(&paths).assessment()), expected);
+}
+
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
 fn mounting_index(m: Mounting) -> usize {
     match m {

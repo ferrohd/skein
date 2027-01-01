@@ -7,11 +7,12 @@
 //! depends on no other Skein crate (ADR-190 item 4).
 
 use std::fmt;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 
 use thiserror::Error;
-use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize as _, ZeroizeOnDrop};
 
 /// `/persist/skein/mesh-passphrase` (ADR-076).
 pub const PASSPHRASE_PATH: &str = "/persist/skein/mesh-passphrase";
@@ -20,6 +21,13 @@ pub const PASSPHRASE_PATH: &str = "/persist/skein/mesh-passphrase";
 const PASSPHRASE_MIN_CHARS: usize = 8;
 /// Longest mesh passphrase in characters (ADR-076).
 const PASSPHRASE_MAX_CHARS: usize = 63;
+/// Longest passphrase file: the longest passphrase and the `\r\n`
+/// [`Passphrase::from_file_content`] strips (ADR-076, ADR-077).
+const MAX_FILE_BYTES: usize = PASSPHRASE_MAX_CHARS + 2;
+/// How much of a passphrase file [`read`] reads: one byte more than [`MAX_FILE_BYTES`], so a
+/// content that fills it shows that the file is longer than any passphrase file, without the rest
+/// being read.
+const READ_BOUND: usize = MAX_FILE_BYTES + 1;
 
 /// Why the passphrase file content is not a passphrase. Never contains the content itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -27,6 +35,13 @@ pub enum PassphraseError {
     /// Not 8–63 characters long.
     #[error("passphrase must be {PASSPHRASE_MIN_CHARS}–{PASSPHRASE_MAX_CHARS} characters, has {0}")]
     WrongLength(usize),
+    /// Longer than any passphrase file, 63 characters and a trailing `\r\n`: refused on its length
+    /// alone, uncounted, as [`read`] reads no further than one byte past it (ADR-115).
+    #[error(
+        "passphrase must be {PASSPHRASE_MIN_CHARS}–{PASSPHRASE_MAX_CHARS} characters, has more \
+         than {PASSPHRASE_MAX_CHARS}"
+    )]
+    TooLong,
     /// Contains a byte outside printable ASCII (0x20–0x7E).
     #[error("passphrase must be printable ASCII")]
     NotPrintableAscii,
@@ -46,12 +61,17 @@ pub struct Passphrase(String);
 
 impl Passphrase {
     /// Reads the content of `/persist/skein/mesh-passphrase`. Exactly one trailing `\n` or `\r\n`
-    /// is removed, so files written with `echo` work; everything else counts (ADR-077). The
-    /// caller wipes `content` (ADR-115).
+    /// is removed, so files written with `echo` work; everything else counts (ADR-077). A content
+    /// longer than any passphrase file is refused before its bytes are looked at, as a [`read`]
+    /// that stops at its bound gives. The caller wipes `content` (ADR-115).
     ///
     /// # Errors
-    /// [`PassphraseError`] if the rest is not 8–63 printable ASCII characters.
+    /// [`PassphraseError::TooLong`] past the longest passphrase file, else [`PassphraseError`] if
+    /// the rest is not 8–63 printable ASCII characters.
     pub fn from_file_content(content: &[u8]) -> Result<Self, PassphraseError> {
+        if content.len() > MAX_FILE_BYTES {
+            return Err(PassphraseError::TooLong);
+        }
         let content = content
             .strip_suffix(b"\r\n")
             .or_else(|| content.strip_suffix(b"\n"))
@@ -125,16 +145,83 @@ pub enum PassphraseProblem {
     Invalid(PassphraseError),
 }
 
+/// The content of a passphrase file as [`read`] read it: the whole file, or its first
+/// [`READ_BOUND`] bytes when it is longer, which [`Passphrase::from_file_content`] refuses as
+/// [`PassphraseError::TooLong`]. It has no `Display`, its `Debug` is redacted, and it is not
+/// `Clone`.
+///
+/// Its buffer has its full size before the read fills it, so it never grows, and it is wiped
+/// when the content is dropped (ADR-115). It sits on the heap, so moving the content copies a
+/// pointer, not the bytes (ADR-115 item 4).
+///
+/// ```compile_fail,E0277
+/// fn copied<T: Clone>() {}
+/// copied::<skein_passphrase::FileContent>();
+/// ```
+pub struct FileContent {
+    bytes: Box<[u8; READ_BOUND]>,
+    /// How many of `bytes` the read filled: at most [`READ_BOUND`].
+    len: usize,
+}
+
+impl FileContent {
+    /// The content read from `source`: until its end, or until [`READ_BOUND`] bytes, whichever
+    /// comes first. Nothing past the bound is read.
+    fn read_from(mut source: impl Read) -> io::Result<Self> {
+        // Filled in place, so a read that fails halfway is wiped too.
+        let mut content = Self {
+            bytes: Box::new([0; READ_BOUND]),
+            len: 0,
+        };
+        while let Some(rest @ [_, ..]) = content.bytes.get_mut(content.len..) {
+            match source.read(rest) {
+                Ok(0) => break,
+                Ok(n) => content.len = content.len.saturating_add(n).min(READ_BOUND),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(content)
+    }
+
+    /// The bytes read, for [`Passphrase::from_file_content`].
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+
+    /// Overwrites every byte of the buffer with zeros, and empties the content.
+    fn wipe(&mut self) {
+        self.bytes.zeroize();
+        self.len = 0;
+    }
+}
+
+impl Drop for FileContent {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl ZeroizeOnDrop for FileContent {}
+
+impl fmt::Debug for FileContent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FileContent({Redacted:?})")
+    }
+}
+
 /// Reads the passphrase file at `path` ([`PASSPHRASE_PATH`] on a node): `None` if there is none, as
 /// on a fresh node ([`PassphraseProblem::NoFile`]). [`Passphrase::from_file_content`] makes the
-/// passphrase of the content. The content is wiped when dropped (ADR-115): `fs::read` sizes the
-/// buffer from the file's length, so it never grows, which would leave a copy behind.
+/// passphrase of the content. A file longer than any passphrase file is read no further than one
+/// byte past that, so a corrupt or huge file costs no more memory than a passphrase
+/// ([`FileContent`]).
 ///
 /// # Errors
-/// The [`io::Error`] of any other failure to read the file.
-pub fn read(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
+/// The [`io::Error`] of any other failure to open or read the file.
+pub fn read(path: &Path) -> io::Result<Option<FileContent>> {
+    match File::open(path) {
+        Ok(file) => FileContent::read_from(file).map(Some),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
