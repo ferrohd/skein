@@ -30,7 +30,7 @@ Work is driven by GitHub Issues generated from `docs/plan/12-execution.md`. One 
 |---|---|
 | `docs/plan/` | The plan: scope/requirements (01), decisions/ADRs (02), architecture (03), networking (04), regulatory (05), hardware (06), software (07), simulation/testing (08), roadmap (09), risks/verification (10), glossary (11), execution backlog (12) |
 | `docs/adr/` | New ADRs after bootstrap (one file each) |
-| `flake.nix`, `nix/` | Nix flake (inputs; outputs as flake-parts modules in `nix/flake`), NixOS modules (`nix/modules/skein`), packages (`nix/pkgs`, all wired in its package scope `default.nix`), eval tests (`nix/tests`), VM tests (`nix/tests/vm`) — from S0.04 |
+| `flake.nix`, `nix/` | Nix flake (inputs; outputs as flake-parts modules in `nix/flake`), NixOS modules (`nix/modules/skein`), packages (`nix/pkgs`, all wired in its package scope `default.nix`; the crates' build in `nix/pkgs/rust`), repository checks (`nix/checks`), reports (`nix/reports`), eval tests (`nix/tests/eval`, `nix/tests/regulatory`), VM tests (`nix/tests/vm`, helpers in `vm/lib`, experiments in `vm/experiments`) — from S0.04 (layout: ADR-221) |
 | `crates/` | Rust workspace — from S0.06 |
 | `hosts/` | NixOS configurations (sim-node, simhost, x86-bench, evk-*, carrier-reva) |
 | `sim/` | Simulator scenarios and report summaries |
@@ -72,8 +72,8 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   row of `nix/lib/pending.nix` (it warns when set); the implementing task removes the row (ADR-085).
 - Python (scripts of the Nix checks and NixOS VM tests): in `.py` files, never inline in Nix strings, so `ruff`
   (`ruff.toml`) checks and formats them. A VM test script gets its Nix values as the dict `params`
-  (`nix/tests/vm/script.nix`); the test driver also lints and type-checks it. A VM test reads a guest file that can
-  grow (a CSV, a log, a capture) or a long command output with `nix/tests/vm/guest_files.py` (through the shared
+  (`nix/tests/vm/lib/script.nix`); the test driver also lints and type-checks it. A VM test reads a guest file that can
+  grow (a CSV, a log, a capture) or a long command output with `nix/tests/vm/lib/guest_files.py` (through the shared
   directory, checked by SHA-256), never from `succeed`'s output, which QEMU's virtconsole can cut short without an
   error; a value of one line stays on `succeed` (ADR-166, until the test driver stops losing output: #617).
 - Commits: Conventional Commits, DCO sign-off (`git commit -s`), reference the task ID (e.g. `S1.04`) in the body.
@@ -117,7 +117,7 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
 - **Secrets** (mesh passphrase, keys) get a type without `Display`/`Serialize` and with a redacted `Debug`
   (`obs-no-sensitive-data`), wiped on drop with `zeroize` and not `Clone`: shared by reference or `Arc`; buffers
   that hold one are `Zeroizing` and sized before they are filled, so they never grow (ADR-115). The passphrase's
-  crate, `skein-passphrase`, reaches only the binaries `passphraseBinaries` in `nix/rust.nix` lists
+  crate, `skein-passphrase`, reaches only the binaries `passphraseBinaries` in `nix/pkgs/rust/default.nix` lists
   (`checks.passphrase-binaries`, ADR-190 item 9, ADR-198 item 5).
 - **Exhaustive matches** on our own enums (`pat-exhaustive-enum`): no `_` arm, so a new variant fails to compile
   wherever it must be handled. No `#[non_exhaustive]` on an enum our own crates match, which would force a `_` arm
@@ -129,7 +129,7 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   struct's size or a member's offset is a `usize` whose doc comment starts with its C expression instead,
   `` `sizeof(struct NAME)` `` or `` `offsetof(struct NAME, member.member)` ``, a typedef's NAME without `struct` (as in
   C). Its value is literals and the file's other one-line integer constants (`1 + REQUEST_LEN + 1`).
-  `checks.header-numbers` asserts it against the one header of `nix/tests/header-numbers.nix` that defines it. A
+  `checks.header-numbers` asserts it against the one header of `nix/checks/header-numbers.nix` that defines it. A
   `const`'s doc comment that starts with any other backticked ALL_CAPS name, or with `sizeof` or `offsetof` in any
   other form (a sum, a member of a `sizeof`), fails the check.
 
@@ -148,7 +148,7 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   reason.
 - **Crate dependencies** (ADR-188, ADR-190): the pure crates and the daemon cores (`skein-common`, `skein-settings`,
   `skein-profiles`, `skein-passphrase`, `skein-config`, `skein-proto`, `skein-sim-model`, `skein-api`, `skein-http`,
-  each `skein-*-core`) have their dependency lists in `nix/rust.nix`
+  each `skein-*-core`) have their dependency lists in `nix/pkgs/rust/default.nix`
   (`checks.crate-deps`), so no async runtime, socket or I/O crate reaches them; a new one joins with its list. Each
   binary is built from the crates it compiles, so an edit rebuilds only the binaries that compile its crate
   (ADR-176). A crate is split off only for a reason its PR names: a second consumer, isolating code that can be pure,
@@ -183,18 +183,18 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   in `disallowed-methods` too).
 - **Daemons are a pure core and a thin shell** (ADR-175): a daemon with decision logic (radiod, gossipd, linkd; later
   pttd, videod, cotd) is a library `skein-<name>-core` and a binary `skein-<name>d`. The core is synchronous and pure:
-  no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/rust.nix`; no production file
-  of a `skein-*-core` names std's `fs`, `net`, `thread`, `process`, `env` or `os` (addresses are `core::net`'s; kept by
-  review, ADR-221). Its `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome with its reason and
-  the commands for the shell; `next_deadline()` says when it wants to run again, `status()` is plain data and never
-  holds a secret. Its outputs depend on its inputs alone: hash maps are fine, but no iteration order of one reaches an
-  output or a command. Clippy fails a hash map's or set's iteration methods (`disallowed-methods`) and a `for` loop
-  over one (`iter_over_hash_type`) everywhere, so an iteration whose order reaches nothing says why in its `#[expect]`.
-  A command that needs a proof carries it (`mesh5` joins only with the clearance the post-CAC state makes).
+  no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/pkgs/rust/default.nix`; no
+  production file of a `skein-*-core` names std's `fs`, `net`, `thread`, `process`, `env` or `os` (addresses are
+  `core::net`'s; kept by review, ADR-221). Its `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome
+  with its reason and the commands for the shell; `next_deadline()` says when it wants to run again, `status()` is plain
+  data and never holds a secret. Its outputs depend on its inputs alone: hash maps are fine, but no iteration order of
+  one reaches an output or a command. Clippy fails a hash map's or set's iteration methods (`disallowed-methods`) and a
+  `for` loop over one (`iter_over_hash_type`) everywhere, so an iteration whose order reaches nothing says why in its
+  `#[expect]`. A command that needs a proof carries it (`mesh5` joins only with the clearance the post-CAC state makes).
   The shell owns the I/O: one task owns the core and is its only writer, reader tasks send it inputs over bounded
   channels (no channel cycles), it runs the commands through its ports, serves `/status` from a `watch` snapshot and
-  pings the watchdog from the same loop. radiod's core is a level-triggered reconciler: it plans from the whole
-  desired and observed state, never from the event that woke it.
+  pings the watchdog from the same loop. radiod's core is a level-triggered reconciler: it plans from the whole desired
+  and observed state, never from the event that woke it.
 - **Decisions return outcomes with reasons:** control logic returns an enum per outcome carrying why (no `bool`, no
   `Option<()>`); status reason strings and metric labels come from it.
 - **State machines:** an enum whose variants carry their state's data, a payload-free `Kind` with one
@@ -232,8 +232,8 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   crates' tests use them), `#[track_caller]` and `const` where they can be; tests use them and never write their own
   copy. Long rendered output (a report, a configuration file, a printout) is an `insta` snapshot, reviewed with `cargo
   insta review` and committed in `snapshots/`; short expectations stay inline. Test-only files have the names the binaries'
-  Nix source leaves out (`testOnlyDirs`/`testOnlyFiles` in `nix/rust.nix`: `tests.rs`, `testing.rs`, `fixtures.rs`,
-  `examples.rs`, `fake_net.rs`, `recorded.rs`, `test_support.rs`, `tests/`, `fakes/`, `snapshots/`,
+  Nix source leaves out (`testOnlyDirs`/`testOnlyFiles` in `nix/pkgs/rust/default.nix`: `tests.rs`, `testing.rs`,
+  `fixtures.rs`, `examples.rs`, `fake_net.rs`, `recorded.rs`, `test_support.rs`, `tests/`, `fakes/`, `snapshots/`,
   `proptest-regressions/`), so a change to them rebuilds no binary and no VM test; new unit tests go in a `tests.rs`
   file, not an inline `mod tests` block (ADR-176). A production file holds no test-gated item but the declarations of
   its test modules (`#[cfg(test)] mod tests;`, `#[cfg(any(test, feature = "test-util"))] pub mod testing;`): a test

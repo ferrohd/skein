@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Pretty-prints a JSON file for the committed Rust fixtures (nix/fixtures.nix): 2-space indent, sorted keys.
+"""Pretty-prints a JSON file for the committed Rust fixtures (fixtures.nix beside it): 2-space indent, sorted keys.
 
 Usage: pretty-json.py <file.json>  (writes to stdout)
 """

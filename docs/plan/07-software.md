@@ -18,7 +18,8 @@ skein/
 │   ├── plan/                 # this document set
 │   └── adr/                  # new ADRs after bootstrap (one file each)
 ├── nix/
-│   ├── flake/                # flake-parts modules: packages, checks, dev shell, apps, hosts (ADR-085)
+│   ├── flake/                # flake-parts modules: packages, checks, dev shell, apps, hosts, experiments, reports, CI (ADR-085)
+│   ├── modules/              # kernel, batman-adv, hwsim and simhost modules for systems that are no Skein node
 │   ├── modules/skein/        # NixOS modules (options under `skein.*`, §4)
 │   │   ├── default.nix       # platform, SSH, image options
 │   │   ├── settings.nix      # `skein.settings` (= defaults.toml) and /etc/skein/defaults.toml
@@ -31,6 +32,7 @@ skein/
 │   │   └── platform/{sim,x86-bench,evk,carrier-reva}.nix
 │   ├── pkgs/
 │   │   ├── default.nix                   # package scope: every Skein package, used by outputs, checks, tests, modules (ADR-085)
+│   │   ├── rust/                         # the crates' crane build, the Rust checks and the crate rules (ADR-176, ADR-188, ADR-221)
 │   │   ├── linux-skein/                  # latest stable kernel (ADR-062) + SoM DT/patches, config fragments (§5.1)
 │   │   ├── batman-adv/                   # pinned upstream release (chosen in WP0.2), out-of-tree module
 │   │   │   └── patches/fast-repair/      # local patch (ADR-038, Part A only), not upstreamed
@@ -41,8 +43,10 @@ skein/
 │   │   ├── ti-boot/                      # tiboot3 / tispl / U-Boot (evk, carrier-reva)
 │   │   ├── sdi-bridge/                   # gs2971a + CrossLink loader (Antmicro, ported)
 │   │   └── umurmur/                      # only if the nixpkgs version is insufficient
-│   ├── lib/                  # helpers (profile/mounting validation, TX power formula, address + MAC calc, hashed DFS pair sequence, option types, warnings for options not implemented yet)
-│   └── tests/                # eval tests, reference node; vm/: NixOS VM tests (small-N, 08 §4), each a .nix + .py
+│   ├── lib/                  # helpers (profile types, regulatory checks, option types, warnings for options not implemented yet) and the L5 reference data (`profiles-l5.nix`)
+│   ├── checks/               # repository checks: C header numbers, regdb DFS ranges, the Rust fixtures (`rust-fixtures/`), the scenario library, the nodes' crates (ADR-221)
+│   ├── reports/              # outputs that measure and never fail (`sim-node-closure`)
+│   └── tests/                # reference node; eval/ and regulatory/: eval tests; vm/: NixOS VM tests (small-N, 08 §4), each a .nix + .py, helpers in vm/lib/, experiments in vm/experiments/
 ├── hosts/                    # nixosConfigurations: sim-node, simhost, x86-bench, evk-<vendor>, carrier-reva
 ├── crates/                   # Rust workspace (§6)
 ├── sim/
@@ -147,7 +151,7 @@ skein = {
   # the task that implements it (ADR-085). Not options: the address plan (10.73.0.0/16, service IP 10.73.255.254)
   # and the hostname skein-<N> are constants of skein-common, applied by skein-radiod (ADR-086).
   profiles = { etsi = { ... }; };            # read-only data + assertions, see 05; profile.data = profile of settings.node.profile
-                                             # L5 fcc / ham-us reference data: nix/modules/skein/profiles-l5.nix (partial)
+                                             # L5 fcc / ham-us reference data: nix/lib/profiles-l5.nix (partial)
   radios.wifi.card = "aw7916-npd";           # provisional reference until WPR.1 (ADR-061); or "aw7916-aed"; other
                                              # candidates AW7990-NPD/AED (mt7996e), Compex WLE7002E25 (ath12k);
                                              # the card selects the driver quirk module (§7.6); warns until S3.03
@@ -341,7 +345,7 @@ boundary, health, cost). Every dependency is declared once in the root `[workspa
 | `skein-systemd` | lib | systemd over D-Bus (ADR-186, from S3.04b): a client of systemd1's manager that starts, stops and resets units and reads their states, the job wait and the job results, with a validated unit name (systemd.unit(5)); each command within its connection's bound, `Within` for radiod, `AsSystemctl` for the simulator alone (ADR-192, ADR-199); no ports, which stay with its consumers (ADR-175); radiod starts its `wpa_supplicant@` units with it, the simulator its wmediumd and the nodes' containers (ADR-097), whose machined calls stay in skein-sim |
 | `skein-proto` | lib | protobuf definitions: gossip envelope and messages (§7.5), TAK protobuf (takproto) for cotd |
 | `skein-api` | lib | the daemons' Unix-socket HTTP and SSE bodies (ADR-177, from S3.01h), pure: requests, responses and event payloads, one module per daemon, golden JSON shared by servers and clients (skeinctl, the dashboard, other daemons, the simulator); wire types parsed into domain types where they enter; the closed sets they carry are the domain's own enums, and the conversions from the validator's and the cores' types are its `From` impls (ADR-198) |
-| `skein-http` | lib | the daemons' conditional request types, pure (ADR-222): `StrongETag`, a strong entity tag with a strict opaque-tag check, converted to and from `headers::ETag`, which also reads and writes the `ETag` response field, and `Precondition`, exactly one `If-Match` tag or `If-None-Match: *`, read from and written to a header map and compared strongly; its dependency list in `nix/rust.nix`; skein-api and skein-runtime use it |
+| `skein-http` | lib | the daemons' conditional request types, pure (ADR-222): `StrongETag`, a strong entity tag with a strict opaque-tag check, converted to and from `headers::ETag`, which also reads and writes the `ETag` response field, and `Precondition`, exactly one `If-Match` tag or `If-None-Match: *`, read from and written to a header map and compared strongly; its dependency list in `nix/pkgs/rust/default.nix`; skein-api and skein-runtime use it |
 | `skein-radio-core` | lib | radiod's decisions, pure and synchronous (ADR-175; `checks.crate-deps`): the desired and observed state and the plan of actions with their reasons (a level-triggered reconciler), the DFS state machine (`mesh5` transmits only after CAC, typestate), the renderers of the wpa_supplicant, nftables, tc and dnsmasq configurations |
 | `skein-gossip-core` | lib | gossipd's protocol, pure and synchronous (ADR-175): the wire module (prost stays in it; only the HMAC and replay check builds the verified packet), the node table, announce and sync timing, rate limits |
 | `skein-link-core` | lib | linkd's decisions, pure and synchronous (ADR-175): the gray-zone state machine, dead and stale peers, per-band health, from the samples its shell reads |

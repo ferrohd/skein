@@ -12,18 +12,18 @@
   nodeSystem,
   size ? 5,
   # The library; another directory runs a subset or a changed copy, e.g. a planted bug.
-  scenarios ? ../../../sim/scenarios,
+  scenarios ? ../../../../sim/scenarios,
 }:
 let
   inherit (pkgs) lib;
 in
 pkgs.testers.runNixOSTest {
   name = "sim-library";
-  imports = [ ./defaults.nix ];
+  imports = [ ../lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ../lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -37,9 +37,9 @@ pkgs.testers.runNixOSTest {
     };
   };
 
-  testScript = import ./script.nix ./sim-library.py {
+  testScript = import ../lib/script.nix ./sim-library.py {
     inherit size;
     scenarios = "${scenarios}";
-    guest_files = "${./guest_files.py}";
+    guest_files = "${../lib/guest_files.py}";
   };
 }

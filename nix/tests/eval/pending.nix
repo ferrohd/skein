@@ -13,7 +13,7 @@
   hosts,
 }:
 let
-  pending = import ../lib/pending.nix { inherit lib; };
+  pending = import ../../lib/pending.nix { inherit lib; };
 
   # Values other than the defaults, for this test only.
   testValues = {

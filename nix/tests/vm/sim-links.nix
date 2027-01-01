@@ -58,11 +58,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-links";
-  imports = [ ./defaults.nix ];
+  imports = [ ./lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ./lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -71,7 +71,7 @@ pkgs.testers.runNixOSTest {
     };
   };
 
-  testScript = import ./script.nix ./sim-links.py {
+  testScript = import ./lib/script.nix ./sim-links.py {
     scenario = "${scenario}/scenario.toml";
     nodeConfig = "${nodeSystem}/etc/skein";
   };

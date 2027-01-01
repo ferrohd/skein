@@ -170,11 +170,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-bcast-restart";
-  imports = [ ./defaults.nix ];
+  imports = [ ../lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ../lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -184,10 +184,10 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [ pkgs.tcpdump ];
   };
 
-  testScript = import ./script.nix ./sim-bcast-restart.py {
+  testScript = import ../lib/script.nix ./sim-bcast-restart.py {
     runs = map (run: run // { scenario = "${scenario run}"; }) (
       if only == null then runs else builtins.filter (run: builtins.elem run.name only) runs
     );
-    guest_files = "${./guest_files.py}";
+    guest_files = "${../lib/guest_files.py}";
   };
 }

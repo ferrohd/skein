@@ -50,7 +50,7 @@ lib.makeScope pkgs.newScope (
   }
   // lib.optionalAttrs (rustInputs != null) {
     # The Rust workspace (07 §3): binaries in release, the workspace checks in dev profile.
-    rust = import ../rust.nix {
+    rust = import ./rust {
       inherit pkgs;
       inherit (rustInputs) crane mkRustBin;
     };

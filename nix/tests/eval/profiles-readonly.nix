@@ -85,7 +85,7 @@ let
     {
       name = "a module declares the option again under the data module's file name";
       module = redeclare (lib.types.submodule { config.etsi.mesh.beaconIntTU = lib.mkForce 100; }) // {
-        _file = ../modules/skein/profiles.nix;
+        _file = ../../modules/skein/profiles.nix;
       };
       want = false;
     }
@@ -100,7 +100,7 @@ let
     {
       name = "a host replaces the data module by its key";
       module = {
-        _file = ../../hosts/sim-node/default.nix;
+        _file = ../../../hosts/sim-node/default.nix;
         disabledModules = [ { key = "skein/profiles-data"; } ];
         skein.profiles.etsi = shipped;
       };
@@ -110,7 +110,7 @@ let
       # ADR-221: no grep of the key guards this; the undefined option fails evaluation.
       name = "a host disables the data module by its key without defining the data";
       module = {
-        _file = ../../hosts/sim-node/default.nix;
+        _file = ../../../hosts/sim-node/default.nix;
         disabledModules = [ { key = "skein/profiles-data"; } ];
       };
       want = false;
@@ -118,7 +118,7 @@ let
     {
       name = "a test replaces the data module by its key";
       module = {
-        _file = ./eval-profiles-readonly.nix;
+        _file = ./profiles-readonly.nix;
         disabledModules = [ { key = "skein/profiles-data"; } ];
         skein.profiles.etsi = shipped;
       };
@@ -298,7 +298,7 @@ let
     {
       name = "a test replaces the data module by its key, and /etc follows";
       module = {
-        _file = ./eval-profiles-readonly.nix;
+        _file = ./profiles-readonly.nix;
         disabledModules = [ { key = "skein/profiles-data"; } ];
         skein.profiles.etsi = shipped // {
           gossipIntervalS = 5;

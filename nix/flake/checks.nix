@@ -43,7 +43,7 @@ in
           devshell = config.devShells.default;
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
           kernel-config = skeinPkgs.linuxSkein.check;
-          header-numbers = import ../tests/header-numbers.nix {
+          header-numbers = import ../checks/header-numbers.nix {
             inherit pkgs;
             inherit (skeinPkgs)
               linux-skein
@@ -70,7 +70,7 @@ in
           '';
           # The rules of checks.test-util-dev-only and checks.passphrase-binaries, and the binaries'
           # closures, on seeded manifests (ADR-176, ADR-190, ADR-198).
-          eval-crates = import ../tests/eval-crates.nix {
+          eval-crates = import ../tests/eval/crates.nix {
             inherit pkgs;
             inherit (pkgs) lib;
           };
@@ -169,49 +169,49 @@ in
             nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
           };
           # The scenario library (S2.14a, ADR-187): no VM, the link budget alone.
-          sim-scenarios = import ../tests/sim-scenarios.nix {
+          sim-scenarios = import ../checks/sim-scenarios.nix {
             inherit pkgs;
             skeinSim = skeinPkgs.rust.packages.skein-sim;
             simNode = self.nixosConfigurations.sim-node;
           };
           # ADR-099: a node builds the crates from its own nixpkgs, which here is the flake's, so its
           # binaries are the very derivations CI builds and caches.
-          node-rust-packages = import ../tests/node-rust-packages.nix {
+          node-rust-packages = import ../checks/node-rust-packages.nix {
             inherit pkgs;
             node = self.nixosConfigurations.sim-node.config.skein.staticMesh.package;
             flake = skeinPkgs.rust.packages.skein-static-mesh;
           };
-          eval-disabled = import ../tests/eval-disabled.nix {
+          eval-disabled = import ../tests/eval/disabled.nix {
             inherit pkgs flakeNixpkgs;
             inherit (inputs.nixpkgs.lib) nixosSystem;
             skeinModule = self.nixosModules.skein;
           };
-          eval-defaults = import ../tests/eval-defaults.nix {
+          eval-defaults = import ../tests/eval/defaults.nix {
             inherit pkgs;
             nixosConfiguration = referenceNode;
           };
-          eval-profiles = import ../tests/eval-profiles.nix {
+          eval-profiles = import ../tests/eval/profiles.nix {
             inherit pkgs;
             nixosConfiguration = referenceNode;
           };
-          eval-options = import ../tests/eval-options.nix {
+          eval-options = import ../tests/eval/options.nix {
             inherit pkgs;
             inherit (pkgs) lib;
             nixosConfiguration = referenceNode;
           };
-          eval-pending = import ../tests/eval-pending.nix {
+          eval-pending = import ../tests/eval/pending.nix {
             inherit pkgs referenceNode;
             inherit (pkgs) lib;
             hosts = self.nixosConfigurations;
           };
-          eval-platforms = import ../tests/eval-platforms.nix {
+          eval-platforms = import ../tests/eval/platforms.nix {
             inherit pkgs referenceNode flakeNixpkgs;
             inherit (pkgs) lib;
             inherit (inputs.nixpkgs.lib) nixosSystem;
             skeinModule = self.nixosModules.skein;
             simNode = self.nixosConfigurations.sim-node;
           };
-          eval-profiles-readonly = import ../tests/eval-profiles-readonly.nix {
+          eval-profiles-readonly = import ../tests/eval/profiles-readonly.nix {
             inherit pkgs;
             inherit (pkgs) lib;
             nixosConfiguration = referenceNode;
@@ -223,12 +223,12 @@ in
           };
           rust-fixtures =
             let
-              fixtures = import ../fixtures.nix {
+              fixtures = import ../checks/rust-fixtures/fixtures.nix {
                 inherit pkgs;
                 nixosConfiguration = referenceNode;
               };
             in
-            import ../tests/rust-fixtures.nix {
+            import ../checks/rust-fixtures {
               inherit pkgs fixtures;
               # The committed fixtures alone, so the check re-runs when one of them or what generates it changes, not
               # on every commit.
@@ -237,7 +237,7 @@ in
                 fileset = lib.fileset.unions (map (f: ../.. + "/${f.path}") fixtures);
               };
             };
-          regdb-dfs = import ../tests/regdb-dfs.nix {
+          regdb-dfs = import ../checks/regdb-dfs.nix {
             inherit pkgs;
             inherit (pkgs) lib;
           };

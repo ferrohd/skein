@@ -20,13 +20,13 @@ let
   # The cases of the build-time checks on the radio defaults (A6, A16), replayed by the Rust
   # validator (T8).
   radioCases = map (c: { inherit (c) name radio expect; }) (
-    builtins.filter (c: c ? radio) (import ./tests/regulatory/cases.nix)
+    builtins.filter (c: c ? radio) (import ../../tests/regulatory/cases.nix)
   );
   # The power fields of every profile, shipped (etsi) and L5 reference data (05 §6), for the tables
   # of the TX power formula.
   powerLimits = builtins.mapAttrs (
     _: p: builtins.mapAttrs (_: b: { inherit (b) maxEirpDbm maxConductedDbm; }) p.bands
-  ) (nixosConfiguration.config.skein.profiles // import ./modules/skein/profiles-l5.nix);
+  ) (nixosConfiguration.config.skein.profiles // import ../../lib/profiles-l5.nix);
 in
 [
   {
@@ -56,7 +56,7 @@ in
     path = "crates/skein-config/tests/fixtures/chan-seq-v1.json";
     format = "json";
     generated = pkgs.runCommand "chan-seq-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 ${../tools/chan-seq-reference} > $out
+      python3 ${../../../tools/chan-seq-reference} > $out
     '';
   }
   {
@@ -64,7 +64,7 @@ in
     path = "crates/skein-config/tests/fixtures/node-id-v1.json";
     format = "json";
     generated = pkgs.runCommand "node-id-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 ${../tools/node-id-reference} > $out
+      python3 ${../../../tools/node-id-reference} > $out
     '';
   }
   {
@@ -73,7 +73,7 @@ in
     path = "crates/skein-sim-model/tests/fixtures/link-budget-v1.json";
     format = "json";
     generated = pkgs.runCommand "link-budget-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 ${../tools/link-budget-reference} > $out
+      python3 ${../../../tools/link-budget-reference} > $out
     '';
   }
   {
@@ -89,7 +89,7 @@ in
           ];
         }
         ''
-          python3 ${../tools/local-frame-reference} > $out
+          python3 ${../../../tools/local-frame-reference} > $out
         '';
   }
   {
@@ -98,7 +98,7 @@ in
     path = "crates/skein-sim/tests/fixtures/wifi-txtime-v1.json";
     format = "json";
     generated = pkgs.runCommand "wifi-txtime-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 ${../tools/wifi-rates-reference} --txtime > $out
+      python3 ${../../../tools/wifi-rates-reference} --txtime > $out
     '';
   }
   {
@@ -110,7 +110,7 @@ in
       pkgs.runCommand "ccmp-v1.json"
         { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.cryptography ])) ]; }
         ''
-          python3 ${../tools/ccmp-reference} > $out
+          python3 ${../../../tools/ccmp-reference} > $out
         '';
   }
   {
@@ -119,7 +119,7 @@ in
     path = "crates/skein-sim-model/tests/fixtures/mobility-v1.json";
     format = "json";
     generated = pkgs.runCommand "mobility-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 ${../tools/mobility-reference} > $out
+      python3 ${../../../tools/mobility-reference} > $out
     '';
   }
 ]

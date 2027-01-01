@@ -849,7 +849,7 @@ Levels: Unit, CI (Nix evaluation), VM (NixOS VM test), Sim, WPR (x86 RF bench), 
 
 hwsim radios exist only inside one kernel, so each test boots one QEMU VM running a small simhost (3–5 containers).
 A test reads a guest file that can grow (a CSV, a log, a capture) or a long command output through the test driver's
-shared directory, checked by SHA-256 (`nix/tests/vm/guest_files.py`), never from the output of the driver's `succeed`,
+shared directory, checked by SHA-256 (`nix/tests/vm/lib/guest_files.py`), never from the output of the driver's `succeed`,
 which QEMU's virtconsole can cut short without an error; a value of one line stays on `succeed`. This holds until the
 test driver stops losing output (ADR-166, #617).
 

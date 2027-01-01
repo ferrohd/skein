@@ -96,11 +96,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-multicast";
-  imports = [ ./defaults.nix ];
+  imports = [ ./lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ./lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -113,8 +113,8 @@ pkgs.testers.runNixOSTest {
     ];
   };
 
-  testScript = import ./script.nix ./sim-multicast.py {
+  testScript = import ./lib/script.nix ./sim-multicast.py {
     scenario = "${scenario}";
-    guest_files = "${./guest_files.py}";
+    guest_files = "${./lib/guest_files.py}";
   };
 }

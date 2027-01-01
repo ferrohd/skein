@@ -34,11 +34,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-testbed";
-  imports = [ ./defaults.nix ];
+  imports = [ ./lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ./lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -49,7 +49,7 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [ pkgs.e2fsprogs ];
   };
 
-  testScript = import ./script.nix ./sim-testbed.py {
+  testScript = import ./lib/script.nix ./sim-testbed.py {
     # Held until the test stops it.
     held = "${scenario "testbed" 3600}";
     # Ends by itself.
@@ -59,6 +59,6 @@ pkgs.testers.runNixOSTest {
       "4" = "none";
       "7" = "detached";
     };
-    guest_files = "${./guest_files.py}";
+    guest_files = "${./lib/guest_files.py}";
   };
 }

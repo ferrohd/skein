@@ -11,7 +11,7 @@
     {
       legacyPackages.reports = lib.optionalAttrs (system == "x86_64-linux") {
         # S1.12: the sim-node system's closure, the baseline S2.15 trims against.
-        sim-node-closure = import ../tests/sim-node-closure.nix {
+        sim-node-closure = import ../reports/sim-node-closure.nix {
           inherit pkgs;
           nixosConfiguration = self.nixosConfigurations.sim-node;
         };

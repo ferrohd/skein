@@ -147,11 +147,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "medium-backlog";
-  imports = [ ./defaults.nix ];
+  imports = [ ../lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ../lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -162,8 +162,8 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [ pkgs.ethtool ];
   };
 
-  testScript = import ./script.nix ./medium-backlog.py {
+  testScript = import ../lib/script.nix ./medium-backlog.py {
     inherit runs;
-    guest_files = "${./guest_files.py}";
+    guest_files = "${../lib/guest_files.py}";
   };
 }

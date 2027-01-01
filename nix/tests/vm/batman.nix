@@ -7,7 +7,7 @@
 { pkgs, modules }:
 pkgs.testers.runNixOSTest {
   name = "batman";
-  imports = [ ./defaults.nix ];
+  imports = [ ./lib/defaults.nix ];
   nodes.machine = {
     imports = modules;
     skein = {
@@ -18,7 +18,7 @@ pkgs.testers.runNixOSTest {
 
   testScript =
     { nodes, ... }:
-    import ./script.nix ./batman.py {
+    import ./lib/script.nix ./batman.py {
       pin_version = (import ../../pkgs/batman-adv/version.nix).version;
       # The kernel the machine boots, whichever module selects it.
       kernel_release = nodes.machine.boot.kernelPackages.kernel.modDirVersion;

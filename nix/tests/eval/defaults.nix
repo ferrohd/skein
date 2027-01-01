@@ -46,6 +46,6 @@ pkgs.runCommand "eval-defaults"
   ''
     test "$(readlink -f "$toplevel/etc/skein/defaults.toml")" = "$(readlink -f "$defaults")"
     test "$(readlink -f "$toplevel/etc/skein/profiles.json")" = "$(readlink -f "$profiles")"
-    python3 ${./eval-defaults.py}
+    python3 ${./defaults.py}
     touch $out
   ''

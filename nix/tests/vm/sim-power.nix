@@ -83,11 +83,11 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-power";
-  imports = [ ./defaults.nix ];
+  imports = [ ./lib/defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
-      ./simhost-size.nix
+      ./lib/simhost-size.nix
     ];
     skein.simhost = {
       enable = true;
@@ -96,10 +96,10 @@ pkgs.testers.runNixOSTest {
     };
   };
 
-  testScript = import ./script.nix ./sim-power.py {
+  testScript = import ./lib/script.nix ./sim-power.py {
     scenario = "${scenario}";
-    node_state = "${./node_state.py}";
-    guest_files = "${./guest_files.py}";
+    node_state = "${./lib/node_state.py}";
+    guest_files = "${./lib/guest_files.py}";
     power = events;
   };
 }
