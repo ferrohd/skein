@@ -28,6 +28,7 @@ thiserror.workspace = true
 test-util = []
 
 [dev-dependencies]
+proptest.workspace = true
 rstest.workspace = true
 # Its tests use skein-common's `test-util` items (`testing::assert_text_forms`).
 skein-common = { workspace = true, features = ["test-util"] }

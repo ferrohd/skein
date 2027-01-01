@@ -96,24 +96,47 @@ pub enum Gateway {
     Forbidden,
 }
 
+/// Whether a mounting class may use a band (ADR-055): an entry of a profile's `mountings` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BandUse {
+    /// The mounting may use the band.
+    Allowed,
+    /// The mounting may not use the band.
+    Forbidden,
+}
+
+impl BandUse {
+    /// The profile data's entry: `true` allows the band.
+    const fn of_entry(allowed: bool) -> Self {
+        if allowed {
+            Self::Allowed
+        } else {
+            Self::Forbidden
+        }
+    }
+}
+
 /// Bands allowed per mounting class (ADR-055).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mountings {
-    ground: PerBand<bool>,
-    uas: PerBand<bool>,
+    ground: PerBand<BandUse>,
+    uas: PerBand<BandUse>,
 }
 
 impl From<RawMountings> for Mountings {
     fn from(raw: RawMountings) -> Self {
         let RawMountings { ground, uas } = raw;
-        Self { ground, uas }
+        Self {
+            ground: ground.map(BandUse::of_entry),
+            uas: uas.map(BandUse::of_entry),
+        }
     }
 }
 
 impl Mountings {
     /// Whether `mounting` may use `band`.
     #[must_use]
-    pub const fn allows(&self, mounting: Mounting, band: Band) -> bool {
+    pub const fn band_use(&self, mounting: Mounting, band: Band) -> BandUse {
         let bands = match mounting {
             Mounting::Ground => &self.ground,
             Mounting::Uas => &self.uas,

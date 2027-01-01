@@ -75,6 +75,13 @@ pub(super) struct RawMesh5 {
     pub(super) cac_s: u64,
 }
 
+/// A band's `dfs` and `cacS` (05 §2.1), which its object holds side by side: `cacS` means nothing
+/// without `dfs`. Each band's conversion gathers the two, and [`super::Dfs`] is made of them.
+pub(super) struct RawDfs {
+    pub(super) dfs: bool,
+    pub(super) cac_s: u64,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RawBands {

@@ -8,6 +8,7 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::{Value, json};
 use skein_common::radio::{Band, FreqRange, Khz, Mounting, ProfileName};
@@ -97,10 +98,11 @@ fn shipped_etsi_has_the_values_of_the_plan() {
         }
     );
 
-    assert!(p.mountings().allows(Mounting::Ground, Band::Mesh24));
-    assert!(p.mountings().allows(Mounting::Ground, Band::Mesh5));
-    assert!(p.mountings().allows(Mounting::Uas, Band::Mesh24));
-    assert!(!p.mountings().allows(Mounting::Uas, Band::Mesh5));
+    let band_use = |mounting, band| p.mountings().band_use(mounting, band);
+    assert_eq!(band_use(Mounting::Ground, Band::Mesh24), BandUse::Allowed);
+    assert_eq!(band_use(Mounting::Ground, Band::Mesh5), BandUse::Allowed);
+    assert_eq!(band_use(Mounting::Uas, Band::Mesh24), BandUse::Allowed);
+    assert_eq!(band_use(Mounting::Uas, Band::Mesh5), BandUse::Forbidden);
 
     let link = p.link();
     assert_eq!(
@@ -136,6 +138,76 @@ fn shipped_etsi_has_the_values_of_the_plan() {
     );
     assert_eq!(p.batman().elp_interval(Band::Mesh5), Duration::from_secs(1));
     assert_eq!(p.gossip_interval(), Duration::from_secs(10));
+}
+
+/// ADR-055: each entry of a mounting's table is the band's use, whatever the entry and the others.
+#[rstest]
+fn a_mountings_entry_is_its_bands_use(
+    #[values(Mounting::Ground, Mounting::Uas)] mounting: Mounting,
+    #[values(Band::Mesh24, Band::Mesh5)] band: Band,
+    #[values((false, BandUse::Forbidden), (true, BandUse::Allowed))] entry: (bool, BandUse),
+) {
+    let (allowed, band_use) = entry;
+    let file = with(
+        &format!("/etsi/mountings/{mounting}/{band}"),
+        json!(allowed),
+    );
+    let shipped = parse(&file).expect("an entry of either value parses");
+    assert_eq!(
+        etsi(&shipped).mountings().band_use(mounting, band),
+        band_use
+    );
+}
+
+/// A band's limits, as `band`'s data of `profile` has them.
+fn limits_of(profile: &Profile, band: Band) -> BandLimits {
+    match band {
+        Band::Mesh24 => profile.mesh24().limits(),
+        Band::Mesh5 => profile.mesh5().limits(),
+    }
+}
+
+/// The fixture with `band`'s `dfs` and `cacS` set.
+fn with_dfs(band: Band, dfs: bool, cac_s: u64) -> Value {
+    let mut file = with(&format!("/etsi/bands/{band}/dfs"), json!(dfs));
+    *file
+        .pointer_mut(&format!("/etsi/bands/{band}/cacS"))
+        .expect("cacS is in the fixture") = json!(cac_s);
+    file
+}
+
+/// 05 §2.1: `cacS` is the check's length with DFS on and counts for nothing without it. ADR-076:
+/// what Nix's type allows is read, a zero CAC with DFS on too (A2 is Nix's check).
+#[rstest]
+#[case::off(false, 0, Dfs::Off)]
+#[case::off_with_a_cac(false, 60, Dfs::Off)]
+#[case::on_with_a_zero_cac(true, 0, Dfs::On { cac: Duration::ZERO })]
+#[case::on(true, 60, Dfs::On { cac: Duration::from_secs(60) })]
+#[case::on_with_the_longest_cac(true, u64::MAX, Dfs::On { cac: Duration::from_secs(u64::MAX) })]
+fn a_bands_dfs_is_off_or_on_with_its_cac(
+    #[case] dfs: bool,
+    #[case] cac_s: u64,
+    #[case] expected: Dfs,
+    #[values(Band::Mesh24, Band::Mesh5)] band: Band,
+) {
+    let shipped = parse(&with_dfs(band, dfs, cac_s)).expect("DFS data Nix allows parses");
+    assert_eq!(limits_of(etsi(&shipped), band).dfs(), expected);
+}
+
+proptest! {
+    /// ADR-076: no `dfs` and `cacS` Nix's type allows is refused at run time, and the CAC is kept
+    /// to the second with DFS on.
+    #[test]
+    fn every_dfs_and_cac_nix_allows_is_read(dfs in any::<bool>(), cac_s in any::<u64>()) {
+        for &band in Band::VARIANTS {
+            let shipped = parse(&with_dfs(band, dfs, cac_s)).expect("DFS data Nix allows parses");
+            let read = limits_of(etsi(&shipped), band).dfs();
+            prop_assert_eq!(read == Dfs::Off, !dfs, "{}", band);
+            if let Dfs::On { cac } = read {
+                prop_assert_eq!(cac.as_secs(), cac_s, "{}", band);
+            }
+        }
+    }
 }
 
 #[test]
