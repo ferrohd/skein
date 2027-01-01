@@ -112,6 +112,9 @@ async fn no_ping_once_a_task_has_ended(#[case] end: End, #[case] kind: &str) {
     sleep(secs(2.0)).await;
     let refused = daemon.ping(Instant::now()).map(drop).map_err(|e| e.kind());
     assert_eq!(refused, Err(kind));
+    sleep(secs(5.0)).await;
+    let still_refused = daemon.ping(Instant::now()).map(drop).map_err(|e| e.kind());
+    assert_eq!(still_refused, Err(kind), "a refused ping stays refused");
     assert_eq!(
         notices(&notifier, start),
         [(Duration::ZERO, Notice::Watchdog)]
@@ -132,6 +135,15 @@ async fn ready_tells_the_service_manager() {
     let daemon = testing::daemon(notifier.clone(), WatchdogTimeout::OFF);
     assert!(daemon.ready().is_ok());
     assert_eq!(notices(&notifier, start), [(Duration::ZERO, Notice::Ready)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ready_is_not_sent_once_the_stop_is_requested() {
+    let notifier = RecordingNotifier::default();
+    let daemon = testing::daemon(notifier.clone(), WatchdogTimeout::OFF);
+    daemon.stop().request();
+    assert!(daemon.ready().is_ok());
+    assert_eq!(notifier.notices(), []);
 }
 
 #[tokio::test(start_paused = true)]
@@ -248,5 +260,5 @@ fn failed_drain() -> Drained {
 
 #[test]
 fn notices_print_as_their_datagrams_assignments_and_parse_back() {
-    skein_common::name::assert_text_forms::<Notice>(&["READY=1", "STOPPING=1", "WATCHDOG=1"]);
+    skein_common::testing::assert_text_forms::<Notice>(&["READY=1", "STOPPING=1", "WATCHDOG=1"]);
 }

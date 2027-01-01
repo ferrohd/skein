@@ -88,11 +88,14 @@ impl<N: Notifier> Daemon<N> {
     }
 
     /// Tells the service manager the daemon has started (`READY=1`): once its configuration is
-    /// loaded and its socket bound.
+    /// loaded and its socket bound. Nothing once the stop is requested, as the daemon is stopping.
     ///
     /// # Errors
     /// [`NotifyError`] if the notice could not be sent.
     pub fn ready(&self) -> Result<(), NotifyError> {
+        if self.supervisor.stop().is_requested() {
+            return Ok(());
+        }
         self.watchdog.notifier().notify(Notice::Ready)
     }
 }
@@ -157,7 +160,8 @@ where
     };
     let outcome = runtime.block_on(async {
         let signal = stop_signal()?;
-        Ok::<_, io::Error>(supervise(SdNotify, WatchdogTimeout::from_env(), signal, main).await)
+        let timeout = WatchdogTimeout::from_env();
+        Ok::<_, io::Error>(supervise(SdNotify::new(), timeout, signal, main).await)
     });
     // In sync code, once `block_on` has returned (ADR-157 item 4).
     drop(runtime);
@@ -184,7 +188,8 @@ fn stop_signal() -> io::Result<impl Future<Output = ()>> {
 }
 
 /// Runs `main` until it returns, `signal` requesting the stop with `STOPPING=1`, then drains the
-/// supervised tasks: [`run`]'s life of a daemon, on any runtime and notifier.
+/// supervised tasks, and says how the daemon ended: [`run`]'s life of a daemon, on this runtime
+/// with any notifier, for a daemon's loop tests too (`testing::supervise`).
 pub(crate) async fn supervise<N, M, E>(
     notifier: N,
     timeout: WatchdogTimeout,
@@ -195,6 +200,14 @@ where
     N: Notifier + Clone,
     M: AsyncFnOnce(&mut Daemon<N>) -> Result<(), E>,
 {
+    if let Some(interval) = timeout.interval() {
+        info!(
+            interval_ms = interval.as_millis(),
+            "pinging the watchdog every half of WatchdogSec"
+        );
+    } else {
+        info!("no watchdog");
+    }
     let mut daemon = Daemon::new(notifier.clone(), timeout, Instant::now());
     let stop = daemon.stop();
     let returned = {
@@ -234,16 +247,19 @@ fn stopping(notifier: &impl Notifier) {
     }
 }
 
-/// How a daemon's life ended: its main loop, and the drain.
+/// How a daemon's life ended: its main loop, and the drain (`testing::supervise` returns it to a
+/// main loop's tests).
 #[derive(Debug)]
-pub(crate) struct Outcome<E> {
-    pub(crate) main: MainEnd<E>,
-    pub(crate) drained: Drained,
+pub struct Outcome<E> {
+    /// How its main loop ended.
+    pub main: MainEnd<E>,
+    /// How the drain of its tasks ended.
+    pub drained: Drained,
 }
 
 /// How the main loop ended.
 #[derive(Debug)]
-pub(crate) enum MainEnd<E> {
+pub enum MainEnd<E> {
     /// It returned at the stop.
     Stopped,
     /// It returned with its error.
@@ -254,8 +270,10 @@ pub(crate) enum MainEnd<E> {
 
 /// A process's exit status: [`ExitCode`]'s two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Exit {
+pub enum Exit {
+    /// A success: stopped by a signal, with a clean drain.
     Success,
+    /// A failure, which restarts the daemon (`Restart=always`).
     Failure,
 }
 
@@ -270,7 +288,8 @@ impl From<Exit> for ExitCode {
 
 impl<E> Outcome<E> {
     /// The exit status: a success only for a stop whose drain was clean.
-    pub(crate) const fn exit(&self) -> Exit {
+    #[must_use]
+    pub const fn exit(&self) -> Exit {
         match (&self.main, &self.drained) {
             (MainEnd::Stopped, Drained::Clean) => Exit::Success,
             (MainEnd::Stopped, Drained::Failed(_))

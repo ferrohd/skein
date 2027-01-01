@@ -34,7 +34,7 @@ mod task;
 pub mod testing;
 mod watchdog;
 
-pub use daemon::{Daemon, HasKind, Unhealthy, run};
+pub use daemon::{Daemon, Exit, HasKind, MainEnd, Outcome, Unhealthy, run};
 pub use notify::{Notice, Notifier, NotifyError, SdNotify};
 pub use stop::Stop;
 pub(crate) use supervisor::Healthy;

@@ -42,11 +42,30 @@ pub trait Notifier {
 }
 
 /// The service manager's socket, `$NOTIFY_SOCKET`, through the `sd-notify` crate. A daemon run by
-/// hand has none, and its notices go nowhere, as `sd_notify(3)`'s.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SdNotify;
+/// hand has none, and its notices go nowhere, as `sd_notify(3)`'s. Only [`run`](crate::run) makes
+/// one, for its daemon, so no other task can ping the watchdog (ADR-192 item 1): its field is
+/// private.
+///
+/// ```compile_fail,E0423
+/// use skein_runtime::SdNotify;
+///
+/// let pinger = SdNotify(());
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct SdNotify(());
+
+impl SdNotify {
+    /// The daemon's notifier, which only `run` makes.
+    pub(crate) const fn new() -> Self {
+        Self(())
+    }
+}
 
 impl Notifier for SdNotify {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one notifier of the service manager, which only run makes (ADR-192 item 1)"
+    )]
     fn notify(&self, notice: Notice) -> Result<(), NotifyError> {
         let state = match notice {
             Notice::Ready => sd_notify::NotifyState::Ready,
@@ -67,15 +86,12 @@ pub struct NotifyError {
 }
 
 impl NotifyError {
-    /// The error of `notice`, which failed with `source`.
-    #[cfg(any(test, feature = "test-util"))]
-    pub(crate) const fn new(notice: Notice, source: io::Error) -> Self {
-        Self { notice, source }
-    }
-
     /// Stable, low-cardinality label for logs, status and metrics.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         "notify"
     }
 }
+
+#[cfg(any(test, feature = "test-util"))]
+mod testing;
