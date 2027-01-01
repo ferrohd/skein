@@ -21,3 +21,6 @@ f3809cce0faeca7490cbe4f503bb8d9dd2a10fd9
 
 # #806 (S3.16h): the profile data moved out of skein-common into skein-profiles.
 ac238b45647d5fbac4a381d2b9af4e7109dc286c
+
+# #821 (S3.02c): skein-sim's netlink code moved into skein-netlink.
+4c6475382364ee891cc05c2b79f840caaaf61e4d
