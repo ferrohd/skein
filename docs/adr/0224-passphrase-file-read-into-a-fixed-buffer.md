@@ -1,46 +1,54 @@
-# ADR-224 The passphrase file is read into a fixed buffer of 66 bytes, no further
+# ADR-224 The passphrase file is read into a fixed buffer, no further than one byte past the longest file
 
 - **Status:** Accepted
 - **Date:** 2027-01-01
-- **Amends / supersedes:** amends ADR-115 items 3 and 6 (how the passphrase file's buffer is sized, and the copy
-  `fs::read` made)
+- **Amends / supersedes:** amends ADR-115 items 2, 3 and 6 (the passphrase file's buffer: its type, how it is sized,
+  and the copy `fs::read` made)
 - **Issue / PR:** #874, PR #926 (the split-crates audit's G6)
 
 ## Decision
-Owner decision of 2027-01-01 (strict audit, approve all five; `TooLong` approved on PR #926).
-1. **The passphrase file is read into a buffer of a fixed size, on the heap:** `skein_passphrase::read` opens the file
-   and reads it into `FileContent`, a `Box<[u8; 66]>` that is whole before the read fills it and wiped when it is
-   dropped. The read stops at the file's end or at 66 bytes, whichever comes first, and reads nothing past them.
-   66 is one byte more than the longest passphrase file, 63 characters (ADR-076) and the `\r\n` that
-   `Passphrase::from_file_content` strips (ADR-077). This replaces ADR-115 item 3's "`fs::read` sizes the passphrase
-   file's buffer from the file".
-2. **A content longer than the longest passphrase file is refused on its length alone:** `from_file_content` refuses
-   more than 65 bytes as `PassphraseError::TooLong`, before it looks at the bytes, as a read cut at its bound cannot
-   count them. It is the same `MissingItem::Passphrase` as any invalid passphrase, so the band verdict
-   (`not-provisioned`), the labels and the API bodies stay as they were; only the error inside
-   `PassphraseProblem::Invalid` of a content over 65 bytes changes, from `WrongLength(n)` or `NotPrintableAscii` by its
-   bytes. Contents up to 65 bytes give what they gave before.
-3. **ADR-115 item 6's `fs::read` copy is gone:** the read goes into `FileContent`'s buffer alone, with no stack probe of
-   its own. The kernel's copies (page cache, the file) stay as item 6 says.
+Owner decisions of 2027-01-01 (`risk:high`): the strict audit's five `risk:high` issues approved, and on PR #926
+`PassphraseError::TooLong` approved over `WrongLength`.
+1. **A fixed buffer on the heap, filled once:** `skein_passphrase::read` opens the file and reads it into
+   `FileContent`, whose buffer is a `Box<Zeroizing<[u8; 66]>>`: zeroed and full-size before the read fills it, so it
+   never grows, and wiped in place by `Zeroizing` when the content is dropped. `FileContent` has no `Clone` or
+   `Display` and a redacted `Debug`. The read stops at the file's end or at 66 bytes, whichever comes first, retries
+   `EINTR`, and reads nothing past 66 bytes. 66 is one byte more than the longest passphrase file: 63 characters
+   (ADR-076) and the `\r\n` ADR-077 strips. This replaces item 2's `Zeroizing<Vec<u8>>` and item 3's "`fs::read` sizes
+   the passphrase file's buffer from the file".
+2. **A content over 65 bytes is `PassphraseError::TooLong`,** refused before its bytes are looked at. The contents
+   accepted and the passphrase made of them are those of ADR-076 and ADR-077, as before; only the reason for a content
+   over 65 bytes changes, from `WrongLength(n)` or `NotPrintableAscii` by its bytes. The verdict stays
+   `not-provisioned` with `MissingItem::Passphrase`; no label, kind, API body or log changes. A file gives what its
+   whole content gives, so the read's bound cannot be seen (a property test pins it).
+3. **Item 6:** `fs::read`'s 32-byte stack probe no longer applies to the passphrase file, which `read(2)` writes
+   straight into the heap buffer. The rest of item 6 stands.
 
 ## Why
 - **`fs::read` has no upper bound:** a corrupt or huge file was read whole into memory, and that its buffer never grew
-  rested on std's size hint and `read_to_end`'s internals, not on our code.
-- **A count the read cannot know is not reported:** `WrongLength(66)` for a file of a mebibyte would name a length the
-  file does not have.
+  rested on std's size hint and `read_to_end`'s internals, not on code of ours.
+- **The bound must not change a result:** a count of the bytes read, or a byte among the first 66 that decides, would
+  make the reason depend on where the read stopped. `TooLong` decides on the length alone, which every file past the
+  bound has.
 - **On the heap:** `read` returns the content, so it moves; ADR-115 item 4 keeps a secret that moves on the heap.
+- **`Zeroizing` inside the `Box`:** zeroize wipes an array (`[Z; N]`) and a boxed slice, not a boxed array, so the
+  wrapper sits around the array, and no `Drop` of ours repeats what `Zeroizing`'s does (AGENTS.md *Secrets*).
 
 ## Rejected alternatives
-- **`Read::take(66)` into a `Vec::with_capacity(66)` with `read_to_end`:** the bound holds, but whether the `Vec`
-  grows, or probes on the stack first, is again `read_to_end`'s internals.
-- **An inline `[u8; 66]`:** each move of the content copies the bytes and leaves the old copy unwiped (ADR-115 items 4
-  and 6).
-- **`WrongLength` with the bytes read as its count:** a length the file does not have, item 2's reason.
+- **`WrongLength(bytes read)`:** the reason would depend on where the read stopped: `WrongLength(66)` for 1 MiB of
+  `a`, `WrongLength(64)` for 64 characters, `\r\n` and anything after them, `NotPrintableAscii` for a bad byte among the
+  first 66. A later change of the bound would change them, and "has 66" names a length the file does not have.
+- **The issue's inline `Zeroizing<[u8; 66]>`:** `read` returns it by value, so it moves and leaves copies (ADR-115
+  items 4 and 6).
+- **`Read::take(66)` into a `Vec::with_capacity(66)` with `read_to_end`:** rests on `read_to_end`'s exact-fit probe, a
+  32-byte stack buffer, and on its growth policy.
+- **`arrayvec::ArrayVec`:** it cannot be filled from `Read` without a temporary on the stack or an `unsafe` `set_len`.
 - **Reading the rest to count it:** unbounded time for a count nothing shows (`MissingItemKind` drops the problem).
 
 ## Consequences
 - skein-passphrase: `FileContent`, `read` returning it, `PassphraseError::TooLong`; its `AGENTS.md`. skein-config:
   `load` passes `FileContent::as_bytes` to `assess`.
-- Tests: the boundaries of length and bytes, a property test of ADR-076/077's rule, the read's bound, and `load` with a
-  file of a mebibyte (PR #926).
+- Tests (PR #926): the boundaries of length and bytes; a property test of ADR-076/077's rule; a property test that a
+  file gives what its whole content gives; the read's bound; the buffer zero after the content is dropped; `load` with
+  a file of a mebibyte.
 - ADR-115 marked.

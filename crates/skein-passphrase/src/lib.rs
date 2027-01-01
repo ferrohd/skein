@@ -12,7 +12,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use thiserror::Error;
-use zeroize::{Zeroize as _, ZeroizeOnDrop};
+use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
 /// `/persist/skein/mesh-passphrase` (ADR-076).
 pub const PASSPHRASE_PATH: &str = "/persist/skein/mesh-passphrase";
@@ -26,17 +26,18 @@ const PASSPHRASE_MAX_CHARS: usize = 63;
 const MAX_FILE_BYTES: usize = PASSPHRASE_MAX_CHARS + 2;
 /// How much of a passphrase file [`read`] reads: one byte more than [`MAX_FILE_BYTES`], so a
 /// content that fills it shows that the file is longer than any passphrase file, without the rest
-/// being read.
+/// being read (ADR-224).
 const READ_BOUND: usize = MAX_FILE_BYTES + 1;
 
 /// Why the passphrase file content is not a passphrase. Never contains the content itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum PassphraseError {
-    /// Not 8–63 characters long.
+    /// Not 8–63 characters long, counted: the content is at most 65 bytes, the longest passphrase
+    /// file (else [`Self::TooLong`]).
     #[error("passphrase must be {PASSPHRASE_MIN_CHARS}–{PASSPHRASE_MAX_CHARS} characters, has {0}")]
     WrongLength(usize),
     /// Longer than any passphrase file, 63 characters and a trailing `\r\n`: refused on its length
-    /// alone, uncounted, as [`read`] reads no further than one byte past it (ADR-115).
+    /// alone, uncounted, as [`read`] reads no further than one byte past it (ADR-224).
     #[error(
         "passphrase must be {PASSPHRASE_MIN_CHARS}–{PASSPHRASE_MAX_CHARS} characters, has more \
          than {PASSPHRASE_MAX_CHARS}"
@@ -145,21 +146,23 @@ pub enum PassphraseProblem {
     Invalid(PassphraseError),
 }
 
-/// The content of a passphrase file as [`read`] read it: the whole file, or its first
-/// [`READ_BOUND`] bytes when it is longer, which [`Passphrase::from_file_content`] refuses as
-/// [`PassphraseError::TooLong`]. It has no `Display`, its `Debug` is redacted, and it is not
+/// The content of a passphrase file as [`read`] read it: the whole file, or, when it is longer
+/// than any passphrase file (63 characters and `\r\n`), as much of it as one byte past that, which
+/// [`Passphrase::from_file_content`] refuses as [`PassphraseError::TooLong`] (ADR-224). It has no `Display`, its `Debug` is redacted, and it is not
 /// `Clone`.
 ///
-/// Its buffer has its full size before the read fills it, so it never grows, and it is wiped
-/// when the content is dropped (ADR-115). It sits on the heap, so moving the content copies a
-/// pointer, not the bytes (ADR-115 item 4).
+/// Its buffer has its full size before the read fills it, so it never grows, and `Zeroizing` wipes
+/// it in place when the content is dropped (ADR-115, ADR-224). It sits on the heap, so moving the
+/// content copies a pointer, not the bytes (ADR-115 item 4).
 ///
 /// ```compile_fail,E0277
 /// fn copied<T: Clone>() {}
 /// copied::<skein_passphrase::FileContent>();
 /// ```
 pub struct FileContent {
-    bytes: Box<[u8; READ_BOUND]>,
+    /// Zeroed and full-size before the read fills it; wiped in place when dropped. `Zeroizing`
+    /// inside the `Box`: zeroize wipes an array, and no `Box` of one.
+    bytes: Box<Zeroizing<[u8; READ_BOUND]>>,
     /// How many of `bytes` the read filled: at most [`READ_BOUND`].
     len: usize,
 }
@@ -170,12 +173,14 @@ impl FileContent {
     fn read_from(mut source: impl Read) -> io::Result<Self> {
         // Filled in place, so a read that fails halfway is wiped too.
         let mut content = Self {
-            bytes: Box::new([0; READ_BOUND]),
+            bytes: Box::new(Zeroizing::new([0; READ_BOUND])),
             len: 0,
         };
         while let Some(rest @ [_, ..]) = content.bytes.get_mut(content.len..) {
             match source.read(rest) {
                 Ok(0) => break,
+                // A reader that claims more than it was given (against `Read`'s contract) fills the
+                // buffer, and no more.
                 Ok(n) => content.len = content.len.saturating_add(n).min(READ_BOUND),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
@@ -188,18 +193,6 @@ impl FileContent {
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
-    }
-
-    /// Overwrites every byte of the buffer with zeros, and empties the content.
-    fn wipe(&mut self) {
-        self.bytes.zeroize();
-        self.len = 0;
-    }
-}
-
-impl Drop for FileContent {
-    fn drop(&mut self) {
-        self.wipe();
     }
 }
 

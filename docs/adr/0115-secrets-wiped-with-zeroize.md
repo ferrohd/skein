@@ -1,4 +1,4 @@
-# ADR-115 Secrets are wiped with `zeroize` **[Amended by ADR-224: items 3 and 6, the passphrase file read into a fixed buffer of 66 bytes]**
+# ADR-115 Secrets are wiped with `zeroize` **[Amended by ADR-224: items 2, 3 and 6, the passphrase file read into a fixed buffer, no further than one byte past the longest file]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24

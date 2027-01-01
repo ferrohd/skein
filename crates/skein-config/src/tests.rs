@@ -1587,9 +1587,8 @@ fn a_passphrase_file_that_cannot_be_read_stops_the_configuration_and_not_the_set
     );
 }
 
-/// `load` reads the passphrase file no further than its bound (skein-passphrase, ADR-115): one
-/// longer than any passphrase file keeps both bands down as not provisioned, as a short one does,
-/// and is no read failure.
+/// A passphrase file longer than any passphrase keeps both bands down as not provisioned, as a
+/// short one does, and is no read failure (ADR-224).
 #[rstest]
 #[case::valid(PASSPHRASE.to_vec(), (Ok(()), Ok(())))]
 #[case::short(b"short".to_vec(), both_down(not_provisioned(&[MissingItem::Passphrase(
@@ -1598,7 +1597,7 @@ fn a_passphrase_file_that_cannot_be_read_stops_the_configuration_and_not_the_set
 #[case::a_mebibyte(vec![b'a'; 1 << 20], both_down(not_provisioned(&[MissingItem::Passphrase(
     PassphraseProblem::Invalid(PassphraseError::TooLong),
 )])))]
-fn load_reads_the_passphrase_file_up_to_its_bound(
+fn a_passphrase_file_longer_than_any_passphrase_keeps_both_bands_not_provisioned(
     #[case] file: Vec<u8>,
     #[case] expected: (Outcome, Outcome),
 ) {

@@ -59,7 +59,7 @@ fn repeated(b: u8, n: usize, ending: &[u8]) -> Vec<u8> {
 #[case::byte_0x20(b"correct\x20horse".to_vec(), Ok(b"correct horse".to_vec()))]
 #[case::byte_0x7e(b"correct\x7ehorse".to_vec(), Ok(b"correct~horse".to_vec()))]
 #[case::byte_0x7f(b"correct\x7fhorse".to_vec(), Err(PassphraseError::NotPrintableAscii))]
-fn a_file_content_is_a_passphrase_of_8_to_63_printable_characters_and_one_newline(
+fn a_file_content_is_a_passphrase_of_8_to_63_printable_characters_and_at_most_one_line_ending(
     #[case] content: Vec<u8>,
     #[case] expected: Result<Vec<u8>, PassphraseError>,
 ) {
@@ -111,6 +111,19 @@ proptest! {
         let passphrase = passphrase_of(&content).ok();
         prop_assert_eq!(passphrase.as_deref(), text);
     }
+
+    /// The read's bound cannot be seen (ADR-224): a file, read no further than one byte past the
+    /// longest passphrase file, gives what its whole content gives. Its two halves are near a
+    /// passphrase's, so a file longer than the bound is mostly printable, and a bound that showed
+    /// (a count of the bytes read, a byte past it that decides) would fail it.
+    #[test]
+    fn a_file_read_to_its_bound_gives_what_its_whole_content_gives(
+        (head, tail) in (near_a_passphrase(), near_a_passphrase()),
+    ) {
+        let file = [head, tail].concat();
+        let content = FileContent::read_from(file.as_slice()).expect("an in-memory read");
+        prop_assert_eq!(passphrase_of(content.as_bytes()), passphrase_of(&file));
+    }
 }
 
 #[test]
@@ -147,26 +160,23 @@ fn a_passphrase_is_wiped_as_it_is_dropped() {
     assert_eq!(p.expose_secret(), "");
 }
 
-/// A passphrase is never copied: it is not `Clone`. This does not compile if it is: both
-/// impls would apply.
-const _: () = {
-    trait AmbiguousIfClone<A> {
-        const NEVER_COPIED: () = ();
-    }
-    impl<T> AmbiguousIfClone<()> for T {}
-    impl<T: Clone> AmbiguousIfClone<u8> for T {}
-    let () = <Passphrase as AmbiguousIfClone<_>>::NEVER_COPIED;
-};
+/// `$t` is never copied: it is not `Clone`. This does not compile if it is: both impls would
+/// apply. A macro, as the ambiguity needs the concrete type.
+macro_rules! assert_not_clone {
+    ($t:ty) => {
+        const _: () = {
+            trait AmbiguousIfClone<A> {
+                const NEVER_COPIED: () = ();
+            }
+            impl<T> AmbiguousIfClone<()> for T {}
+            impl<T: Clone> AmbiguousIfClone<u8> for T {}
+            let () = <$t as AmbiguousIfClone<_>>::NEVER_COPIED;
+        };
+    };
+}
 
-/// Nor is a file's content: it is not `Clone` either.
-const _: () = {
-    trait AmbiguousIfClone<A> {
-        const NEVER_COPIED: () = ();
-    }
-    impl<T> AmbiguousIfClone<()> for T {}
-    impl<T: Clone> AmbiguousIfClone<u8> for T {}
-    let () = <FileContent as AmbiguousIfClone<_>>::NEVER_COPIED;
-};
+assert_not_clone!(Passphrase);
+assert_not_clone!(FileContent);
 
 #[test]
 fn a_file_contents_debug_output_hides_it() {
@@ -174,12 +184,30 @@ fn a_file_contents_debug_output_hides_it() {
     assert_eq!(format!("{content:?}"), "FileContent(<redacted>)");
 }
 
+/// Where the bytes of a freed heap block start that glibc's `free` leaves alone: it writes its
+/// free-list links over the block's first two words (`tcache_entry`'s `next` and `key`, or a bin's
+/// `fd` and `bk`; `malloc/malloc.c`).
+const UNTOUCHED_FROM: usize = 16;
+/// How many: up to the last word of [`FileContent`]'s block, 72 usable bytes for its 66, which may
+/// become the next block's `prev_size` (`malloc/malloc.c`).
+const UNTOUCHED_LEN: usize = 48;
+
 #[test]
-fn a_file_content_is_wiped_as_it_is_dropped() {
-    let mut content = FileContent::read_from(&b"correct horse\n"[..]).expect("read");
-    content.wipe();
-    assert_eq!(content.as_bytes(), b"");
-    assert_eq!(*content.bytes, [0; READ_BOUND], "every byte of the buffer");
+fn a_file_contents_buffer_holds_zeros_once_the_content_is_dropped() {
+    let content = FileContent::read_from(&[b'a'; 66][..]).expect("read");
+    let block = content.as_bytes().as_ptr().addr();
+    // On the stack, and the file below opens without the heap, so nothing takes the freed block
+    // before it is read.
+    let mut freed = [0xff_u8; UNTOUCHED_LEN];
+    drop(content);
+    // Memory the allocator took back, which no safe Rust reads: through the kernel's view of it.
+    let mem = std::fs::File::open("/proc/self/mem").expect("this process's memory");
+    let at = block
+        .checked_add(UNTOUCHED_FROM)
+        .and_then(|at| u64::try_from(at).ok())
+        .expect("an address");
+    std::os::unix::fs::FileExt::read_exact_at(&mem, &mut freed, at).expect("the freed block");
+    assert_eq!(freed, [0; UNTOUCHED_LEN]);
 }
 
 /// A source that gives one byte a read, after a read interrupted by a signal (`EINTR`), as a pipe
@@ -222,6 +250,23 @@ fn a_source_is_read_until_its_end_or_the_bound(#[case] length: usize, #[case] re
     );
 }
 
+/// A source that claims to have given one byte more than the buffer holds, against `Read`'s
+/// contract.
+struct Overclaiming;
+
+impl Read for Overclaiming {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        buf.fill(b'a');
+        Ok(buf.len().saturating_add(1))
+    }
+}
+
+#[test]
+fn a_source_that_claims_more_than_the_buffer_fills_it_and_no_more() {
+    let content = FileContent::read_from(Overclaiming).expect("read");
+    assert_eq!(content.as_bytes(), [b'a'; 66]);
+}
+
 #[test]
 fn a_source_that_gives_a_byte_a_read_and_is_interrupted_is_read_whole() {
     let source = Trickle {
@@ -256,8 +301,8 @@ fn the_file_is_read_as_it_is_none_is_no_file_and_any_other_failure_an_error() {
 fn a_file_longer_than_any_passphrase_file_is_read_to_its_bound_and_refused_on_its_length() {
     let tmp = tempfile::tempdir().expect("a directory");
     let path = tmp.path().join("mesh-passphrase");
-    // Printable to the bound, 66 bytes, then a byte that is refused as not printable if it is read.
-    let file = repeated(b'a', 66, b"\x7f");
+    // 67 bytes: the read keeps 66 and leaves the last unread.
+    let file = repeated(b'a', 67, b"");
     std::fs::write(&path, &file).expect("write");
     let content = read(&path).expect("read").expect("a file");
     assert_eq!(content.as_bytes(), repeated(b'a', 66, b""));
