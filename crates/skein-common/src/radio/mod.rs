@@ -331,6 +331,9 @@ impl fmt::Display for IfIndex {
 }
 
 /// A link distance beyond coverage class 255 (114 750 m), which no card can be set to.
+///
+/// No kind: it reaches no log or metric, as skein-radio-core's plan takes it as no action
+/// (ADR-216 item 1); #867 decides whether that discard stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("a distance of {0} m is beyond coverage class 255 (114750 m)")]
 pub struct DistanceTooLong(u64);
