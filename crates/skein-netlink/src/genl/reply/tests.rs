@@ -7,7 +7,7 @@ use rstest::rstest;
 use skein_common::testing::assert_text_forms;
 
 use super::*;
-use crate::genl::tests::TestFamily;
+use crate::genl::testing::TestFamily;
 use crate::genl::u32_attr;
 
 /// The command the replies below answer.

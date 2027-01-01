@@ -106,3 +106,14 @@ pub fn emitted<F>(message: &Message<F>) -> Vec<u8> {
     }
     buffer
 }
+
+/// A family of the codec's own tests: the codec reads and writes any family's messages alike.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct TestFamily;
+
+#[cfg(test)]
+impl super::Family for TestFamily {
+    const NAME: &'static str = "test";
+    const VERSION: u8 = 1;
+}

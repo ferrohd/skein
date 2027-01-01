@@ -9,7 +9,7 @@ use netlink_packet_core::{DoneMessage, Nla as _};
 use nix::errno::Errno;
 use rstest::rstest;
 
-use super::testing::emitted;
+use super::testing::{TestFamily, emitted};
 use super::*;
 
 #[rstest]
@@ -32,15 +32,6 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
         Some(source)
     });
     assert_eq!(outcome, expected.map_err(|e| e.map(Errno::from_raw)));
-}
-
-/// A family of the codec's tests: the codec reads and writes any family's messages alike.
-#[derive(Debug)]
-pub(super) struct TestFamily;
-
-impl Family for TestFamily {
-    const NAME: &'static str = "test";
-    const VERSION: u8 = 1;
 }
 
 /// A dump's answer `payload` as [`dumped`] reads it: the reply's command, or the refusal's errno.
