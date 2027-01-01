@@ -21,9 +21,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use skein_api::fixtures::radiod as golden;
 use skein_api::radiod::{Assessment, BandState, ConfigProblem, LastPlan, Revision, State, Status};
-use skein_api::testing::{
-    PASSPHRASE, down, not_provisioned, reference_assessment, reference_node, revision,
-};
+use skein_api::testing::{PASSPHRASE, down, not_provisioned, reference_assessment, reference_node};
 use skein_common::radio::{Band, CoverageClass, PerBand};
 use skein_config::{self as config, ConfigError, DownReasonKind, MissingItemKind};
 use skein_radio_core::testing::{self, IPV6_OFF, link_and_unit, regdomain};
@@ -147,9 +145,14 @@ fn fresh_node_state() -> State {
     state(None, &assessment, &core, &step)
 }
 
-/// The revision of the `ground` node's `node.toml`.
+/// The `ground` node's `node.toml`.
+fn ground_toml() -> String {
+    provisioned_toml("mounting = \"ground\"", "")
+}
+
+/// The revision of the `ground` node's `node.toml`, as the validator takes it.
 fn ground_revision() -> Revision {
-    revision("9f86d081884c7d65")
+    Revision::from(config::Revision::of(ground_toml().as_bytes()))
 }
 
 /// The coverage class a card reads before radiod sets the node's (the kernel's default).
@@ -159,10 +162,7 @@ const DEFAULT_COVERAGE: Reading<Coverage> = Reading::Known(Coverage::Class(Cover
 /// and its radio reports `US`, `mesh5`'s unit is inactive with no interface, and both cards are at
 /// the default coverage class.
 fn ground_first_plan(t0: Instant) -> (config::Assessment, RadioCore, Step) {
-    let assessment = reference_assessment(
-        Some(&provisioned_toml("mounting = \"ground\"", "")),
-        Some(PASSPHRASE),
-    );
+    let assessment = reference_assessment(Some(&ground_toml()), Some(PASSPHRASE));
     let mesh24 = Readings {
         regdomain: Reading::Known(regdomain("US")),
         coverage: DEFAULT_COVERAGE,
@@ -256,6 +256,17 @@ fn ground_joined_state() -> State {
 #[case::a_run_that_started_the_bands(ground_joined_state(), golden::STATE_JOINED)]
 fn a_state_is_its_golden_file(#[case] state: State, #[case] file: &str) {
     assert_golden(&state, file);
+}
+
+/// Each golden `/state` of the `ground` node carries the revision radiod gives that node's
+/// `node.toml`, as skein-config's `Revision::of` takes it (ADR-182 item 4).
+#[rstest]
+#[case::a_first_plan(golden::STATE_PLAN)]
+#[case::a_run_that_left_the_starts_to_the_next_trigger(golden::STATE_UNCONVERGED)]
+#[case::a_run_that_started_the_bands(golden::STATE_JOINED)]
+fn the_goldens_revision_is_the_validators_of_its_node_toml(#[case] file: &str) {
+    let state: State = serde_json::from_str(file).expect("a golden state");
+    assert_eq!(state.revision, Some(ground_revision()));
 }
 
 /// What the configurations of the golden files let each band do, so a file made from the wrong

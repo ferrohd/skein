@@ -18,5 +18,8 @@ A4, A6, A14 and A16 (05 §4), the verdicts and plans with their proofs, the TX p
   skein-profiles' `testing` (ADR-200).
 - **Errors:** every `kind()` label, message and the order in which errors are reported stay as they are (ADR-190
   item 8); `ConfigError` wraps the settings' `SettingsError` transparently.
+- **One read of `node.toml`:** `load` reads it once, first, and takes its `Revision` (ADR-182 item 4) from the bytes
+  it assesses, so the two never come from different files; a file that was read has one whatever its bytes hold
+  (owner decision of 2027-01-01, #840).
 - **Frozen algorithms:** `chan-seq-v1` and `node-id-v1` give the same output in every version (ADR-078, ADR-079);
   their golden vectors come from the independent Python references in `tools/`.

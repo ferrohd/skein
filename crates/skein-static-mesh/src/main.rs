@@ -64,7 +64,10 @@ fn main() -> ExitCode {
 /// Writes the static mesh of the node whose files are at `paths`, with the radios listed in
 /// `radios`, into `out`; returns what each band does, one line each.
 fn run(paths: &Paths, radios: &Path, out: &Path) -> Result<String, Error> {
-    let config = config::load(paths).into_config().map_err(Error::Config)?;
+    let config = config::load(paths)
+        .into_assessment()
+        .into_config()
+        .map_err(Error::Config)?;
     let verdicts: Vec<BandVerdict<RunningBand<'_>>> = Band::VARIANTS
         .iter()
         .map(|&band| config.band(band).map(RunningBand::new))

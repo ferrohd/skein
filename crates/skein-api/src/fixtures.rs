@@ -55,7 +55,8 @@ pub mod radiod {
     /// no interface, so it is stopped first (ADR-196 item 4), and its radio reports another
     /// regdomain; `mesh5`'s unit read inactive; both cards at the default coverage class, so each
     /// band sets the node's (04 §4.2); each band's new interface, IPv6 turned off on it (ADR-180
-    /// item 3, ADR-210). The revision shows the format until skein-radiod makes its own (S3.01m).
+    /// item 3, ADR-210). The revision is skein-config's of that `node.toml`: the SHA-256 of its bytes
+    /// in 64 lowercase hex digits.
     pub const STATE_PLAN: &str = include_str!("../tests/golden/radiod/state-plan.json");
 
     /// `GET /state` of the node of [`STATE_PLAN`] after that plan ran: IPv6 read off on each new

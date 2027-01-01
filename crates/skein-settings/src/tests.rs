@@ -115,6 +115,31 @@ fn load_reads_both_files_takes_no_node_toml_as_a_fresh_node_and_names_the_file_i
         )),
         "defaults.toml is read first"
     );
+    std::fs::write(&paths.node, b"[node]\nid = \xff\n").expect("write");
+    assert_eq!(
+        unreadable(&paths),
+        Err((
+            "config-io",
+            format!("cannot read {}", Path::new(&paths.node).display())
+        )),
+        "a node.toml that is not UTF-8"
+    );
+}
+
+/// `node.toml`'s bytes come whole, whatever they hold: its revision is theirs (ADR-182 item 4).
+#[test]
+fn node_toml_is_read_as_its_bytes_and_their_text() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let path = tmp.path().join("node.toml");
+    assert!(read_node(&path).expect("no node.toml").is_none());
+    std::fs::write(&path, b"id = \xff").expect("write");
+    let node = read_node(&path).expect("read").expect("a node.toml");
+    assert_eq!(node.as_bytes(), b"id = \xff");
+    let error = node.to_str().expect_err("not UTF-8");
+    assert_eq!(error.error_kind(), SettingsErrorKind::Io);
+    std::fs::write(&path, "[node]\nid = 7\n").expect("write");
+    let node = read_node(&path).expect("read").expect("a node.toml");
+    assert_eq!(node.to_str().ok(), Some("[node]\nid = 7\n"));
 }
 
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
