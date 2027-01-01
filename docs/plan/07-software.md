@@ -92,9 +92,10 @@ closed); kernel from `linuxPackages_latest` (§5.1); `flake-parts` (outputs as m
 flake-parts modules). Optional `nixpkgs-unstable` overlay for individual packages only. Skein's own packages come from
 one package scope (`nix/pkgs/default.nix`), not an overlay, so nixpkgs' packages of the same name stay untouched for
 other consumers (ADR-085). The crates need two flake inputs (crane, rust-overlay's `mkRustBin`); the flake passes them
-to its own scope and, with `lib.modules.importApply`, to `nixosModules.skein`, which builds the crates from the
-configuration's own nixpkgs (ADR-099). The check `node-rust-packages` keeps a node's binaries the very derivations of
-`packages.<system>`.
+to its own scope and, with `lib.modules.importApply`, to `nix/modules/packages.nix`, which builds the scope once per
+configuration from its own nixpkgs, crates included, as the module argument `skeinPkgs` (ADR-099, ADR-221). Every
+`nixosModules.*` comes with it, and every Skein package a module uses is an option defaulting to the scope. The check
+`node-rust-packages` keeps a node's binaries, and simhost's skein-sim, the very derivations of `packages.<system>`.
 
 Outputs:
 | Output | Content |
@@ -156,13 +157,18 @@ skein = {
                                              # candidates AW7990-NPD/AED (mt7996e), Compex WLE7002E25 (ath12k);
                                              # the card selects the driver quirk module (§7.6); warns until S3.03
   kernel.enable = true;                      # boot linux-skein (§5.1); set by skein.enable, importing alone changes nothing
-  batman = { enable = true; origIntervalMs = 1000; elpIntervalMs = { mesh24 = 1000; mesh5 = 1000; }; fastRepair = true; };
+  kernel.cfg80211Package = skeinPkgs.cfg80211For config.boot.kernelPackages;   # Skein's cfg80211 (§5.2)
+  batman = { enable = true; origIntervalMs = 1000; elpIntervalMs = { mesh24 = 1000; mesh5 = 1000; }; fastRepair = true;
+             modulePackage = skeinPkgs.batmanAdvFor config.boot.kernelPackages; batctlPackage = skeinPkgs.batctl; };
                                              # enable: the pinned module + batctl (§5.2), set by skein.enable;
+                                             # modulePackage: the fast-repair patch's route (S5.03, ADR-221);
                                              # timers default to the profile's batman data (05 §2.1); ADR-038 Part A, 04;
                                              # timers warn until S3.07, fastRepair until S5.03
-  hwsim.enable = false;                      # the simulator's patched mac80211_hwsim (ADR-088): simhost and VM tests
+  hwsim = { enable = false; modulePackage = skeinPkgs.hwsimFor config.boot.kernelPackages; };
+                                             # the simulator's patched mac80211_hwsim (ADR-088): simhost and VM tests
                                              # only (nixosModules.mac80211-hwsim); skein.enable never sets it
-  simhost = { enable = false; radios = 0; wmediumd.package = skeinPkgs.wmediumd; };
+  simhost = { enable = false; radios = 0; wmediumd.package = skeinPkgs.wmediumd;
+              package = skeinPkgs.rust.packages.skein-sim; nodeSystem = null; };
                                              # the machine the simulator runs on (nixosModules.simhost, ADR-090):
                                              # linux-skein, batman-adv, the patched hwsim (channels=1), country IT,
                                              # the wmediumd unit skein-sim starts, containers; radios = what hwsim
@@ -264,7 +270,7 @@ table below. The table is written as config fragments in `nix/pkgs/linux-skein/f
 
 | Package | Source | Notes |
 |---|---|---|
-| `batman-adv` | pinned upstream release (latest release at bootstrap, chosen in WP0.2; nixpkgs `batman_adv` module) + `patches/fast-repair` | Part A only (Rev 2.1); module parameter `fast_repair`, default 1 in Skein (ADR-038, 04); the same module in sim and on hardware; every batman upgrade re-validates the patch (N5, R22); must build against each new kernel (N17). `nixosModules.batman-adv` builds it for the booted kernel and loads it at boot where `skein.batman.enable` is set (nodes by `skein.enable`, simhost) and the system boots a kernel; it installs to `updates/` and shadows the stock in-tree module (ADR-082); the pinned `batctl` is on every node, sim containers included |
+| `batman-adv` | pinned upstream release (latest release at bootstrap, chosen in WP0.2; nixpkgs `batman_adv` module) + `patches/fast-repair` | Part A only (Rev 2.1); module parameter `fast_repair`, default 1 in Skein (ADR-038, 04); the same module in sim and on hardware; every batman upgrade re-validates the patch (N5, R22); must build against each new kernel (N17). `nixosModules.batman-adv` builds it for the booted kernel (`skein.batman.modulePackage`, which the fast-repair patch overrides, ADR-221) and loads it at boot where `skein.batman.enable` is set (nodes by `skein.enable`, simhost) and the system boots a kernel; it installs to `updates/` and shadows the stock in-tree module (ADR-082); the pinned `batctl` is on every node, sim containers included |
 | `cfg80211` | the `cfg80211` of the booted kernel, from its own source, with Skein's patches: 0001 shares DFS state only among the wiphys of one network namespace (ADR-109); 0002 accepts a mesh point's IGTKs, which Linux refuses since 7.3, so PMF protects group-addressed management frames (ADR-131); 0003 acts on a released netlink socket only in its own network namespace (ADR-160); installed to `updates/`, shadowing the in-tree module; added by `nixosModules.linux-skein`, so nodes, simhost and the VM tests run the same one | 0001: in the simulator one node's radar or CAC no longer reaches the others (08 §2.2); a node's own radios share one namespace, so nothing changes for them; not offered to Linux for now (#277). 0002: fixes a Linux 7.3 regression, still in 7.4; accepted into wireless.git as `68b6fc8c8d31` (2026-12-28, without `Cc: stable`) and dropped once the booted kernel has it (#396). 0003: in the simulator a supplicant that exits on one node no longer takes another node's mesh down when their sockets have the same port ID (08 §2.2); sent upstream by the owner and dropped once the booted kernel has the fix. All three apply without fuzz and are re-checked with each kernel series (N17; 7.4: ADR-170) |
 | `wpa-supplicant` | release 2.12.2, pinned by Skein (signed tarball; nixpkgs' package and patches, the latter applied as nixpkgs applies them, without D-Bus and PC/SC) + hostap backport `1e07a2ade` (HE40 mesh on 2.4 GHz) + OpenWrt hostapd patches: 010 (mesh: allow DFS channels), 011 (mesh: deterministic channel on channel switch), 012 (nl80211: set HANDLE_DFS for mesh channel switch), 013 (nl80211: fail a channel switch that does not fit), 212 (needed by 460), 300 + 301 (mesh noscan), 460 + 463 (`mcast_rate` at mesh join), 464 (fix mesh OBSS check); `checks.wpa-supplicant-patches` compares them with their sources (ADR-084); they apply after nixpkgs' patches without fuzz (ADR-170) | without 010/011/012 a radar hit can split the mesh (verify on WPR, V-NET-9); 301 forces HE40 on 2.4 GHz, no 20/40 coexistence fallback (V-NET-14); 010 needs `country=` and 464 needs `fixed_freq=1` in the config (04 §4.1); mesh does a normal CAC (no background/zero-wait DFS); `mesh_nolearn` is not set by wpa_supplicant → radiod sets it over nl80211 (§7.6, ADR-210) |
 | `wireless-regdb` (stock, pinned) | upstream; its IT entry covers v1 (ADR-060) | no custom regdb in v1; `regdb-skein-ham` (custom signed) later (L5); runtime regdb switching (V-REG-4) only matters then |

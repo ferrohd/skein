@@ -4,20 +4,29 @@
 # simhost (S2.01) and in the VM tests of the simulator's medium. Never on Skein nodes: `skein.enable`
 # does not set it. The module is built for the booted kernel and installs to updates/, which depmod
 # searches first, so `modprobe mac80211_hwsim` loads it instead of the in-tree module. Sim nodes are
-# containers: they share simhost's module.
+# containers: they share simhost's module. Packages come from Skein's package scope (`skeinPkgs`,
+# nix/modules/packages.nix).
 {
   config,
   lib,
-  pkgs,
+  skeinPkgs,
   ...
 }:
 let
-  skeinPkgs = import ../pkgs { inherit pkgs; };
+  cfg = config.skein.hwsim;
 in
 {
-  options.skein.hwsim.enable = lib.mkEnableOption "the simulator's patched mac80211_hwsim (ADR-088)";
+  options.skein.hwsim = {
+    enable = lib.mkEnableOption "the simulator's patched mac80211_hwsim (ADR-088)";
+    modulePackage = lib.mkOption {
+      type = lib.types.package;
+      default = skeinPkgs.hwsimFor config.boot.kernelPackages;
+      defaultText = lib.literalExpression "skeinPkgs.hwsimFor config.boot.kernelPackages";
+      description = "The simulator's patched mac80211_hwsim (ADR-088), built for the booted kernel.";
+    };
+  };
 
-  config = lib.mkIf (config.skein.hwsim.enable && !config.boot.isContainer) {
-    boot.extraModulePackages = [ (skeinPkgs.hwsimFor config.boot.kernelPackages) ];
+  config = lib.mkIf (cfg.enable && !config.boot.isContainer) {
+    boot.extraModulePackages = [ cfg.modulePackage ];
   };
 }

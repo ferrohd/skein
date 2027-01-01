@@ -9,21 +9,29 @@
 # accepts a mesh point's IGTKs, which Linux refuses since 7.3 (ADR-131), and one that acts on a released
 # netlink socket only in its own network namespace (ADR-160). It installs to updates/, which
 # depmod searches first, so it shadows the in-tree module; the radio drivers and mac80211 load it as
-# their dependency.
+# their dependency. Packages come from Skein's package scope (`skeinPkgs`, nix/modules/packages.nix).
 {
   config,
   lib,
-  pkgs,
+  skeinPkgs,
   ...
 }:
 let
-  skeinPkgs = import ../pkgs { inherit pkgs; };
+  cfg = config.skein.kernel;
 in
 {
-  options.skein.kernel.enable = lib.mkEnableOption "linux-skein (07 §5.1) as the booted kernel";
+  options.skein.kernel = {
+    enable = lib.mkEnableOption "linux-skein (07 §5.1) as the booted kernel";
+    cfg80211Package = lib.mkOption {
+      type = lib.types.package;
+      default = skeinPkgs.cfg80211For config.boot.kernelPackages;
+      defaultText = lib.literalExpression "skeinPkgs.cfg80211For config.boot.kernelPackages";
+      description = "Skein's cfg80211 (ADR-109, ADR-131, ADR-160), built for the booted kernel.";
+    };
+  };
 
-  config = lib.mkIf (config.skein.kernel.enable && !config.boot.isContainer) {
+  config = lib.mkIf (cfg.enable && !config.boot.isContainer) {
     boot.kernelPackages = lib.mkDefault skeinPkgs.linuxSkein.packages;
-    boot.extraModulePackages = [ (skeinPkgs.cfg80211For config.boot.kernelPackages) ];
+    boot.extraModulePackages = [ cfg.cfg80211Package ];
   };
 }

@@ -177,9 +177,17 @@ in
           # ADR-099: a node builds the crates from its own nixpkgs, which here is the flake's, so its
           # binaries are the very derivations CI builds and caches.
           node-rust-packages = import ../checks/node-rust-packages.nix {
-            inherit pkgs;
-            node = self.nixosConfigurations.sim-node.config.skein.staticMesh.package;
-            flake = skeinPkgs.rust.packages.skein-static-mesh;
+            inherit pkgs lib;
+            pairs = {
+              "sim-node's skein-static-mesh" = {
+                node = self.nixosConfigurations.sim-node.config.skein.staticMesh.package;
+                flake = skeinPkgs.rust.packages.skein-static-mesh;
+              };
+              "simhost's skein-sim" = {
+                node = self.nixosConfigurations.simhost.config.skein.simhost.package;
+                flake = skeinPkgs.rust.packages.skein-sim;
+              };
+            };
           };
           eval-disabled = import ../tests/eval/disabled.nix {
             inherit pkgs flakeNixpkgs;

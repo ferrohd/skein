@@ -9,7 +9,8 @@ let
     builtins.toJSON {
       selected = skein.profile.data;
       etsi = skein.profiles.etsi;
-      batmanOption = skein.batman;
+      # The timers alone: the option set also holds the module's packages (ADR-221 item 1).
+      batmanOption = { inherit (skein.batman) origIntervalMs elpIntervalMs; };
       l5 = import ../../lib/profiles-l5.nix;
     }
   );

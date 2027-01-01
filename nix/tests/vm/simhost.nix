@@ -45,6 +45,8 @@ pkgs.testers.runNixOSTest {
     skein.simhost = {
       enable = true;
       inherit radios;
+      # The script stands in for skein-sim, so the test builds no crate (ADR-162).
+      package = null;
     };
   };
 

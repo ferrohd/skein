@@ -3,7 +3,7 @@
 # Eval test (S1.12, ADR-085): a platform module applies to its own platform only. The sim host is a
 # container without Nix daemon and with the dashboard off by default; a node on another platform,
 # a disabled skein module and the reference node get none of that. The static mesh's debug log is
-# for sim nodes only (#278).
+# for sim nodes only (#278). A node boots the kernel modules its package options name (ADR-221).
 {
   pkgs,
   lib,
@@ -114,6 +114,30 @@ let
         sim = true;
         x86Bench = false;
       };
+    }
+    {
+      # ADR-221 item 1: the kernel modules Skein builds are options a host can replace, the
+      # fast-repair patch's route (S5.03, ADR-085 item 7).
+      name = "a node boots the batman-adv and cfg80211 its package options name";
+      got =
+        let
+          standIn = name: pkgs.runCommand "stand-in-${name}" { } "mkdir $out";
+        in
+        lib.sort lib.lessThan (
+          map (package: package.name)
+            (node {
+              skein = {
+                enable = true;
+                platform = "x86-bench";
+                batman.modulePackage = standIn "batman-adv";
+                kernel.cfg80211Package = standIn "cfg80211";
+              };
+            }).boot.extraModulePackages
+        );
+      want = [
+        "stand-in-batman-adv"
+        "stand-in-cfg80211"
+      ];
     }
   ];
 

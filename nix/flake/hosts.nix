@@ -10,12 +10,22 @@
   flakeNixpkgs,
   ...
 }:
+let
+  packages = lib.modules.importApply ../modules/packages.nix { rustInputs = skeinRustInputs; };
+  withPackages = module: {
+    _file = module;
+    imports = [
+      module
+      packages
+    ];
+  };
+in
 {
   flake = {
-    nixosModules = {
-      # With the flake inputs the crates need, so the module builds them from the configuration's own
-      # nixpkgs (ADR-099).
-      skein = lib.modules.importApply ../modules/skein { rustInputs = skeinRustInputs; };
+    # Each with Skein's package scope, built from the configuration's own nixpkgs with the flake inputs the
+    # crates need (ADR-099, ADR-221 item 1): one instance per configuration, whichever of them it imports.
+    nixosModules = lib.mapAttrs (_: withPackages) {
+      skein = ../modules/skein;
       # The kernel alone, for systems that are not Skein nodes (simhost, VM tests).
       linux-skein = ../modules/linux-skein.nix;
       # The pinned batman-adv module and batctl, for systems that are not Skein nodes (simhost, VM tests).
@@ -39,19 +49,13 @@
           self.nixosModules.simhost
           ../../hosts/simhost
           flakeNixpkgs
-          # skein-sim and the system its node containers boot (ADR-098): the module cannot build
-          # either, so the flake passes them. The flake's revision is each run's provenance
-          # (ADR-135), which `nixos-version --json` gives skein-sim; a dirty tree's ends in `-dirty`.
-          (
-            { config, ... }:
-            {
-              skein.simhost = {
-                package = self.packages.${config.nixpkgs.hostPlatform.system}.skein-sim;
-                nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-              };
-              system.configurationRevision = self.rev or self.dirtyRev or null;
-            }
-          )
+          # The system its node containers boot (ADR-098), which the module cannot build, so the
+          # flake passes it. The flake's revision is each run's provenance (ADR-135), which
+          # `nixos-version --json` gives skein-sim; a dirty tree's ends in `-dirty`.
+          {
+            skein.simhost.nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+            system.configurationRevision = self.rev or self.dirtyRev or null;
+          }
         ];
       };
     };
