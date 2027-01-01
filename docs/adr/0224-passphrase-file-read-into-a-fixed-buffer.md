@@ -46,6 +46,10 @@ Owner decisions of 2027-01-01 (`risk:high`): the strict audit's five `risk:high`
   32-byte stack buffer, and on its growth policy.
 - **`arrayvec::ArrayVec`:** it cannot be filled from `Read` without a temporary on the stack or an `unsafe` `set_len`.
 - **Reading the rest to count it:** unbounded time for a count nothing shows (`MissingItemKind` drops the problem).
+- **A runtime proof of the wipe by a test allocator in its own test binary:** a `#[global_allocator]` that checks all
+  66 bytes in `dealloc`, before any allocator touches them, would hold under every allocator, but `GlobalAlloc` is an
+  `unsafe` trait, which AGENTS.md allows only in FFI wrappers. The compile-time pin proves the decision, and zeroize's
+  guarantee the wipe.
 
 ## Consequences
 - skein-passphrase: `FileContent`, `read` returning it, `PassphraseError::TooLong`; its `AGENTS.md`. skein-config:
