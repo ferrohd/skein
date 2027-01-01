@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rstest::rstest;
-use skein_common::testing::secs;
+use skein_common::testing::{assert_text_forms, secs};
 use tokio::runtime::Handle;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -65,7 +65,7 @@ fn spawn_ending_after_the_stop(
 }
 
 /// What an end says: its kind, its message and its source's.
-fn said(end: &TaskEnd) -> (&'static str, String, Option<String>) {
+fn said(end: &TaskEnd) -> (TaskEndKind, String, Option<String>) {
     let source = std::error::Error::source(end).map(ToString::to_string);
     (end.kind(), end.to_string(), source)
 }
@@ -73,16 +73,21 @@ fn said(end: &TaskEnd) -> (&'static str, String, Option<String>) {
 #[rstest]
 #[case::returned(
     End::Returns,
-    "task-returned",
+    TaskEndKind::Returned,
     "task reader returned before the stop",
     None
 )]
-#[case::failed(End::Fails, "task-failed", "task reader failed", Some("bus gone"))]
-#[case::panicked(End::Panics, "task-panicked", "task reader panicked: boom", None)]
+#[case::failed(
+    End::Fails,
+    TaskEndKind::Failed,
+    "task reader failed",
+    Some("bus gone")
+)]
+#[case::panicked(End::Panics, TaskEndKind::Panicked, "task reader panicked: boom", None)]
 #[tokio::test(start_paused = true)]
 async fn a_task_that_ends_before_the_stop_is_reported_with_its_name(
     #[case] end: End,
-    #[case] kind: &str,
+    #[case] kind: TaskEndKind,
     #[case] message: &str,
     #[case] source: Option<&str>,
 ) {
@@ -109,7 +114,7 @@ async fn a_task_end_is_not_lost_when_its_wait_is_dropped() {
         timeout(secs(1.0), supervisor.ended()).await.is_err(),
         "not yet"
     );
-    assert_eq!(supervisor.ended().await.kind(), "task-failed");
+    assert_eq!(supervisor.ended().await.kind(), TaskEndKind::Failed);
     assert_eq!(start.elapsed(), secs(2.0));
 }
 
@@ -132,11 +137,11 @@ async fn healthy_while_every_task_runs() {
 }
 
 #[rstest]
-#[case::returned(End::Returns, "task-returned")]
-#[case::failed(End::Fails, "task-failed")]
-#[case::panicked(End::Panics, "task-panicked")]
+#[case::returned(End::Returns, TaskEndKind::Returned)]
+#[case::failed(End::Fails, TaskEndKind::Failed)]
+#[case::panicked(End::Panics, TaskEndKind::Panicked)]
 #[tokio::test(start_paused = true)]
-async fn not_healthy_once_a_task_has_ended(#[case] end: End, #[case] kind: &str) {
+async fn not_healthy_once_a_task_has_ended(#[case] end: End, #[case] kind: TaskEndKind) {
     let mut supervisor = Supervisor::new();
     spawn_ending_after_the_stop(&mut supervisor, SERVER, End::Returns, Duration::ZERO);
     spawn_ending(&mut supervisor, READER, end, secs(1.0));
@@ -156,7 +161,7 @@ async fn the_first_failure_stays_reported_to_every_later_ask() {
     spawn_ending(&mut supervisor, SERVER, End::Fails, secs(2.0));
     sleep(secs(3.0)).await;
     let first = |ended: Result<(), TaskEnd>| ended.map_err(|e| (e.task(), e.kind()));
-    let reader = Err((READER, "task-panicked"));
+    let reader = Err((READER, TaskEndKind::Panicked));
     assert_eq!(
         first(supervisor.healthy().map(drop)),
         reader,
@@ -169,7 +174,10 @@ async fn the_first_failure_stays_reported_to_every_later_ask() {
     );
     let start = Instant::now();
     let ended = supervisor.ended().await;
-    assert_eq!((ended.task(), ended.kind()), (READER, "task-panicked"));
+    assert_eq!(
+        (ended.task(), ended.kind()),
+        (READER, TaskEndKind::Panicked)
+    );
     assert_eq!(start.elapsed(), Duration::ZERO, "at once");
 }
 
@@ -194,7 +202,13 @@ async fn the_drain_reports_each_task_that_fails_or_panics_after_the_stop() {
         panic!("two tasks failed");
     };
     let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
-    assert_eq!(ends, [(READER, "task-failed"), (SERVER, "task-panicked")]);
+    assert_eq!(
+        ends,
+        [
+            (READER, TaskEndKind::Failed),
+            (SERVER, TaskEndKind::Panicked)
+        ]
+    );
 }
 
 /// Sets its flag when dropped.
@@ -223,25 +237,35 @@ async fn dropping_the_supervisor_aborts_its_tasks() {
 }
 
 #[rstest]
-#[case::returned(TaskEnd::Returned { task: READER }, "task-returned", "task reader returned before the stop")]
+#[case::returned(TaskEnd::Returned { task: READER }, TaskEndKind::Returned, "task reader returned before the stop")]
 #[case::failed(
     TaskEnd::Failed { task: READER, error: Arc::new(io::Error::other("bus gone")) },
-    "task-failed",
+    TaskEndKind::Failed,
     "task reader failed"
 )]
 #[case::panicked(
     TaskEnd::Panicked { task: READER, message: PanicMessage::of(Box::new("boom")) },
-    "task-panicked",
+    TaskEndKind::Panicked,
     "task reader panicked: boom"
 )]
-#[case::aborted(TaskEnd::Aborted { task: READER }, "task-aborted", "task reader was aborted")]
+#[case::aborted(TaskEnd::Aborted { task: READER }, TaskEndKind::Aborted, "task reader was aborted")]
 fn each_task_end_has_its_kind_and_says_which_task(
     #[case] end: TaskEnd,
-    #[case] kind: &str,
+    #[case] kind: TaskEndKind,
     #[case] message: &str,
 ) {
     assert_eq!(
         (end.task(), end.kind(), end.to_string()),
         (READER, kind, message.to_owned())
     );
+}
+
+#[test]
+fn task_end_kinds_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<TaskEndKind>(&[
+        "task-returned",
+        "task-failed",
+        "task-panicked",
+        "task-aborted",
+    ]);
 }

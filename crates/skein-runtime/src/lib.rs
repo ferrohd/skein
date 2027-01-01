@@ -38,10 +38,10 @@ mod task;
 pub mod testing;
 mod watchdog;
 
-pub use daemon::{Daemon, Exit, HasKind, MainEnd, Outcome, run};
-pub use notify::{Notice, Notifier, NotifyError, SdNotify};
+pub use daemon::{Daemon, Exit, MainEnd, Outcome, run};
+pub use notify::{Notice, Notifier, NotifyError, NotifyErrorKind, SdNotify};
 pub use stop::Stop;
 pub(crate) use supervisor::Healthy;
-pub use supervisor::{Drained, Supervisor, TaskEnd};
+pub use supervisor::{Drained, Supervisor, TaskEnd, TaskEndKind};
 pub use task::{Ended, PanicMessage, Task, TaskName};
 pub use watchdog::{Pinged, WatchdogTimeout};

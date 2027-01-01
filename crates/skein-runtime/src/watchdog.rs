@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use skein_common::error::ErrorChain;
+use skein_common::error::{ErrorChain, HasKind as _};
 use tokio::time::Instant;
 use tracing::warn;
 
@@ -103,7 +103,7 @@ impl<N: Notifier> Watchdog<N> {
             Ok(()) => Pinged::Sent { next },
             Err(error) => {
                 warn!(
-                    kind = error.kind(),
+                    kind = %error.kind(),
                     error = %ErrorChain(&error),
                     "no WATCHDOG=1: systemd's watchdog decides if it recurs"
                 );

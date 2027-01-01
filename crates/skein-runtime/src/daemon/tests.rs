@@ -15,8 +15,8 @@ use thiserror::Error;
 use tokio::time::{sleep, sleep_until};
 
 use super::*;
-use crate::TaskName;
 use crate::testing::{self, FailingNotifier, RecordingNotifier};
+use crate::{NotifyErrorKind, TaskEndKind, TaskName};
 
 const READER: TaskName = TaskName::new("reader");
 
@@ -98,11 +98,11 @@ fn notices(notifier: &RecordingNotifier, start: Instant) -> Vec<(Duration, Notic
 }
 
 #[rstest]
-#[case::returned(End::Returns, "task-returned")]
-#[case::failed(End::Fails, "task-failed")]
-#[case::panicked(End::Panics, "task-panicked")]
+#[case::returned(End::Returns, TaskEndKind::Returned)]
+#[case::failed(End::Fails, TaskEndKind::Failed)]
+#[case::panicked(End::Panics, TaskEndKind::Panicked)]
 #[tokio::test(start_paused = true)]
-async fn no_ping_once_a_task_has_ended(#[case] end: End, #[case] kind: &str) {
+async fn no_ping_once_a_task_has_ended(#[case] end: End, #[case] kind: TaskEndKind) {
     let start = Instant::now();
     let notifier = RecordingNotifier::default();
     let mut daemon = testing::daemon(notifier.clone(), Some(secs(10.0)).into());
@@ -154,11 +154,11 @@ async fn a_main_loop_whose_pings_all_fail_runs_until_the_stop() {
 }
 
 #[rstest]
-#[case::returned(End::Returns, "task-returned")]
-#[case::failed(End::Fails, "task-failed")]
-#[case::panicked(End::Panics, "task-panicked")]
+#[case::returned(End::Returns, TaskEndKind::Returned)]
+#[case::failed(End::Fails, TaskEndKind::Failed)]
+#[case::panicked(End::Panics, TaskEndKind::Panicked)]
 #[tokio::test(start_paused = true)]
-async fn a_task_end_stays_a_failure_when_pings_fail(#[case] end: End, #[case] kind: &str) {
+async fn a_task_end_stays_a_failure_when_pings_fail(#[case] end: End, #[case] kind: TaskEndKind) {
     let mut daemon = testing::daemon(FailingNotifier, Some(secs(10.0)).into());
     spawn_ending(&mut daemon, end, secs(1.0));
     let unsent = daemon.ping(Instant::now());
@@ -231,7 +231,7 @@ async fn a_task_end_stops_the_daemon_with_a_failure() {
     let MainEnd::Failed(LoopError::Task(end)) = &outcome.main else {
         panic!("the task's end: {:?}", outcome.main);
     };
-    assert_eq!((end.task(), end.kind()), (READER, "task-panicked"));
+    assert_eq!((end.task(), end.kind()), (READER, TaskEndKind::Panicked));
     assert_eq!(outcome.exit(), Exit::Failure);
     assert_eq!(
         notices(&notifier, start),
@@ -272,7 +272,7 @@ async fn a_drain_with_a_failure_is_a_failure() {
         panic!("the task failed in the drain");
     };
     let kinds: Vec<_> = failed.iter().map(TaskEnd::kind).collect();
-    assert_eq!(kinds, ["task-failed"]);
+    assert_eq!(kinds, [TaskEndKind::Failed]);
     assert_eq!(outcome.exit(), Exit::Failure);
 }
 
@@ -301,4 +301,32 @@ fn failed_drain() -> Drained {
 #[test]
 fn notices_print_as_their_datagrams_assignments_and_parse_back() {
     skein_common::testing::assert_text_forms::<Notice>(&["READY=1", "STOPPING=1", "WATCHDOG=1"]);
+}
+
+#[test]
+fn notify_error_kinds_print_as_their_labels_and_parse_back() {
+    skein_common::testing::assert_text_forms::<NotifyErrorKind>(&[
+        "notify-ready",
+        "notify-stopping",
+        "notify-watchdog",
+    ]);
+}
+
+#[test]
+fn runs_own_failures_print_as_their_labels_and_parse_back() {
+    skein_common::testing::assert_text_forms::<RunFailure>(&[
+        "panic",
+        "runtime",
+        "signal",
+        "main-returned",
+    ]);
+}
+
+#[rstest]
+#[case::ready(Notice::Ready, NotifyErrorKind::Ready)]
+#[case::stopping(Notice::Stopping, NotifyErrorKind::Stopping)]
+#[case::watchdog(Notice::Watchdog, NotifyErrorKind::Watchdog)]
+fn a_notice_that_fails_is_its_errors_kind(#[case] notice: Notice, #[case] kind: NotifyErrorKind) {
+    let error = NotifyError::new(notice, io::Error::from(io::ErrorKind::ConnectionRefused));
+    assert_eq!(error.kind(), kind);
 }

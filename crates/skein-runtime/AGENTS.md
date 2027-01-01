@@ -34,3 +34,6 @@ ADR-192, ADR-206). The Unix-socket HTTP server and client and the Prometheus hel
 - At SIGTERM or SIGINT the daemon sends `STOPPING=1`, requests the stop and drains every task, however long its
   cleanup takes: the unit's `TimeoutStopSec` bounds it, no constant here (ADR-206). The exit status is a success only
   for that stop with a clean drain.
+- Every public error implements `skein_common::error::HasKind`: its `kind()` is an enum with a text form (strum, the
+  error's `EnumDiscriminants` where it has variants) and `kind()` an exhaustive match, so a counter lists every kind
+  from the start (ADR-216). `run`'s own failures (panic, runtime, signal, main-returned) are `RunFailure`.
