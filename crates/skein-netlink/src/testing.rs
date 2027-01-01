@@ -11,7 +11,9 @@ use std::io;
 use skein_common::radio::{Band, IfIndex};
 
 use super::{NetlinkError, NetlinkSocket};
-pub use crate::genl::testing::{changed, emitted, header, recorded, recorded_bytes, reply_of};
+pub use crate::genl::testing::{
+    changed, emitted, header, header_of, recorded, recorded_bytes, reply_of,
+};
 use crate::nl80211::{Channel, Interface};
 
 /// The error of a socket of `socket` that could not be opened, with `error` as its source: for the

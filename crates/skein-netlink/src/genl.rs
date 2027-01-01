@@ -11,7 +11,6 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use futures::StreamExt as _;
-use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
     DecodeError, DefaultNla, DoneMessage, EmitWriter, Emitable, EncodeError, ErrorMessage,
     NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload, Parseable,
@@ -22,7 +21,7 @@ use skein_common::identity::MacAddress;
 
 pub(crate) use self::reply::Reader;
 pub use self::reply::{ReplyError, ReplyErrorKind};
-use crate::{NetlinkError, errno};
+use crate::{GenericHandle, NetlinkError, errno};
 
 mod reply;
 
@@ -333,10 +332,11 @@ impl<D: Dump> fmt::Debug for Replies<D> {
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump or ended it with an error, and
 /// [`NetlinkError::Exchange`] if the request could not be sent or a reply received.
-pub async fn dump<D: Dump>(handle: &GenetlinkHandle, dump: &D) -> Result<Replies<D>, NetlinkError> {
-    let mut message = NetlinkMessage::from(GenlMessage::from_payload(dump.request()));
+pub async fn dump<D: Dump>(handle: &GenericHandle, dump: &D) -> Result<Replies<D>, NetlinkError> {
+    let mut message = NetlinkMessage::from(GenlMessage::from_payload(Payload(dump.request())));
     message.header.flags = NLM_F_REQUEST | NLM_F_DUMP;
     let mut replies = handle
+        .genetlink()
         .request(message)
         .await
         .map_err(NetlinkError::genetlink)?;
@@ -360,10 +360,10 @@ pub async fn dump<D: Dump>(handle: &GenetlinkHandle, dump: &D) -> Result<Replies
     reason = "netlink-packet-core's payload grows with the protocol: any other is no reply"
 )]
 fn dumped<F>(
-    payload: NetlinkPayload<GenlMessage<Message<F>>>,
+    payload: NetlinkPayload<GenlMessage<Payload<F>>>,
 ) -> Result<Option<Message<F>>, NetlinkError> {
     match payload {
-        NetlinkPayload::InnerMessage(genl) => Ok(Some(genl.payload)),
+        NetlinkPayload::InnerMessage(genl) => Ok(Some(genl.payload.0)),
         NetlinkPayload::Error(error) if !error.is_ack() => Err(NetlinkError::nack(&error)),
         NetlinkPayload::Done(DoneMessage {
             code: Some(code), ..
@@ -372,13 +372,19 @@ fn dumped<F>(
     }
 }
 
-impl<F: Family> GenlFamily for Message<F> {
+/// A message as netlink-packet-generic carries it, as a generic netlink message's payload: the
+/// crate's alone, so that netlink-packet-generic's and netlink-packet-core's traits are no part of
+/// [`Message`]'s API.
+#[derive(Debug)]
+pub(crate) struct Payload<F>(pub(crate) Message<F>);
+
+impl<F: Family> GenlFamily for Payload<F> {
     fn family_name() -> &'static str {
         F::NAME
     }
 
     fn command(&self) -> u8 {
-        self.command
+        self.0.command
     }
 
     fn outbound_version() -> u8 {
@@ -386,15 +392,18 @@ impl<F: Family> GenlFamily for Message<F> {
     }
 }
 
-impl<F> Emitable for Message<F> {
+impl<F> Emitable for Payload<F> {
     fn emit_value(&self, out: &mut EmitWriter<'_>) -> Result<(), EncodeError> {
-        self.attributes.as_slice().emit_nested(out)
+        self.0.attributes.as_slice().emit_nested(out)
     }
 }
 
-impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
+impl<F> ParseableParametrized<[u8], GenlHeader> for Payload<F> {
     fn parse_with_param(buffer: &[u8], header: GenlHeader) -> Result<Self, DecodeError> {
-        Ok(Self::from_parts(header.cmd, attributes_of(buffer)?))
+        Ok(Self(Message::from_parts(
+            header.cmd,
+            attributes_of(buffer)?,
+        )))
     }
 }
 
@@ -411,12 +420,13 @@ fn attributes_of(bytes: &[u8]) -> Result<Vec<DefaultNla>, DecodeError> {
 /// could not be sent or its acknowledgement received, and [`NetlinkError::NoReply`] if the kernel
 /// acknowledged nothing.
 pub async fn acknowledged<F: Family>(
-    handle: &GenetlinkHandle,
+    handle: &GenericHandle,
     request: Message<F>,
 ) -> Result<u32, NetlinkError> {
-    let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
+    let mut message = NetlinkMessage::from(GenlMessage::from_payload(Payload(request)));
     message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
     let mut replies = handle
+        .genetlink()
         .request(message)
         .await
         .map_err(NetlinkError::genetlink)?;

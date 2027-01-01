@@ -11,19 +11,17 @@ use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::str::FromStr;
 
 use futures::TryStreamExt as _;
-use genetlink::GenetlinkHandle;
 use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Khz, TxLevel};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use wl_nl80211::{
-    Nl80211Attr, Nl80211BandAttr, Nl80211Frequency, Nl80211FrequencyAttr, Nl80211Handle,
-    Nl80211Message,
+    Nl80211Attr, Nl80211BandAttr, Nl80211Frequency, Nl80211FrequencyAttr, Nl80211Message,
 };
 
-use crate::NetlinkError;
 use crate::genl::{Attribute, AttributeType, Command, Family, Message, acknowledged};
+use crate::{GenericHandle, NetlinkError};
 
 /// nl80211's generic netlink family and its version (`nl80211_fam`).
 const NL80211_FAMILY: &str = "nl80211";
@@ -54,8 +52,9 @@ impl FromStr for Wiphy {
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Exchange`] if
 /// wl-nl80211 could not send it or decode a reply.
-pub async fn wiphy_dump(handle: &Nl80211Handle, wiphy: Wiphy) -> Result<WiphyDump, NetlinkError> {
+pub async fn wiphy_dump(handle: &GenericHandle, wiphy: Wiphy) -> Result<WiphyDump, NetlinkError> {
     let messages = handle
+        .nl80211()
         .wiphy()
         .get()
         .wiphy_index(wiphy.0)
@@ -210,7 +209,7 @@ impl Family for Nl80211 {
 /// # Errors
 /// As [`acknowledged`]'s.
 pub async fn move_wiphy(
-    handle: &GenetlinkHandle,
+    handle: &GenericHandle,
     wiphy: Wiphy,
     netns: BorrowedFd<'_>,
 ) -> Result<(), NetlinkError> {

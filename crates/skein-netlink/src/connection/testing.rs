@@ -8,18 +8,31 @@ use std::future::Future;
 
 use tokio_util::task::AbortOnDropHandle;
 
-use super::Connection;
+use super::{Connection, Rtnetlink, Task};
 
-impl<H> Connection<H> {
-    /// A connection whose task is `task`, not a socket's: for the tests that watch when the task
-    /// ends (feature `test-util`).
+impl Task {
+    /// A task that runs `work`, not a socket's connection.
     ///
     /// # Panics
     /// Outside a Tokio runtime, whose task it spawns.
-    pub fn stand_in(handle: H, task: impl Future<Output = ()> + Send + 'static) -> Self {
+    pub(crate) fn stand_in(work: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self(AbortOnDropHandle::new(tokio::spawn(work)))
+    }
+}
+
+impl Connection<Rtnetlink> {
+    /// An rtnetlink connection of `handle` whose task is `task`, not the socket's: for the tests
+    /// that watch when the task ends (feature `test-util`).
+    ///
+    /// # Panics
+    /// Outside a Tokio runtime, whose task it spawns.
+    pub fn stand_in(
+        handle: rtnetlink::Handle,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) -> Self {
         Self {
             handle,
-            task: AbortOnDropHandle::new(tokio::spawn(task)),
+            task: Task::stand_in(task),
         }
     }
 }

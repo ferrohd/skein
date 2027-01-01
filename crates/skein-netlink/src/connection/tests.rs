@@ -10,28 +10,28 @@ use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use super::*;
 
-/// A stand-in connection that runs until aborted, and the receiver that sees its task gone: its
+/// A stand-in connection's task that runs until aborted, and the receiver that sees it gone: its
 /// sender goes with the task's future.
-fn until_aborted() -> (Connection<()>, oneshot::Receiver<()>) {
+fn until_aborted() -> (Task, oneshot::Receiver<()>) {
     let (alive, gone) = oneshot::channel::<()>();
-    let task = async move {
+    let work = async move {
         let _alive = alive;
         future::pending::<()>().await;
     };
-    (Connection::stand_in((), task), gone)
+    (Task::stand_in(work), gone)
 }
 
 #[tokio::test]
 async fn a_closed_connections_task_is_gone_once_close_returns() {
-    let (connection, mut gone) = until_aborted();
-    connection.close().await.expect("closed");
+    let (task, mut gone) = until_aborted();
+    task.close().await.expect("closed");
     assert_eq!(gone.try_recv(), Err(TryRecvError::Closed));
 }
 
 #[tokio::test]
 async fn a_dropped_connections_task_goes_once_the_runtime_runs() {
-    let (connection, mut gone) = until_aborted();
-    drop(connection);
+    let (task, mut gone) = until_aborted();
+    drop(task);
     // The drop only schedules the abort.
     tokio::task::yield_now().await;
     assert_eq!(gone.try_recv(), Err(TryRecvError::Closed));

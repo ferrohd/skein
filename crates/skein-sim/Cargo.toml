@@ -23,12 +23,9 @@ clap.workspace = true
 csv.workspace = true
 ctr = { workspace = true, features = ["zeroize"] }
 futures.workspace = true
-genetlink.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 jiff = { workspace = true, features = ["serde"] }
-netlink-packet-core.workspace = true
-netlink-packet-generic.workspace = true
 # `net`: a TLS session's TCP_MAXSEG (S2.10c).
 nix = { workspace = true, features = ["fs", "mount", "net", "sched"] }
 plotters = { workspace = true, features = ["line_series", "svg_backend"] }
@@ -66,7 +63,6 @@ tokio-util.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
-wl-nl80211.workspace = true
 zbus.workspace = true
 zeroize.workspace = true
 zerocopy.workspace = true
