@@ -17,7 +17,16 @@
     "outcome": "unconverged",
     "bands": {
       "mesh24": {
-        "settled": "runs"
+        "actions": [
+          {
+            "action": "set-tx-power",
+            "reason": "before-start"
+          },
+          {
+            "action": "start",
+            "reason": "not-started"
+          }
+        ]
       },
       "mesh5": {
         "actions": [
@@ -27,7 +36,7 @@
           },
           {
             "action": "start",
-            "reason": "unit-stopped"
+            "reason": "not-started"
           }
         ]
       }

@@ -40,8 +40,9 @@ use skein_config::{
     MissingItemKind, NodeConfig, PlanMesh,
 };
 use skein_radio_core::{
-    BandAction, BandActionKind, Bands, CreateInterfaceReasonKind, Outcome, OutcomeKind,
-    RegdomainReasonKind, SettledKind, StartReasonKind, StopReasonKind, TxPowerReasonKind,
+    BandAction, BandActionKind, Bands, CoverageClassReasonKind, CreateInterfaceReasonKind,
+    Ipv6OffReasonKind, MeshNolearnReasonKind, Outcome, OutcomeKind, RegdomainReasonKind,
+    SettledKind, StartReasonKind, StopReasonKind, TxPowerReasonKind,
 };
 use strum::VariantArray;
 use thiserror::Error;
@@ -613,8 +614,9 @@ fn runs_after(first: BandActionKind, then: BandActionKind) -> bool {
 
 /// One action of a band's plan, as skein-radio-core's kinds (ADR-198): its [`BandActionKind`], and
 /// the kind of its reason from that action's own reason enum, so a reason is always one of its
-/// action's. What the action sets and the data of its reason (a level, a regdomain, the changed
-/// parts) are not carried. The variants are in the order the shell runs them, as the core's.
+/// action's. What the action sets and the data of its reason (a level, a regdomain, a coverage
+/// class, the changed parts) are not carried. The variants are in the order the shell runs them,
+/// as the core's.
 ///
 /// In JSON, `{"action": …, "reason": …}`, their text forms; parsing refuses a reason that is not
 /// one of its action's.
@@ -625,12 +627,18 @@ pub enum Action {
     Stop(StopReasonKind),
     /// `set-regdomain` (05 §5.2 step 2).
     SetRegdomain(RegdomainReasonKind),
+    /// `set-coverage-class` (04 §4.2, ADR-210).
+    SetCoverageClass(CoverageClassReasonKind),
     /// `create-interface` (ADR-196).
     CreateInterface(CreateInterfaceReasonKind),
+    /// `ipv6-off` (ADR-180 item 3, ADR-210).
+    Ipv6Off(Ipv6OffReasonKind),
     /// `set-tx-power` (05 §5.2 step 4, ADR-193).
     SetTxPower(TxPowerReasonKind),
     /// `start` (05 §5.2 step 5; ADR-196 item 5).
     Start(StartReasonKind),
+    /// `set-mesh-nolearn` (04 §4.2, ADR-210), after the join.
+    SetMeshNolearn(MeshNolearnReasonKind),
 }
 
 impl Action {
@@ -640,9 +648,12 @@ impl Action {
         match self {
             Self::Stop(_) => BandActionKind::Stop,
             Self::SetRegdomain(_) => BandActionKind::SetRegdomain,
+            Self::SetCoverageClass(_) => BandActionKind::SetCoverageClass,
             Self::CreateInterface(_) => BandActionKind::CreateInterface,
+            Self::Ipv6Off(_) => BandActionKind::Ipv6Off,
             Self::SetTxPower(_) => BandActionKind::SetTxPower,
             Self::Start(_) => BandActionKind::Start,
+            Self::SetMeshNolearn(_) => BandActionKind::SetMeshNolearn,
         }
     }
 
@@ -651,9 +662,12 @@ impl Action {
         match self {
             Self::Stop(reason) => reason.into(),
             Self::SetRegdomain(reason) => reason.into(),
+            Self::SetCoverageClass(reason) => reason.into(),
             Self::CreateInterface(reason) => reason.into(),
+            Self::Ipv6Off(reason) => reason.into(),
             Self::SetTxPower(reason) => reason.into(),
             Self::Start(reason) => reason.into(),
+            Self::SetMeshNolearn(reason) => reason.into(),
         }
     }
 }
@@ -663,9 +677,12 @@ impl<P> From<&BandAction<P>> for Action {
         match action {
             BandAction::Stop { reason, .. } => Self::Stop(reason.kind()),
             BandAction::SetRegdomain { reason, .. } => Self::SetRegdomain(reason.kind()),
+            BandAction::SetCoverageClass { reason, .. } => Self::SetCoverageClass(reason.kind()),
             BandAction::CreateInterface { reason, .. } => Self::CreateInterface(reason.kind()),
+            BandAction::Ipv6Off { reason, .. } => Self::Ipv6Off(reason.kind()),
             BandAction::SetTxPower { reason, .. } => Self::SetTxPower(reason.kind()),
             BandAction::Start { reason, .. } => Self::Start(reason.kind()),
+            BandAction::SetMeshNolearn { reason, .. } => Self::SetMeshNolearn(reason.kind()),
         }
     }
 }

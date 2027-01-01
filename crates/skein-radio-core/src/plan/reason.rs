@@ -10,7 +10,7 @@ use std::fmt;
 
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
-use skein_common::radio::{Regdomain, TxLevel};
+use skein_common::radio::{CoverageClass, Regdomain, TxLevel};
 use skein_config::DownReason;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
@@ -179,8 +179,120 @@ impl fmt::Display for CreateInterfaceReason {
     }
 }
 
-/// Why a band is started.
-#[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
+/// Why IPv6 is turned off on a band's interface (ADR-180 items 3 and 9, ADR-210): before the band
+/// starts on it, in an earlier plan, so the interface never comes up with IPv6, and whenever it is
+/// read on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(Ipv6OffReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of an [`Ipv6OffReason`]. The text form is its label."
+)]
+pub enum Ipv6OffReason {
+    /// The interface is created in the same plan, and a new interface has IPv6 on.
+    #[strum_discriminants(strum(to_string = "new-interface"))]
+    NewInterface,
+    /// The interface's IPv6 is read on.
+    #[strum_discriminants(strum(to_string = "read-on"))]
+    ReadOn,
+    /// The band starts on an interface whose IPv6 is unread.
+    #[strum_discriminants(strum(to_string = "unread"))]
+    Unread,
+}
+
+impl Ipv6OffReason {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(self) -> Ipv6OffReasonKind {
+        self.into()
+    }
+}
+
+impl TextForm for Ipv6OffReasonKind {
+    const WHAT: &'static str = "IPv6-off reason";
+}
+
+impl fmt::Display for Ipv6OffReason {
+    /// Its label.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.kind())
+    }
+}
+
+/// Why a band's card is set the node's coverage class (04 §4.2, ADR-210).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(CoverageClassReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`CoverageClassReason`]. The text form is its label."
+)]
+pub enum CoverageClassReason {
+    /// The card reports this class, and the node's distance gives another.
+    #[strum_discriminants(strum(to_string = "read-back-differs"))]
+    ReadBack(CoverageClass),
+}
+
+impl CoverageClassReason {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(self) -> CoverageClassReasonKind {
+        self.into()
+    }
+}
+
+impl TextForm for CoverageClassReasonKind {
+    const WHAT: &'static str = "coverage-class reason";
+}
+
+impl fmt::Display for CoverageClassReason {
+    /// Its label, with the class read back.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind();
+        match self {
+            Self::ReadBack(class) => write!(f, "{kind} ({class})"),
+        }
+    }
+}
+
+/// Why a band's `mesh_nolearn` is set (04 §4.2, ADR-063, ADR-210): after the join, as the kernel
+/// refuses it before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(MeshNolearnReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`MeshNolearnReason`]. The text form is its label."
+)]
+pub enum MeshNolearnReason {
+    /// The band has joined, and its `mesh_nolearn` is read off.
+    #[strum_discriminants(strum(to_string = "read-off"))]
+    ReadOff,
+}
+
+impl MeshNolearnReason {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(self) -> MeshNolearnReasonKind {
+        self.into()
+    }
+}
+
+impl TextForm for MeshNolearnReasonKind {
+    const WHAT: &'static str = "mesh-nolearn reason";
+}
+
+impl fmt::Display for MeshNolearnReason {
+    /// Its label.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.kind())
+    }
+}
+
+/// Why a band is started. A start never shares a plan with a stop or a new interface: it waits
+/// for IPv6 to be read off on the interface (ADR-180 item 9), a trigger after it was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(StartReasonKind),
     derive(Display, EnumString, IntoStaticStr, VariantArray),
@@ -188,31 +300,22 @@ impl fmt::Display for CreateInterfaceReason {
     doc = "The kind of a [`StartReason`]. The text form is its label."
 )]
 pub enum StartReason {
-    /// radiod has not started it: since radiod started, or since it was stopped (a mounting
-    /// change to `ground` on `mesh5`, 05 §5.3).
+    /// radiod created its interface and has not started it on it: a new band, or one stopped or
+    /// given a new interface for a changed plan, an interface radiod had no record of, or one
+    /// gone (05 §5.2's drift, §5.3).
     #[strum_discriminants(strum(to_string = "not-started"))]
     NotStarted,
-    /// radiod started it, and its interface is gone (a driver reload, 05 §5.2's drift).
-    #[strum_discriminants(strum(to_string = "interface-gone"))]
-    InterfaceGone,
     /// radiod started it, its interface is there (or unread), and its unit is read `inactive` or
     /// `failed`: its `wpa_supplicant` ended, crashed or was stopped from outside, so the band does
     /// not run (ADR-196 item 5).
     #[strum_discriminants(strum(to_string = "unit-stopped"))]
     UnitStopped,
-    /// It was stopped before, in the same plan, as the desired plan differs in these parts.
-    #[strum_discriminants(strum(to_string = "plan-changed"))]
-    Changed(Changes),
-    /// It was stopped before, in the same plan, as radiod had no record of starting it and the
-    /// shell did not adopt it (ADR-191).
-    #[strum_discriminants(strum(to_string = "unrecorded"))]
-    Unrecorded,
 }
 
 impl StartReason {
     /// Its kind, whose text form is its label.
     #[must_use]
-    pub fn kind(&self) -> StartReasonKind {
+    pub fn kind(self) -> StartReasonKind {
         self.into()
     }
 }
@@ -222,15 +325,9 @@ impl TextForm for StartReasonKind {
 }
 
 impl fmt::Display for StartReason {
-    /// Its label, with the changed parts.
+    /// Its label.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = self.kind();
-        match self {
-            Self::Changed(changes) => write!(f, "{kind} ({changes})"),
-            Self::NotStarted | Self::InterfaceGone | Self::UnitStopped | Self::Unrecorded => {
-                write!(f, "{kind}")
-            }
-        }
+        write!(f, "{}", self.kind())
     }
 }
 
@@ -331,8 +428,8 @@ impl fmt::Display for RegdomainReason {
     doc = "The kind of a [`Settled`]. The text form is its label."
 )]
 pub enum Settled {
-    /// It runs with the desired plan and TX power, as far as the readings and radiod's record
-    /// show.
+    /// It runs with the desired plan and TX power, IPv6 off, `mesh_nolearn` on and the node's
+    /// coverage class, as far as the readings and radiod's record show.
     #[strum_discriminants(strum(to_string = "runs"))]
     Runs,
     /// Its verdict keeps it down, and it is down.

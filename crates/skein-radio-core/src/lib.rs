@@ -36,14 +36,15 @@ mod wake;
 
 pub use desired::Desired;
 pub use observed::{
-    Adopted, Adoption, Applied, MayRun, MeshLink, Observation, Observed, ObservedBand, Reading,
-    Readings, UnitState,
+    Adopted, Adoption, Applied, Coverage, Ipv6, Ipv6Off, MayRun, MeshLink, MeshNolearn,
+    Observation, Observed, ObservedBand, Reading, Readings, UnitState,
 };
 pub use plan::{
-    BandAction, BandActionKind, BandSteps, Bands, Changes, CreateInterfaceReason,
-    CreateInterfaceReasonKind, Plan, PlanChange, RegdomainReason, RegdomainReasonKind, Settled,
-    SettledKind, StartReason, StartReasonKind, StopReason, StopReasonKind, TxPowerReason,
-    TxPowerReasonKind, plan,
+    BandAction, BandActionKind, BandSteps, Bands, Changes, CoverageClassReason,
+    CoverageClassReasonKind, CreateInterfaceReason, CreateInterfaceReasonKind, Ipv6OffReason,
+    Ipv6OffReasonKind, MeshNolearnReason, MeshNolearnReasonKind, Plan, PlanChange, RegdomainReason,
+    RegdomainReasonKind, Settled, SettledKind, StartReason, StartReasonKind, StopReason,
+    StopReasonKind, TxPowerReason, TxPowerReasonKind, plan,
 };
 pub use ran::{BandResult, Failure, NoSuchAction, Ran};
 pub use reconciler::{BandStatus, Command, Input, Outcome, OutcomeKind, RadioCore, Status, Step};

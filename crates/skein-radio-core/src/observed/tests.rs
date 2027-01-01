@@ -61,6 +61,7 @@ fn action(act: Act) -> BandAction<&'static str> {
         },
         Act::Start(plan) => BandAction::Start {
             plan,
+            ipv6_off: Ipv6Off::read(testing::INTERFACE),
             reason: StartReason::NotStarted,
         },
     }

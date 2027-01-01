@@ -27,32 +27,32 @@
             "reason": "read-back-differs"
           },
           {
+            "action": "set-coverage-class",
+            "reason": "read-back-differs"
+          },
+          {
             "action": "create-interface",
             "reason": "not-present"
           },
           {
-            "action": "set-tx-power",
-            "reason": "before-start"
-          },
-          {
-            "action": "start",
-            "reason": "not-started"
+            "action": "ipv6-off",
+            "reason": "new-interface"
           }
         ]
       },
       "mesh5": {
         "actions": [
           {
+            "action": "set-coverage-class",
+            "reason": "read-back-differs"
+          },
+          {
             "action": "create-interface",
             "reason": "not-present"
           },
           {
-            "action": "set-tx-power",
-            "reason": "before-start"
-          },
-          {
-            "action": "start",
-            "reason": "not-started"
+            "action": "ipv6-off",
+            "reason": "new-interface"
           }
         ]
       }

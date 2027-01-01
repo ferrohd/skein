@@ -191,9 +191,9 @@ pub struct Status {
 /// # Examples
 /// ```
 /// use skein_common::radio::PerBand;
-/// use skein_radio_core::testing::{self, GROUND};
+/// use skein_radio_core::testing::{self, GROUND, READY_TO_START};
 /// use skein_radio_core::{
-///     BandResult, Command, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore, Readings,
+///     BandResult, Command, EventSource, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore, Readings,
 /// };
 ///
 /// let t0 = testing::start();
@@ -208,8 +208,22 @@ pub struct Status {
 /// };
 ///
 /// // The shell runs each band's actions, `plan.mesh24().actions()` and `plan.mesh5()`'s, in
-/// // order, and reports how they went; here every one ran.
+/// // order, and reports how they went; here every one ran: each band has a new interface, and
+/// // IPv6 is written off on it.
 /// let ran = plan.ran(BandResult::Done, BandResult::Done, unread)?;
+/// let step = core.handle(Input::Ran(ran), t0);
+/// assert_eq!(step.outcome().kind(), OutcomeKind::Unconverged);
+///
+/// // A band starts once IPv6 is read off on its interface (ADR-180 item 9): at the next trigger,
+/// // such as the link events of the shell's own actions.
+/// let step = core.handle(Input::Event(EventSource::Rtnetlink), t0);
+/// assert_eq!(step.outcome().kind(), OutcomeKind::Observe);
+/// let read = PerBand::new(READY_TO_START, READY_TO_START);
+/// let step = core.handle(Input::Observed(read.into()), t0);
+/// let Some(Command::Run(plan)) = step.into_command() else {
+///     panic!("a run")
+/// };
+/// let ran = plan.ran(BandResult::Done, BandResult::Done, read)?;
 /// let step = core.handle(Input::Ran(ran), t0);
 /// assert_eq!(step.outcome().kind(), OutcomeKind::Converged);
 /// # Ok::<(), skein_radio_core::NoSuchAction>(())

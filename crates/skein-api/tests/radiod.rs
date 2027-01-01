@@ -24,11 +24,12 @@ use skein_api::radiod::{Assessment, BandState, ConfigProblem, LastPlan, Revision
 use skein_api::testing::{
     PASSPHRASE, down, not_provisioned, reference_assessment, reference_node, revision,
 };
-use skein_common::radio::{Band, PerBand};
+use skein_common::radio::{Band, CoverageClass, PerBand};
 use skein_config::{self as config, ConfigError, DownReasonKind, MissingItemKind};
-use skein_radio_core::testing::{self, link_and_unit, regdomain};
+use skein_radio_core::testing::{self, IPV6_OFF, link_and_unit, regdomain};
 use skein_radio_core::{
-    BandResult, Command, Desired, Input, MeshLink, RadioCore, Reading, Readings, Step, UnitState,
+    BandResult, Command, Coverage, Desired, EventSource, Input, MeshLink, MeshNolearn, RadioCore,
+    Reading, Readings, Step, UnitState,
 };
 use skein_settings::{NODE_PATH, SettingsError};
 use strum::VariantArray;
@@ -151,8 +152,12 @@ fn ground_revision() -> Revision {
     revision("9f86d081884c7d65")
 }
 
+/// The coverage class a card reads before radiod sets the node's (the kernel's default).
+const DEFAULT_COVERAGE: Reading<Coverage> = Reading::Known(Coverage::Class(CoverageClass::new(0)));
+
 /// The `ground` node's first plan at `t0`, and its core: `mesh24`'s unit runs with no interface
-/// and its radio reports `US`, `mesh5`'s unit is inactive with no interface.
+/// and its radio reports `US`, `mesh5`'s unit is inactive with no interface, and both cards are at
+/// the default coverage class.
 fn ground_first_plan(t0: Instant) -> (config::Assessment, RadioCore, Step) {
     let assessment = reference_assessment(
         Some(&provisioned_toml("mounting = \"ground\"", "")),
@@ -160,9 +165,13 @@ fn ground_first_plan(t0: Instant) -> (config::Assessment, RadioCore, Step) {
     );
     let mesh24 = Readings {
         regdomain: Reading::Known(regdomain("US")),
+        coverage: DEFAULT_COVERAGE,
         ..read(MeshLink::NoInterface, UnitState::Running)
     };
-    let mesh5 = read(MeshLink::NoInterface, UnitState::Inactive);
+    let mesh5 = Readings {
+        coverage: DEFAULT_COVERAGE,
+        ..read(MeshLink::NoInterface, UnitState::Inactive)
+    };
     let (core, step) = first_plan(&assessment, PerBand::new(mesh24, mesh5), t0);
     (assessment, core, step)
 }
@@ -173,17 +182,62 @@ fn ground_plan_state() -> State {
     state(Some(ground_revision()), &assessment, &core, &step)
 }
 
-/// The `ground` node after its first plan ran, every action done: `mesh24` joined, its unit
-/// running; `mesh5`'s interface up and its unit failed.
-fn ground_unconverged_state() -> State {
-    let t0 = testing::start();
+/// What the shell reads of a band of the `ground` node once radiod has created its interface:
+/// `link`, `unit`, IPv6 off on it and the node's coverage class on its card, 12 for the 5000 m of
+/// `mesh24`, the longer distance (04 §4.2).
+const fn applied(link: MeshLink, unit: UnitState) -> Readings {
+    Readings {
+        ipv6: IPV6_OFF,
+        coverage: Reading::Known(Coverage::Class(CoverageClass::new(12))),
+        ..read(link, unit)
+    }
+}
+
+/// The `ground` node at `t0` once its first plan ran, every action done, and the shell read IPv6
+/// off on each new interface: the step of that run's verification, and the core.
+fn ground_after_the_first_run(t0: Instant) -> (config::Assessment, RadioCore, Step) {
     let (assessment, mut core, step) = ground_first_plan(t0);
     let Some(Command::Run(plan)) = step.into_command() else {
         panic!("the first plan runs")
     };
+    let ran = plan
+        .ran(BandResult::Done, BandResult::Done, interfaces_ready())
+        .expect("each band's own actions");
+    let step = core.handle(Input::Ran(ran), t0);
+    (assessment, core, step)
+}
+
+/// Each band's new interface, not joined, its unit inactive, as [`applied`] has it.
+const fn interfaces_ready() -> PerBand<Readings> {
+    let ready = applied(MeshLink::NotJoined(testing::INTERFACE), UnitState::Inactive);
+    PerBand::new(ready, ready)
+}
+
+/// The `ground` node after its first plan ran: each band starts now, IPv6 read off on its new
+/// interface (ADR-180 item 9).
+fn ground_unconverged_state() -> State {
+    let (assessment, core, step) = ground_after_the_first_run(testing::start());
+    state(Some(ground_revision()), &assessment, &core, &step)
+}
+
+/// The `ground` node after the plan that started its bands ran, every action done: `mesh24`
+/// joined, its unit running and its `mesh_nolearn` read off; `mesh5`'s unit failed.
+fn ground_joined_state() -> State {
+    let t0 = testing::start();
+    let (assessment, mut core, _) = ground_after_the_first_run(t0);
+    let _observe = core.handle(Input::Event(EventSource::Rtnetlink), t0);
+    let Some(Command::Run(plan)) = core
+        .handle(Input::Observed(interfaces_ready().into()), t0)
+        .into_command()
+    else {
+        panic!("the starts run")
+    };
     let after = PerBand::new(
-        read(MeshLink::Joined, UnitState::Running),
-        read(MeshLink::NotJoined, UnitState::Failed),
+        Readings {
+            nolearn: Reading::Known(MeshNolearn::Off),
+            ..applied(MeshLink::Joined(testing::INTERFACE), UnitState::Running)
+        },
+        applied(MeshLink::NotJoined(testing::INTERFACE), UnitState::Failed),
     );
     let ran = plan
         .ran(BandResult::Done, BandResult::Done, after)
@@ -194,8 +248,12 @@ fn ground_unconverged_state() -> State {
 
 #[rstest]
 #[case::a_fresh_node(fresh_node_state(), golden::STATE_FRESH_NODE)]
-#[case::a_plan_of_every_action(ground_plan_state(), golden::STATE_PLAN)]
-#[case::a_run_that_left_a_band_to_start(ground_unconverged_state(), golden::STATE_UNCONVERGED)]
+#[case::a_first_plan(ground_plan_state(), golden::STATE_PLAN)]
+#[case::a_run_that_left_the_starts_to_the_next_trigger(
+    ground_unconverged_state(),
+    golden::STATE_UNCONVERGED
+)]
+#[case::a_run_that_started_the_bands(ground_joined_state(), golden::STATE_JOINED)]
 fn a_state_is_its_golden_file(#[case] state: State, #[case] file: &str) {
     assert_golden(&state, file);
 }
@@ -270,6 +328,7 @@ fn every_golden_file() -> Vec<(&'static str, Reads)> {
         golden::STATE_FRESH_NODE,
         golden::STATE_PLAN,
         golden::STATE_UNCONVERGED,
+        golden::STATE_JOINED,
     ];
     let with = |reads: Reads| move |file| (file, reads);
     statuses

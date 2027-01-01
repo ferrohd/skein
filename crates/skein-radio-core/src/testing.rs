@@ -5,15 +5,37 @@
 //! `defaults.toml` and `profiles.json` (skein-config's `fixtures`): node 7 of the mesh `alpha`. A
 //! value that is not one panics at the test's line (`#[track_caller]`).
 
+use std::num::NonZeroU32;
 use std::time::Instant;
 
-use skein_common::radio::{PerBand, Regdomain};
+use skein_common::radio::{CoverageClass, IfIndex, PerBand, Regdomain, TxLevel};
 use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{self as config, Assessment, BandVerdict, Inputs, Mesh5Plan, Mesh24Plan};
 
 use crate::{
-    BandResult, BandSteps, Desired, MeshLink, Observed, Plan, Ran, Reading, Readings, UnitState,
-    plan,
+    BandResult, BandSteps, Coverage, Desired, Ipv6, MeshLink, MeshNolearn, Observed, Plan, Ran,
+    Reading, Readings, UnitState, plan,
+};
+
+/// The index of a band's interface in the tests.
+pub const INTERFACE: IfIndex = match NonZeroU32::new(3) {
+    Some(index) => IfIndex::new(index),
+    None => panic!("an interface index is never 0"),
+};
+
+/// IPv6 read off on [`INTERFACE`].
+pub const IPV6_OFF: Reading<Ipv6> = Reading::Known(Ipv6::Off(INTERFACE));
+
+/// IPv6 read on on [`INTERFACE`].
+pub const IPV6_ON: Reading<Ipv6> = Reading::Known(Ipv6::On(INTERFACE));
+
+/// What the shell reads of a band's new interface before the band starts: [`INTERFACE`], not
+/// joined, with IPv6 read off on it, and nothing else; a start takes the proof it mints (ADR-180
+/// item 9).
+pub const READY_TO_START: Readings = Readings {
+    link: Reading::Known(MeshLink::NotJoined(INTERFACE)),
+    ipv6: IPV6_OFF,
+    ..Readings::UNKNOWN
 };
 
 /// The test node's passphrase file.
@@ -48,10 +70,13 @@ pub fn desired(node_toml: &str) -> Desired {
 }
 
 /// What the core knows once radiod has applied `desired` from its start, every action done and
-/// nothing read.
+/// nothing read: its first plan, which gives each band that runs a new interface with IPv6 off,
+/// and its second, which starts the band once IPv6 is read off (ADR-180 item 9).
 #[must_use]
 pub fn applied(desired: &Desired) -> Observed {
     let mut observed = Observed::at_start();
+    ran_all(plan(desired, &observed, start())).record(&mut observed);
+    observed.read(PerBand::new(READY_TO_START, READY_TO_START));
     ran_all(plan(desired, &observed, start())).record(&mut observed);
     observed
 }
@@ -98,6 +123,23 @@ pub const fn link_and_unit(link: Reading<MeshLink>, unit: Reading<UnitState>) ->
         link,
         unit,
         ..Readings::UNKNOWN
+    }
+}
+
+/// Readings of a band that runs as `GROUND` applied it: joined, at `level` of a 23 dBm card, in
+/// Italy, its unit running, IPv6 off, `mesh_nolearn` on, and its card at the node's coverage
+/// class, 12 for its 5000 m `mesh24` distance (04 §4.2).
+#[must_use]
+pub fn joined_at(level: u8) -> Readings {
+    Readings {
+        link: Reading::Known(MeshLink::Joined(INTERFACE)),
+        tx_power: Reading::Known(TxLevel::from_dbm(level)),
+        card_max: Reading::Known(TxLevel::from_dbm(23)),
+        regdomain: Reading::Known(regdomain("IT")),
+        unit: Reading::Known(UnitState::Running),
+        ipv6: IPV6_OFF,
+        nolearn: Reading::Known(MeshNolearn::On),
+        coverage: Reading::Known(Coverage::Class(CoverageClass::new(12))),
     }
 }
 

@@ -278,6 +278,24 @@
     typeRejected = true;
   }
 
+  # A18: a coverage-class distance within class 255 (ADR-210; owner decision of 2026-12-31)
+  {
+    name = "a18-distance-at-coverage-class-255";
+    set.mesh.distanceM.mesh24 = 114750;
+    expect = [ ];
+  }
+  {
+    name = "a18-distance-past-coverage-class-255";
+    set.mesh.distanceM.mesh5 = 114751;
+    expect = [ "A18" ];
+  }
+  {
+    name = "a18-generic-profile-distance-past-coverage-class-255";
+    profile = "lab";
+    set.mesh.distanceM.mesh24 = 114751;
+    expect = [ "A18" ];
+  }
+
   # A9, A13, A15
   {
     name = "a9-crypto-off";

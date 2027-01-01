@@ -1,12 +1,15 @@
 ---
 source: crates/skein-radio-core/src/plan/tests.rs
-expression: "plan_of(&testing::desired(GROUND), &observed).to_string()"
+expression: "this_plan_and_the_next(&testing::desired(GROUND), observed, |before| Readings\n{\n    link: Reading::Known(MeshLink::NotJoined), regdomain:\n    Reading::Known(testing::regdomain(\"IT\")), ipv6: IPV6_OFF, ..before\n})"
 ---
 mesh24: set-regdomain IT: read-back-differs (US)
 mesh24: create-interface: not-present
-mesh24: set-tx-power 15 dBm: before-start
-mesh24: start: not-started
+mesh24: ipv6-off: new-interface
 mesh5: set-regdomain IT: read-back-differs (US)
 mesh5: create-interface: not-present
+mesh5: ipv6-off: new-interface
+then, IPv6 read off:
+mesh24: set-tx-power 15 dBm: before-start
+mesh24: start: not-started
 mesh5: set-tx-power 20 dBm: before-start
 mesh5: start: not-started
