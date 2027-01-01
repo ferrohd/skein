@@ -10,11 +10,11 @@ use std::time::Duration;
 use proptest::collection::vec;
 use proptest::prelude::*;
 use rstest::rstest;
-use skein_api::radiod::Action;
+use skein_api::radiod::{Action, BandSteps};
 use skein_api::testing::PASSPHRASE;
 use skein_common::radio::Band;
 use skein_common::testing::assert_text_forms;
-use skein_radio_core::{OutcomeKind, PERIODIC_OBSERVE, StopReasonKind};
+use skein_radio_core::{OutcomeKind, PERIODIC_OBSERVE, SettledKind, StopReasonKind};
 use skein_runtime::testing::{FailingNotifier, RecordingNotifier, supervise};
 use skein_runtime::{Exit, MainEnd, Notice, Outcome, TaskEnd, TaskName, WatchdogTimeout};
 use skein_systemd::{ActiveState, UnitName};
@@ -202,20 +202,12 @@ async fn a_band_that_fails_at_every_trigger_runs_once_per_periodic_observe() {
     )
     .await;
     assert_eq!(outcome.exit(), Exit::Success, "{outcome:?}");
-    let supplicants = Supplicants::new();
-    let [mesh24, mesh5] = [Band::Mesh24, Band::Mesh5].map(|band| supplicants.unit(band).clone());
-    let expected: Vec<(Duration, UnitName)> = (0..=periods)
-        .flat_map(|period| {
-            let at = PERIODIC_OBSERVE.saturating_mul(period);
-            [&mesh24, &mesh5, &mesh24, &mesh5].map(|unit| (at, unit.clone()))
-        })
-        .collect();
-    let reads: Vec<(Duration, UnitName)> = units
-        .reads()
-        .into_iter()
-        .map(|(at, unit)| (at.duration_since(start), unit))
-        .collect();
-    assert_eq!(reads, expected);
+    // The observe's two reads and its run's verification's two.
+    let [mesh24, mesh5] = band_units();
+    assert_eq!(
+        reads_since(&units, start),
+        at_each_trigger(periods, &[&mesh24, &mesh5, &mesh24, &mesh5])
+    );
     let snapshot = snapshot.expect("started");
     let state = snapshot.borrow();
     assert_eq!(state.plan.outcome(), OutcomeKind::Unconverged);
@@ -224,6 +216,71 @@ async fn a_band_that_fails_at_every_trigger_runs_once_per_periodic_observe() {
     let stop = acting(&[Action::Stop(StopReasonKind::UnitMayRun)]);
     assert_eq!(state.plan.bands()[Band::Mesh24], stop);
     assert_eq!(state.plan.bands()[Band::Mesh5], stop);
+}
+
+/// #925 (ADR-217 item 2, ADR-225 item 1): radiod reads no link before S3.02, so a provisioned
+/// node whose units are stopped waits for its links, S3.01m's steady state on a node: nothing to
+/// do, each band `link-unread`, and no run, whose verification would read both units again; only
+/// the observe's two reads, at the start and once per `PERIODIC_OBSERVE`. A unit read inactive or
+/// failed may not run (ADR-196 item 4), so neither is stopped.
+#[rstest]
+#[case::inactive(ActiveState::Inactive)]
+#[case::failed(ActiveState::Failed)]
+#[tokio::test(start_paused = true)]
+async fn a_provisioned_node_with_stopped_units_waits_for_its_links(#[case] stopped: ActiveState) {
+    let stopped = Answer::State(stopped);
+    let units = FakeUnits::answering(stopped, stopped, Duration::ZERO);
+    let periods = 3_u32;
+    let run_for = PERIODIC_OBSERVE
+        .saturating_mul(periods)
+        .saturating_add(Duration::from_secs(1));
+    let start = Instant::now();
+    let (outcome, snapshot) = lived(
+        &ground(),
+        units.clone(),
+        RecordingNotifier::default(),
+        WatchdogTimeout::OFF,
+        sleep(run_for),
+    )
+    .await;
+    assert_eq!(outcome.exit(), Exit::Success, "{outcome:?}");
+    let [mesh24, mesh5] = band_units();
+    assert_eq!(
+        reads_since(&units, start),
+        at_each_trigger(periods, &[&mesh24, &mesh5])
+    );
+    let snapshot = snapshot.expect("started");
+    let state = snapshot.borrow();
+    assert_eq!(state.plan.outcome(), OutcomeKind::NothingToDo);
+    let waits = BandSteps::Settled(SettledKind::LinkUnread);
+    assert_eq!(state.plan.bands()[Band::Mesh24], waits);
+    assert_eq!(state.plan.bands()[Band::Mesh5], waits);
+}
+
+/// Each band's unit, as radiod reads it.
+fn band_units() -> [UnitName; 2] {
+    let supplicants = Supplicants::new();
+    [Band::Mesh24, Band::Mesh5].map(|band| supplicants.unit(band).clone())
+}
+
+/// `units`' reads, each at its time since `start`.
+fn reads_since(units: &FakeUnits, start: Instant) -> Vec<(Duration, UnitName)> {
+    units
+        .reads()
+        .into_iter()
+        .map(|(at, unit)| (at.duration_since(start), unit))
+        .collect()
+}
+
+/// `per_trigger`'s reads at each trigger of `periods` periodic observes: the start's, then one
+/// each `PERIODIC_OBSERVE`.
+fn at_each_trigger(periods: u32, per_trigger: &[&UnitName]) -> Vec<(Duration, UnitName)> {
+    (0..=periods)
+        .flat_map(|period| {
+            let at = PERIODIC_OBSERVE.saturating_mul(period);
+            per_trigger.iter().map(move |&unit| (at, unit.clone()))
+        })
+        .collect()
 }
 
 /// One snapshot per step (#659): after the first plan's, each step publishes once, a verification
