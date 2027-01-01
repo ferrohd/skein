@@ -8,9 +8,8 @@
 //! which it keeps in multiples of 100 kbit/s and puts in its replies in kbit/s
 //! (`batadv_v_neigh_dump_neigh`, `batadv_v_orig_dump_subentry`: `throughput * 100`). A reply is
 //! checked once, here, and becomes typed values; a hard interface's name is a band's, as Skein
-//! names its mesh interfaces (07, ADR-085).
-//!
-//! This module becomes a crate of its own when the first daemon needs batman-adv's netlink too.
+//! names its mesh interfaces (07, ADR-085). The simulator's metrics read it now; linkd (S4.07) and
+//! radiod's batman-adv requests (S3.07) join it here.
 
 // Production code reads the kernel's replies with checked access; a test's out-of-range index is
 // its failure report.
@@ -25,7 +24,7 @@ use skein_common::radio::{Band, Throughput};
 use thiserror::Error;
 
 use crate::IfIndex;
-use crate::genl::{Dump, Family, Message, Reader, ReplyError, u32_attr};
+use crate::genl::{Dump, Family, Message, Reader, ReplyError, sealed, u32_attr};
 
 /// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
 const BATADV_FAMILY: &str = "batadv";
@@ -111,6 +110,12 @@ impl Originators {
     }
 }
 
+impl sealed::Sealed for Originators {
+    fn read(replies: &[Message<Batadv>]) -> Result<Vec<Route>, BatmanError> {
+        best_routes(replies)
+    }
+}
+
 impl Dump for Originators {
     type Family = Batadv;
     type Read = Vec<Route>;
@@ -118,10 +123,6 @@ impl Dump for Originators {
 
     fn request(&self) -> Message<Batadv> {
         request(BATADV_CMD_GET_ORIGINATORS, self.0)
-    }
-
-    fn read(replies: &[Message<Batadv>]) -> Result<Vec<Route>, BatmanError> {
-        best_routes(replies)
     }
 }
 
@@ -137,6 +138,12 @@ impl Neighbours {
     }
 }
 
+impl sealed::Sealed for Neighbours {
+    fn read(replies: &[Message<Batadv>]) -> Result<Vec<Neighbour>, BatmanError> {
+        neighbours_of(replies)
+    }
+}
+
 impl Dump for Neighbours {
     type Family = Batadv;
     type Read = Vec<Neighbour>;
@@ -144,10 +151,6 @@ impl Dump for Neighbours {
 
     fn request(&self) -> Message<Batadv> {
         request(BATADV_CMD_GET_NEIGHBORS, self.0)
-    }
-
-    fn read(replies: &[Message<Batadv>]) -> Result<Vec<Neighbour>, BatmanError> {
-        neighbours_of(replies)
     }
 }
 
@@ -164,6 +167,12 @@ impl LocalTranslations {
     }
 }
 
+impl sealed::Sealed for LocalTranslations {
+    fn read(replies: &[Message<Batadv>]) -> Result<Vec<MacAddress>, BatmanError> {
+        local_clients(replies)
+    }
+}
+
 impl Dump for LocalTranslations {
     type Family = Batadv;
     type Read = Vec<MacAddress>;
@@ -171,10 +180,6 @@ impl Dump for LocalTranslations {
 
     fn request(&self) -> Message<Batadv> {
         request(BATADV_CMD_GET_TRANSTABLE_LOCAL, self.0)
-    }
-
-    fn read(replies: &[Message<Batadv>]) -> Result<Vec<MacAddress>, BatmanError> {
-        local_clients(replies)
     }
 }
 

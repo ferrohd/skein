@@ -15,6 +15,8 @@ contributions are welcome but the process is lightweight for now.
 `nix develop` provides every tool (see `AGENTS.md` for the commands). CI pushes build results to the public binary
 cache `https://skein.cachix.org`; the flake declares it in `nixConfig`, so Nix asks once whether to use it (answer
 yes, or add the substituter and key from `flake.nix` to your `nix.conf`). Builds work without it, only slower.
+`git config blame.ignoreRevsFile .git-blame-ignore-revs` has `git blame` skip the commits that only moved code between
+crates (GitHub reads the file by itself).
 
 ## Pull requests
 - Branch from `main`, keep the change small, and link the issue (`Closes #N`).

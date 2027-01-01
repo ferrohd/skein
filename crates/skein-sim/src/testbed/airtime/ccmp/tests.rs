@@ -12,7 +12,6 @@ use super::*;
 use crate::testbed::airtime::frame::{Body, DataFrame};
 use crate::testbed::airtime::payload;
 use crate::testbed::airtime::record::MAX_PREFIX;
-use crate::testbed::netlink::testing::recorded_bytes;
 
 /// IEEE Std 802.11-2012 M.6.4's CCMP test vector (802.11-2020 J.6.4, the same; hostap carries its
 /// inputs in `wlantest/test_vectors.c`): a data frame without `QoS` from 50:30:f1:84:44:08, its
@@ -23,6 +22,11 @@ const VECTOR_FRAME: &str = "08 48 c3 2c 0f d2 e1 28 a5 7c 50 30 f1 84 44 08 ab a
                             f3 d0 a2 fe 9a 3d bf 23 42 a6 43 e4 32 46 e8 0c 3c 04 d0 19 \
                             78 45 ce 0b 16 f9 76 23";
 const VECTOR_PLAINTEXT: &str = "f8 ba 1a 55 d0 2f 85 ae 96 7b b6 2f b6 cd a8 eb 7e 78 a0 50";
+
+/// The bytes of a vector as the standard prints them, a space between each two.
+fn vector_bytes(vector: &str) -> Vec<u8> {
+    hex::decode(vector.replace(' ', "")).expect("hex")
+}
 
 /// The vector's nonce: no priority, its transmitter and its PN.
 fn vector_nonce() -> Nonce {
@@ -35,7 +39,7 @@ fn vector_nonce() -> Nonce {
 
 #[test]
 fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
-    let frame = recorded_bytes(VECTOR_FRAME);
+    let frame = vector_bytes(VECTOR_FRAME);
     let (header, rest) =
         CcmpHeader::parse(frame.get(24..).expect("a CCMP header")).expect("parsed");
     assert_eq!(
@@ -49,7 +53,7 @@ fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
     let key = TemporalKey::from_hex(VECTOR_KEY).expect("a key");
     let nonce = vector_nonce();
     let ciphertext = frame.get(32..52).expect("the ciphertext");
-    let plaintext = recorded_bytes(VECTOR_PLAINTEXT);
+    let plaintext = vector_bytes(VECTOR_PLAINTEXT);
     assert_eq!(decrypt(&key, nonce, ciphertext), plaintext);
     // A record's first bytes: the keystream does not depend on what follows.
     assert_eq!(
@@ -73,12 +77,12 @@ fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
     ..vector_nonce()
 })]
 fn the_standards_vector_with_another_nonce_is_another_keystream(#[case] other: Nonce) {
-    let frame = recorded_bytes(VECTOR_FRAME);
+    let frame = vector_bytes(VECTOR_FRAME);
     let key = TemporalKey::from_hex(VECTOR_KEY).expect("a key");
     let ciphertext = frame.get(32..52).expect("the ciphertext");
     assert_ne!(
         decrypt(&key, other, ciphertext),
-        recorded_bytes(VECTOR_PLAINTEXT)
+        vector_bytes(VECTOR_PLAINTEXT)
     );
 }
 

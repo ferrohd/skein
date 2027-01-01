@@ -33,9 +33,9 @@ use super::csv::WriterGone;
 use super::ports::{EnterError, Entrances, NotHeld};
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use crate::output::RunDir;
-use crate::testbed::netlink::NetlinkError;
-use crate::testbed::netlink::batman::{BatmanError, Neighbour, Route};
-use crate::testbed::netlink::nl80211::{Interface, Station, StationError};
+use skein_netlink::NetlinkError;
+use skein_netlink::batman::{BatmanError, Neighbour, Route};
+use skein_netlink::nl80211::{Interface, Station, StationError};
 
 mod netlink;
 mod rows;

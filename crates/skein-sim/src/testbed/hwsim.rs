@@ -48,12 +48,12 @@ use tracing::Span;
 use wl_nl80211::Nl80211Handle;
 
 use super::lock;
-use super::netlink::genl::{
-    Family, Message, Wiphy, acknowledged, flag, move_wiphy, text_attr, u32_attr, wiphy_dump,
-};
-use super::netlink::{Connection, NetlinkError, Opened};
 use super::plan::{Netns, Radio};
 use super::ports::{FileAction, FileError, InNetns, Placed, RadioError, RadioPower, Radios};
+use skein_netlink::genl::{
+    Family, Message, Wiphy, acknowledged, flag, move_wiphy, text_attr, u32_attr, wiphy_dump,
+};
+use skein_netlink::{Connection, NetlinkError, Opened};
 
 /// hwsim's generic netlink family and its version (`hwsim_genl_family`).
 const HWSIM_FAMILY: &str = "MAC80211_HWSIM";

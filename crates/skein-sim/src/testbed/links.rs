@@ -21,10 +21,10 @@ use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth, LinkAttribute,
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
 use tokio::runtime::Handle;
 
-use super::netlink::{Connection, GONE, NetlinkError, Opened, refused};
 use super::netns::in_netns;
 use super::plan::{LinkState, NodeBed, VethEnd};
 use super::ports::{LinkError, LinkEvents, Links, NetnsFd, Placed, PlacedVeth};
+use skein_netlink::{Connection, GONE, NetlinkError, Opened, refused};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]

@@ -14,8 +14,11 @@ use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt as _;
 
+use skein_common::radio::Band;
+
 use super::IfIndex;
 pub use crate::genl::testing::{changed, emitted, header, recorded, recorded_bytes, reply_of};
+use crate::nl80211::{Channel, Interface};
 
 /// The interface index `index`, which is never 0.
 ///
@@ -28,6 +31,13 @@ pub const fn if_index(index: u32) -> IfIndex {
         Some(index) => index,
         None => panic!("an interface index is never 0"),
     }
+}
+
+/// The mesh interface of `band` at `index`, on `channel` if it is on one, as an interface dump reads
+/// it: for the tests that need one without a dump.
+#[must_use]
+pub const fn interface(band: Band, index: IfIndex, channel: Option<Channel>) -> Interface {
+    Interface::new(band, index, channel)
 }
 
 /// Log lines, written by the subscriber of [`logged`].
@@ -53,8 +63,8 @@ impl io::Write for Logs {
     }
 }
 
-/// What `work` logs at warning level and above, each line with the spans it is in, as
-/// `skein-sim`'s subscriber writes it: its spans are those of its level, info and above.
+/// What `work` logs at warning level and above, each line with the spans it is in, the spans of
+/// level info and above: the lines a daemon's or the simulator's log would show.
 pub fn logged(work: impl FnOnce()) -> String {
     logged_from(Level::WARN, work)
 }

@@ -14,7 +14,7 @@ use skein_common::testing::node_id;
 
 use super::*;
 use crate::testbed::fakes::one_blocking_thread_held;
-use crate::testbed::netlink::testing::{emitted, header};
+use skein_netlink::testing::{emitted, header};
 
 #[test]
 fn a_new_radio_is_named_addressed_on_one_channel_without_an_interface_and_dies_with_the_socket() {

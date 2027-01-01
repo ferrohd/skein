@@ -27,11 +27,11 @@ use crate::testbed::fakes::{
     walker,
 };
 use crate::testbed::lifecycle::Ports;
-use crate::testbed::netlink::NetlinkError;
 use crate::testbed::plan::{LinkState, Netns, Plan};
 use crate::testbed::ports::{LinkError, Medium as _, RadarError};
 use crate::testbed::wmediumd::WmediumdConfig;
 use crate::testbed::wserver::{LinkUpdate, SnrUpdate, WserverError};
+use skein_netlink::NetlinkError;
 
 /// What a play of `run` acts on, as its setup leaves it: fakes whose calls go into a log, every
 /// node with its namespaces made and its container prepared, and the run's events on them.

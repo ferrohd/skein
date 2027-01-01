@@ -10,7 +10,7 @@ use skein_sim_model::scenario::EudLink;
 
 use super::*;
 use crate::testbed::fakes::Transcript;
-use crate::testbed::netlink::NetlinkError;
+use skein_netlink::NetlinkError;
 
 fn eud(id: u8) -> EudVeth {
     EudVeth::new(node_id(id), EudLink::Attached)

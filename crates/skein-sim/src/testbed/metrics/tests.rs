@@ -14,9 +14,9 @@ use skein_common::testing::{node_id, secs};
 use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::fakes::Transcript;
-use crate::testbed::netlink::NetlinkError;
-use crate::testbed::netlink::nl80211::Channel;
-use crate::testbed::netlink::testing::if_index;
+use skein_netlink::NetlinkError;
+use skein_netlink::nl80211::Channel;
+use skein_netlink::testing::{if_index, interface};
 
 /// What a fake node reports, and how.
 #[derive(Debug, Clone)]
@@ -121,7 +121,7 @@ impl NodeState for FakeState {
             center1: Some(Khz::from_mhz(2422)),
         };
         Ok(on
-            .then(|| Interface::new(Band::Mesh24, if_index(3), Some(channel)))
+            .then(|| interface(Band::Mesh24, if_index(3), Some(channel)))
             .into_iter()
             .collect())
     }

@@ -29,8 +29,8 @@ use skein_sim_model::records::{InterfaceSample, RouteSample, StationSample};
 use crate::testbed::csv::{
     self, CsvError, FileSpec, Fixed, ReadError, Record, RowProblem, RunTime, Writer, millis, node,
 };
-use crate::testbed::netlink::batman::{Neighbour, Route};
-use crate::testbed::netlink::nl80211::{Interface, Station};
+use skein_netlink::batman::{Neighbour, Route};
+use skein_netlink::nl80211::{Interface, Station};
 
 /// The files, in the run's `metrics/`.
 const ORIGINATORS_FILE: &str = "originators.csv";

@@ -12,8 +12,8 @@ use skein_systemd::{Job, JobResult};
 use strum::VariantArray as _;
 
 use super::*;
-use crate::testbed::netlink::NetlinkSocket;
 use crate::testbed::plan::{LinkState, NODE_EUD_PORT, Plan};
+use skein_netlink::NetlinkSocket;
 
 /// Node 1 with an attached EUD, node 4 without one.
 fn plan() -> Plan {

@@ -15,7 +15,8 @@ fn the_command_line_is_well_formed() {
 fn a_failed_teardown_prints_its_count_then_each_failed_step_with_its_cause() {
     use skein_common::non_empty::NonEmpty;
     use skein_common::testing::node_id;
-    use skein_sim::testbed::{LinkError, NetlinkError, PortError, Removal, TeardownFailed};
+    use skein_netlink::NetlinkError;
+    use skein_sim::testbed::{LinkError, PortError, Removal, TeardownFailed};
 
     let failed = |step| RemovalFailed {
         step,

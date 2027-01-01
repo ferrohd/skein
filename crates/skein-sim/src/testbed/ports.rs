@@ -46,11 +46,11 @@ use thiserror::Error;
 use tokio::task::JoinError;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::netlink::{NetlinkError, NoChannelMax};
 use super::plan::{EudVeth, Netns, NodeBed, NodeContainer, Radio, VethEnd};
 use super::units::Unit;
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{LinkUpdate, WserverError};
+use skein_netlink::{NetlinkError, NoChannelMax};
 
 /// The ports of a testbed, one type per system: what a setup builds with, its play acts on and its
 /// teardown removes ([`Ports`](super::lifecycle::Ports)). simhost's are the kernel's and systemd's
