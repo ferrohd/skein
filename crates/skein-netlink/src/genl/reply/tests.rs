@@ -7,7 +7,8 @@ use rstest::rstest;
 use skein_common::testing::assert_text_forms;
 
 use super::*;
-use crate::genl::{Nl80211, u32_attr};
+use crate::genl::testing::TestFamily;
+use crate::genl::u32_attr;
 
 /// The command the replies below answer.
 const COMMAND: u8 = 2;
@@ -15,7 +16,7 @@ const COMMAND: u8 = 2;
 const ATTRIBUTE: u16 = 7;
 
 /// [`ATTRIBUTE`] of `reply`, read as a reply to [`COMMAND`] that must have it.
-fn required_u32(reply: &Message<Nl80211>) -> Result<u32, ReplyError> {
+fn required_u32(reply: &Message<TestFamily>) -> Result<u32, ReplyError> {
     Reader::of(reply, COMMAND)?.required(ATTRIBUTE, Reader::u32)
 }
 
@@ -34,7 +35,7 @@ fn required_u32(reply: &Message<Nl80211>) -> Result<u32, ReplyError> {
 )]
 #[case::the_attribute(Message::new(COMMAND, vec![u32_attr(ATTRIBUTE, 1)]), Ok(1))]
 fn a_reply_is_read_or_refused_with_the_kind_of_its_reason(
-    #[case] reply: Message<Nl80211>,
+    #[case] reply: Message<TestFamily>,
     #[case] expected: Result<u32, ReplyErrorKind>,
 ) {
     assert_eq!(required_u32(&reply).map_err(|e| e.kind()), expected);

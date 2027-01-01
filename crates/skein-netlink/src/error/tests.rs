@@ -17,8 +17,8 @@ use strum::VariantArray;
 
 use super::*;
 use crate::batman::BatmanErrorKind;
-use crate::genl::{NoChannelMaxKind, ReplyErrorKind};
-use crate::nl80211::StationErrorKind;
+use crate::genl::ReplyErrorKind;
+use crate::nl80211::{NoChannelMaxKind, StationErrorKind};
 
 /// The kernel's NACK of `errno`, which it carries negated as its code (netlink(7)).
 fn nack_message(errno: i32) -> ErrorMessage {

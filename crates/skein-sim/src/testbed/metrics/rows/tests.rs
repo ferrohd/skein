@@ -11,7 +11,7 @@ use skein_common::testing::{if_index, mac, node_id};
 
 use super::*;
 use crate::output::columns::testing::header;
-use skein_netlink::nl80211::Channel;
+use skein_netlink::nl80211::{Channel, StationInfo};
 use skein_netlink::testing::interface;
 
 #[tokio::test]
@@ -52,17 +52,19 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
             band: Band::Mesh24,
             station: Station {
                 address: mac("02:73:00:04:00:24"),
-                plink: Some(Plink::Established),
-                signal: Some(Signal::from_dbm(-61)),
-                signal_avg: Some(Signal::from_dbm(-62)),
-                expected_throughput: Some(Throughput::from_kbps(52_031)),
-                tx_bitrate: Some(Bitrate::from_100kbps(1440)),
-                rx_bitrate: None,
-                inactive: Some(Duration::from_millis(40)),
-                tx_packets: Some(10),
-                tx_retries: Some(1),
-                tx_failed: Some(0),
-                rx_packets: Some(12),
+                info: StationInfo {
+                    plink: Some(Plink::Established),
+                    signal: Some(Signal::from_dbm(-61)),
+                    signal_avg: Some(Signal::from_dbm(-62)),
+                    expected_throughput: Some(Throughput::from_kbps(52_031)),
+                    tx_bitrate: Some(Bitrate::from_100kbps(1440)),
+                    rx_bitrate: None,
+                    inactive: Some(Duration::from_millis(40)),
+                    tx_packets: Some(10),
+                    tx_retries: Some(1),
+                    tx_failed: Some(0),
+                    rx_packets: Some(12),
+                },
             },
         },
         MetricRow::Interface {
@@ -221,17 +223,19 @@ async fn each_measure_at_its_types_limits_is_written_exactly_and_read_back() {
         band: Band::Mesh24,
         station: Station {
             address: mac("02:73:00:04:00:24"),
-            plink: None,
-            signal: Some(Signal::from_dbm(i8::MIN)),
-            signal_avg: Some(Signal::from_dbm(i8::MAX)),
-            expected_throughput: Some(Throughput::from_kbps(u32::MAX)),
-            tx_bitrate: Some(Bitrate::from_100kbps(u32::MAX)),
-            rx_bitrate: Some(Bitrate::from_100kbps(0)),
-            inactive: None,
-            tx_packets: None,
-            tx_retries: None,
-            tx_failed: None,
-            rx_packets: None,
+            info: StationInfo {
+                plink: None,
+                signal: Some(Signal::from_dbm(i8::MIN)),
+                signal_avg: Some(Signal::from_dbm(i8::MAX)),
+                expected_throughput: Some(Throughput::from_kbps(u32::MAX)),
+                tx_bitrate: Some(Bitrate::from_100kbps(u32::MAX)),
+                rx_bitrate: Some(Bitrate::from_100kbps(0)),
+                inactive: None,
+                tx_packets: None,
+                tx_retries: None,
+                tx_failed: None,
+                rx_packets: None,
+            },
         },
     };
     // The highest frequency a u32 of kHz holds: 4_294_967.295 MHz.

@@ -5,7 +5,7 @@
 
 use std::future;
 
-use strum::VariantArray as _;
+use skein_common::testing::assert_text_forms;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use super::*;
@@ -48,14 +48,6 @@ async fn a_connection_aborted_as_asked_is_closed_and_one_that_panicked_is_a_fail
 }
 
 #[test]
-fn every_netlink_socket_reads_as_the_errors_name_it() {
-    // Every variant, each text from a match without a `_` arm: a new variant does not compile here
-    // until its text is pinned.
-    for &socket in NetlinkSocket::VARIANTS {
-        let text = match socket {
-            NetlinkSocket::Generic => "generic netlink",
-            NetlinkSocket::Route => "rtnetlink",
-        };
-        assert_eq!(socket.to_string(), text, "{socket:?}");
-    }
+fn every_netlink_socket_reads_as_the_errors_name_it_and_parses_back() {
+    assert_text_forms::<NetlinkSocket>(&["generic netlink", "rtnetlink"]);
 }

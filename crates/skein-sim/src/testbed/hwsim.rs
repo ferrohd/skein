@@ -50,9 +50,8 @@ use wl_nl80211::Nl80211Handle;
 use super::lock;
 use super::plan::{Netns, Radio};
 use super::ports::{FileAction, FileError, InNetns, Placed, RadioError, RadioPower, Radios};
-use skein_netlink::genl::{
-    Family, Message, Wiphy, acknowledged, flag, move_wiphy, text_attr, u32_attr, wiphy_dump,
-};
+use skein_netlink::genl::{Family, Message, acknowledged, flag, text_attr, u32_attr};
+use skein_netlink::nl80211::{Wiphy, move_wiphy, wiphy_dump};
 use skein_netlink::{Connection, NetlinkError, Opened};
 
 /// hwsim's generic netlink family and its version (`hwsim_genl_family`).
@@ -253,7 +252,7 @@ impl Radios for Genl {
     type Created = NewRadio;
 
     async fn create(&self, radio: Radio) -> Result<NewRadio, RadioError> {
-        acknowledged(self.socket(radio.node())?, new_radio(radio)).await?;
+        acknowledged(&self.socket(radio.node())?, new_radio(radio)).await?;
         // The kernel names a radio whose name is taken `phy<N>` without an error, so the radio of
         // this name must be the one just made: it has this radio's address. It is still in
         // skein-sim's namespace, whose wiphys skein-sim's sysfs lists.
@@ -290,7 +289,7 @@ impl Radios for Genl {
     async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), RadioError> {
         let (radio, into) = radio.into_parts();
         let handle = self.socket(radio.radio.node())?;
-        move_wiphy(handle, radio.wiphy, into.as_fd()).await?;
+        move_wiphy(&handle, radio.wiphy, into.as_fd()).await?;
         Ok(())
     }
 

@@ -232,23 +232,24 @@ impl Record for MetricRow {
                 station,
             } => {
                 let (address, station_node) = address(station.address);
+                let info = station.info;
                 csv.serialize(StationRecord::<&str> {
                     t_s: RunTime::of(t),
                     node: node.get(),
                     band: band.into(),
                     station: address,
                     station_node,
-                    plink: station.plink.map(Into::into),
-                    signal_dbm: station.signal.map(Signal::dbm),
-                    signal_avg_dbm: station.signal_avg.map(Signal::dbm),
-                    expected_mbps: station.expected_throughput.map(throughput_mbps),
-                    tx_bitrate_mbps: station.tx_bitrate.map(bitrate_mbps),
-                    rx_bitrate_mbps: station.rx_bitrate.map(bitrate_mbps),
-                    inactive_ms: station.inactive.map(millis),
-                    tx_packets: station.tx_packets,
-                    tx_retries: station.tx_retries,
-                    tx_failed: station.tx_failed,
-                    rx_packets: station.rx_packets,
+                    plink: info.plink.map(Into::into),
+                    signal_dbm: info.signal.map(Signal::dbm),
+                    signal_avg_dbm: info.signal_avg.map(Signal::dbm),
+                    expected_mbps: info.expected_throughput.map(throughput_mbps),
+                    tx_bitrate_mbps: info.tx_bitrate.map(bitrate_mbps),
+                    rx_bitrate_mbps: info.rx_bitrate.map(bitrate_mbps),
+                    inactive_ms: info.inactive.map(millis),
+                    tx_packets: info.tx_packets,
+                    tx_retries: info.tx_retries,
+                    tx_failed: info.tx_failed,
+                    rx_packets: info.rx_packets,
                 })
             }
             Self::Interface { t, node, interface } => {
