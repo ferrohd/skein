@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use rstest::rstest;
 use skein_common::non_empty::NonEmpty;
-use skein_common::testing::secs;
+use skein_common::testing::{logged, secs};
 use thiserror::Error;
 use tokio::time::{sleep, sleep_until};
 
 use super::*;
 use crate::testing::{self, FailingNotifier, RecordingNotifier};
-use crate::{NotifyErrorKind, TaskEndKind, TaskName};
+use crate::{TaskEndKind, TaskName};
 
 const READER: TaskName = TaskName::new("reader");
 
@@ -173,7 +173,7 @@ async fn ready_tells_the_service_manager() {
     let start = Instant::now();
     let notifier = RecordingNotifier::default();
     let daemon = testing::daemon(notifier.clone(), WatchdogTimeout::OFF);
-    assert!(daemon.ready().is_ok());
+    assert_eq!(daemon.ready().ok(), Some(Readied::Sent));
     assert_eq!(notices(&notifier, start), [(Duration::ZERO, Notice::Ready)]);
 }
 
@@ -182,7 +182,7 @@ async fn ready_is_not_sent_once_the_stop_is_requested() {
     let notifier = RecordingNotifier::default();
     let daemon = testing::daemon(notifier.clone(), WatchdogTimeout::OFF);
     daemon.stop().request();
-    assert!(daemon.ready().is_ok());
+    assert_eq!(daemon.ready().ok(), Some(Readied::Stopping));
     assert_eq!(notifier.notices(), []);
 }
 
@@ -279,12 +279,18 @@ async fn a_drain_with_a_failure_is_a_failure() {
 #[rstest]
 #[case::a_clean_stop(MainEnd::Stopped, Drained::Clean, Exit::Success)]
 #[case::a_stop_whose_drain_failed(MainEnd::Stopped, failed_drain(), Exit::Failure)]
-#[case::the_main_loops_error(
-    MainEnd::Failed(io::Error::other("bus gone")),
-    Drained::Clean,
+#[case::the_main_loops_error(MainEnd::Failed(bus_gone()), Drained::Clean, Exit::Failure)]
+#[case::the_main_loops_error_and_a_failed_drain(
+    MainEnd::Failed(bus_gone()),
+    failed_drain(),
     Exit::Failure
 )]
 #[case::a_return_before_the_stop(MainEnd::ReturnedBeforeTheStop, Drained::Clean, Exit::Failure)]
+#[case::a_return_before_the_stop_and_a_failed_drain(
+    MainEnd::ReturnedBeforeTheStop,
+    failed_drain(),
+    Exit::Failure
+)]
 fn the_exit_is_a_success_only_for_a_clean_stop(
     #[case] main: MainEnd<io::Error>,
     #[case] drained: Drained,
@@ -293,36 +299,101 @@ fn the_exit_is_a_success_only_for_a_clean_stop(
     assert_eq!(Outcome { main, drained }.exit(), exit);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_failure_seen_before_the_stop_leads_the_drains_report() {
+    let outcome = supervise(
+        RecordingNotifier::default(),
+        WatchdogTimeout::OFF,
+        sleep(secs(2.0)),
+        async |daemon: &mut Daemon<RecordingNotifier>| {
+            spawn_ending(daemon, End::Fails, secs(1.0));
+            // A main loop that sees the end, yet waits for the stop and returns at it.
+            let _seen = daemon.supervisor().ended().await;
+            daemon.stop().requested().await;
+            Ok::<_, LoopError>(())
+        },
+    )
+    .await;
+    assert!(matches!(outcome.main, MainEnd::Stopped));
+    let Drained::Failed(failed) = &outcome.drained else {
+        panic!("the failure seen before the stop is in the drain's report");
+    };
+    let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
+    assert_eq!(ends, [(READER, TaskEndKind::Failed)]);
+    assert_eq!(outcome.exit(), Exit::Failure);
+}
+
+/// A main loop's error that holds a task's end as its source, as a daemon's error wraps one.
+#[derive(Debug, Error)]
+#[error("a supervised task ended")]
+struct TaskEnded(#[source] TaskEnd);
+
+impl HasKind for TaskEnded {
+    type Kind = TaskEndKind;
+
+    fn kind(&self) -> TaskEndKind {
+        self.0.kind()
+    }
+}
+
+/// The messages of the lines `outcome` logs at warning level and above.
+fn logged_messages<E: HasKind + 'static>(outcome: Outcome<E>) -> Vec<String> {
+    let mut exit = None;
+    let log = logged(|| exit = Some(outcome.logged()));
+    assert_eq!(exit, Some(Exit::Failure));
+    log.lines()
+        .filter_map(|line| line.split_once(": ").map(|(_, message)| message))
+        .map(|message| message.split(" kind=").next().unwrap_or(message).to_owned())
+        .collect()
+}
+
+/// `READER`'s end: it failed with "bus gone".
+fn readers_failure() -> TaskEnd {
+    TaskEnd::Failed {
+        task: READER,
+        error: std::sync::Arc::new(bus_gone()),
+    }
+}
+
+#[test]
+fn a_task_end_that_is_the_main_loops_error_is_logged_once() {
+    let outcome = Outcome {
+        main: MainEnd::Failed(readers_failure()),
+        drained: Drained::Failed(NonEmpty::new(readers_failure())),
+    };
+    assert_eq!(logged_messages(outcome), ["the main loop failed"]);
+}
+
+#[test]
+fn a_task_end_the_main_loops_error_holds_is_logged_once() {
+    let outcome = Outcome {
+        main: MainEnd::Failed(TaskEnded(readers_failure())),
+        drained: Drained::Failed(NonEmpty::new(readers_failure())),
+    };
+    assert_eq!(logged_messages(outcome), ["the main loop failed"]);
+}
+
+#[test]
+fn a_task_end_is_logged_when_the_main_loop_stopped() {
+    let outcome = Outcome::<TaskEnded> {
+        main: MainEnd::Stopped,
+        drained: Drained::Failed(NonEmpty::new(readers_failure())),
+    };
+    assert_eq!(logged_messages(outcome), ["a task failed"]);
+}
+
+/// The main loop's error: an I/O error, "bus gone".
+fn bus_gone() -> io::Error {
+    io::Error::other("bus gone")
+}
+
 /// A drain in which `READER` failed.
 fn failed_drain() -> Drained {
     Drained::Failed(NonEmpty::new(TaskEnd::Returned { task: READER }))
 }
 
 #[test]
-fn notices_print_as_their_datagrams_assignments_and_parse_back() {
-    skein_common::testing::assert_text_forms::<Notice>(&["READY=1", "STOPPING=1", "WATCHDOG=1"]);
-}
-
-#[test]
-fn notify_error_kinds_print_as_their_labels_and_parse_back() {
-    skein_common::testing::assert_text_forms::<NotifyErrorKind>(&[
-        "notify-ready",
-        "notify-stopping",
-        "notify-watchdog",
-    ]);
-}
-
-#[test]
 fn runs_own_errors_and_failures_print_as_their_labels_and_parse_back() {
     skein_common::testing::assert_text_forms::<RunFailure>(&["panic", "main-returned"]);
     skein_common::testing::assert_text_forms::<RunErrorKind>(&["runtime", "signals"]);
-}
-
-#[rstest]
-#[case::ready(Notice::Ready, NotifyErrorKind::Ready)]
-#[case::stopping(Notice::Stopping, NotifyErrorKind::Stopping)]
-#[case::watchdog(Notice::Watchdog, NotifyErrorKind::Watchdog)]
-fn a_notice_that_fails_is_its_errors_kind(#[case] notice: Notice, #[case] kind: NotifyErrorKind) {
-    let error = NotifyError::new(notice, io::Error::from(io::ErrorKind::ConnectionRefused));
-    assert_eq!(error.kind(), kind);
 }

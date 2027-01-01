@@ -4,8 +4,10 @@
 //! [`run`]: a daemon's process, from its logging to its exit status, around its main loop; and
 //! [`Daemon`], what the main loop holds of it (ADR-175 item 5, ADR-192 item 1, ADR-206).
 
+use std::error::Error;
 use std::future::Future;
 use std::io;
+use std::iter;
 use std::pin::pin;
 use std::process::ExitCode;
 
@@ -72,16 +74,29 @@ impl<N: Notifier> Daemon<N> {
     }
 
     /// Tells the service manager the daemon has started (`READY=1`): once its configuration is
-    /// loaded and its socket bound. Nothing once the stop is requested, as the daemon is stopping.
+    /// loaded and its socket bound. Nothing once the stop is requested, as the daemon is stopping:
+    /// [`Readied`] says which.
     ///
     /// # Errors
     /// [`NotifyError`] if the notice could not be sent.
-    pub fn ready(&self) -> Result<(), NotifyError> {
+    pub fn ready(&self) -> Result<Readied, NotifyError> {
         if self.supervisor.stop().is_requested() {
-            return Ok(());
+            return Ok(Readied::Stopping);
         }
-        self.watchdog.notifier().notify(Notice::Ready)
+        self.watchdog.notifier().notify(Notice::Ready)?;
+        Ok(Readied::Sent)
     }
+}
+
+/// What [`Daemon::ready`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Readied {
+    /// `READY=1` was sent.
+    Sent,
+    /// Nothing was sent: the stop is requested, and the daemon is stopping, which `STOPPING=1`
+    /// says.
+    Stopping,
 }
 
 /// Runs a daemon's process around its main loop `main` (ADR-206):
@@ -312,7 +327,10 @@ impl<E> Outcome<E> {
 }
 
 impl<E: HasKind + 'static> Outcome<E> {
-    /// Logs how the daemon ended, each failure with its kind, and gives its exit status.
+    /// Logs how the daemon ended, each failure with its kind, and gives its exit status. A task's
+    /// end that main's error holds, one of its sources, was logged with it: the drain's line
+    /// leaves it out. An `#[error(transparent)]` wrapper hides its end from the sources, so that
+    /// end is logged twice.
     fn logged(self) -> Exit {
         let exit = self.exit();
         match &self.main {
@@ -328,11 +346,23 @@ impl<E: HasKind + 'static> Outcome<E> {
             }
         }
         if let Drained::Failed(ends) = &self.drained {
-            for end in ends {
-                error!(kind = %end.kind(), error = %ErrorChain(end), "a task failed in the drain");
+            for end in ends.iter().filter(|end| !self.main_holds(end)) {
+                error!(kind = %end.kind(), error = %ErrorChain(end), "a task failed");
             }
         }
         exit
+    }
+
+    /// Whether main's error is `end`, or holds it as one of its sources: a task's end is told by
+    /// its task, as a supervisor has one task of a name and reports its end once.
+    fn main_holds(&self, end: &TaskEnd) -> bool {
+        let MainEnd::Failed(error) = &self.main else {
+            return false;
+        };
+        let error: &(dyn Error + 'static) = error;
+        iter::successors(Some(error), |&error| error.source())
+            .filter_map(|error| error.downcast_ref::<TaskEnd>())
+            .any(|held| held.task() == end.task())
     }
 }
 

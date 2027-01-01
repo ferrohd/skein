@@ -113,10 +113,11 @@ impl Supervisor {
 
     /// Requests the stop and waits for every task to end, however long its cleanup takes: the
     /// unit's `TimeoutStopSec` bounds the drain (ADR-206). Consumes the supervisor, so
-    /// nothing is spawned after the stop.
+    /// nothing is spawned after the stop. The first failure, if one was seen before, leads the
+    /// report: it stays reported.
     pub async fn shut_down(mut self) -> Drained {
         self.stop.cancel();
-        let mut failed = Vec::new();
+        let mut failed: Vec<TaskEnd> = self.failed.take().into_iter().collect();
         while let Some((task, joined)) = self.tasks.join_next().await {
             failed.extend(self.end_of(task, joined));
         }
@@ -220,7 +221,8 @@ impl TaskEnd {
 pub enum Drained {
     /// Every task ended without an error or a panic.
     Clean,
-    /// These tasks failed, in the order they ended.
+    /// These tasks failed, in the order they ended: the first failure seen before the stop, if
+    /// any, then those of the drain.
     Failed(NonEmpty<TaskEnd>),
 }
 

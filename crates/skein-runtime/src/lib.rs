@@ -77,7 +77,7 @@ pub use server::{
 };
 pub use service::{Service, SocketPath, SocketPathError, SocketPathErrorKind};
 
-pub use daemon::{Daemon, Exit, MainEnd, Outcome, run};
+pub use daemon::{Daemon, Exit, MainEnd, Outcome, Readied, run};
 pub use notify::{Notice, Notifier, NotifyError, NotifyErrorKind, SdNotify};
 pub use stop::Stop;
 pub(crate) use supervisor::Healthy;

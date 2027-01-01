@@ -102,7 +102,11 @@ async fn a_task_that_ends_before_the_stop_is_reported_with_its_name(
         said(&ended),
         (kind, message.to_owned(), source.map(str::to_owned))
     );
-    assert!(matches!(supervisor.shut_down().await, Drained::Clean));
+    let Drained::Failed(failed) = supervisor.shut_down().await else {
+        panic!("the end stays reported in the drain");
+    };
+    let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
+    assert_eq!(ends, [(READER, kind)], "the server returned at the stop");
 }
 
 #[tokio::test(start_paused = true)]
@@ -238,7 +242,14 @@ async fn a_name_is_free_again_once_its_end_is_reported() {
         panic!("the second reader failed in the drain");
     };
     let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
-    assert_eq!(ends, [(READER, TaskEndKind::Failed)]);
+    assert_eq!(
+        ends,
+        [
+            (READER, TaskEndKind::Returned),
+            (READER, TaskEndKind::Failed)
+        ],
+        "the first reader's end, reported before the stop, then the second's"
+    );
 }
 
 /// Sets its flag when dropped.
