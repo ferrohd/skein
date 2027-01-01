@@ -54,6 +54,7 @@ no secrets in the Nix store · keep PRs small · run `nix flake check` locally b
 |---|---|---|---|
 | S0 | `M0 Bootstrap` | repo, AGENTS.md, flake, CI, workspace | CI green on PRs; issues/milestones generated |
 | S0b | `M0b CI throughput` | fewer runner-minutes and jobs per CI run, cheaper evaluation, the simulator's inputs built once (ADR-162) | a PR run fits under the 20-job cap; a cached push runs only plan and gate; runner-minutes per Rust PR run ≤ 35 |
+| S0c | `M0c Nix review` | one package scope per configuration, fewer repository checks, a reorganised `nix/`, eval tests on nix-unit, a generated options reference (ADR-221) | no module imports `nix/pkgs` itself; every negative eval case names its error; 07 §4 generated |
 | S1 | `M1a Platform & profiles` | `skein.*` modules, etsi profile + assertions, config schema, packages (kernel, batman, wpa_supplicant, wmediumd) | T8 + T28 (eval/unit) pass; packages build |
 | S2 | `M1b Simulator` | simhost, hwsim nodes, static mesh, skein-sim (scenarios, mobility, propagation, events, traffic, airtime, reports) | `mesh-3` VM test; 20-node nightly; 50 nodes locally |
 | S3 | `M1c Networking core` | skein-radiod (nl80211, wpa_supplicant, regdomain/DFS, batman, bridge, nft, DSCP/tc, dnsmasq, anycast, chrony) | T4, T13, T22, T24 (radiod part), T25, T28 in sim/VM |
@@ -70,6 +71,8 @@ no secrets in the Nix store · keep PRs small · run `nix flake check` locally b
 Dependency chain (strict, one agent): S0 → S1 → S2 → S3 → S4 → S5 → S6 → S7 → S8 → S9 → A1 → … → A7 → S10 → H*.
 Owner decision 2026-12-26: `M0b CI throughput` (S0.13–S0.28) is taken up now, before S2's remaining tasks, because
 every task after it pays for CI.
+Owner decision 2027-01-01: `M0c Nix review` (S0.29–S0.45) is taken up now, beside S3, stacked on the open pull requests
+that edit the same files (ADR-221).
 Owner decisions: the hand-over package (S10) is produced **after the apps phase**; if the hardware collaborator
 arrives earlier, **all A-phases are finished first**, then S10, then H1.
 
@@ -161,6 +164,30 @@ of the 20 concurrent jobs; a run asks for 27 jobs and about 53 runner-minutes, a
 | S0.26 | A Rust toolchain for crane and treefmt without rust-src and rust-analyzer, the same release (ADR-074) | S0.18 | ≥ 100 MiB less download per Rust job, or closed with the numbers |
 | S0.27 | The advisories job without the full dev shell | S0.22 | the advisories job green without realising the dev shell, or closed with the numbers |
 | S0.28 | Local loop: `rustdoc-codes` in the dev shell, the clippy hook's arguments as AGENTS.md's | — | switching between the hook and the AGENTS.md command re-checks nothing; the doc-codes run rebuilds no proc macro |
+
+### S0c — Nix review (`M0c`)
+From the Nix review of 2027-01-01 (ADR-221): one package scope per configuration, four repository checks dropped, a
+reorganised `nix/`, eval tests on nix-unit, a generated options reference.
+
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S0.29 | ADR-221: the Nix review's decisions (package wiring, dropped checks, layout, nix-unit, generated options reference, scenario TOML, shared kernel module builder); amends ADR-085, ADR-099, ADR-122 | — | ADR merged; markers on the amended ADRs; index row; 12 §2 and §5 rows |
+| S0.30 | Drop `checks.workspace-deps`, `core-purity` and `test-code-placement` (cargo-deny's `[bans.workspace-dependencies]` instead of the first); `sim-node-closure` becomes a report (ADR-221) | S0.29 | a seeded local `serde = "1"` beside another crate's inherited one fails cargo-deny; `nix/lib/crates.nix` holds manifest rules only; AGENTS.md, 07 §6 and the crates' AGENTS.md name no dropped check; `nix flake check` green |
+| S0.31 | Drop `checks.profile-data-sealed`; the seal alone refuses the data module's replacement outside `nix/tests/` (ADR-221, ADR-122) | S0.29 | `eval-profiles-readonly` green with every case, plus a host that disables the data module without defining the data; `profiles.json` unchanged |
+| S0.32 | Nix layout: `nix/pkgs/rust/`, `nix/checks/`, `nix/tests/{eval,vm/lib,vm/experiments}/`, `nix/lib/profiles-l5.nix`, `nix/reports/`, with `git mv` (ADR-221) | S0.30, S0.31 | renames and path edits only; every package's, Rust check's and VM test's drvPath unchanged; other checks' reports unchanged; 07 §1 and AGENTS.md's map updated; moves in `.git-blame-ignore-revs` |
+| S0.33 | `nix/pkgs/rust/` split by concern: build and packages, sources, cargo checks, policy checks, data lists | S0.32 | every package's and check's drvPath unchanged |
+| S0.34 | One package scope per configuration (`nix/modules/packages.nix`); `modulePackage` options for batman-adv, cfg80211 and hwsim; `skein.simhost.package` defaults to skein-sim (ADR-221) | S0.32 | sim-node's, simhost's and the reference node's toplevel drvPaths unchanged; no module imports `nix/pkgs`; `node-rust-packages` also pins simhost's skein-sim; an eval case shows a host's `skein.batman.modulePackage` in `boot.extraModulePackages` |
+| S0.35 | One builder for the in-tree kernel modules Skein patches (cfg80211, mac80211_hwsim), each with the guard against nixpkgs' kernel patches (ADR-221) | S0.32 | both `.ko` files bit-identical to before (shown); `header-numbers`, VM tests `kernel`, `wmediumd`, `simhost` green |
+| S0.36 | Checks and experiments called through `lib.callPackageWith`; no `lib.makeOverridable (import …)` | S0.32 | every check's and experiment's drvPath unchanged; `experiments.sim-reboot.override { cycles = …; }` still works |
+| S0.37 | A shared runNixOSTest module for the simulator's VM tests: simhost machine, defaults, size | S0.34, S0.36 | no VM test repeats the simhost block or sets `skein.simhost.package`; each changed machine drvPath listed with its cause; every sim VM test green |
+| S0.38 | VM test scenarios from Nix attrsets with `pkgs.formats.toml` (ADR-221) | S0.37 | each scenario's `skein-sim check --links` output identical before and after (shown); every sim VM test and experiment green or evaluates |
+| S0.39 | nix-unit for the eval tests, first `eval-options`: every failing case names its error (ADR-221) | S0.32 | every case kept; a seeded unrelated break fails the negative cases; evaluation time against the current (19 s in CI) in the PR; 07 §3 updated if an input is added |
+| S0.40 | nix-unit: `eval-platforms`, `eval-disabled`, `eval-pending` and `eval-crates`; one shared `base` module | S0.39, S0.30 | every case kept, each negative with its message; the old harnesses gone |
+| S0.41 | nix-unit: `eval-profiles-readonly`, each refusal by its message (risk:high) | S0.39, S0.31 | every case kept; each refused case matches the seal's, the read-only or the type's message |
+| S0.42 | nix-unit: `regulatory-checks`' layers, `typeRejected` cases by their type error (risk:high) | S0.39 | the number of cases and the [Ax] ids per case unchanged (shown); `report.py` gone |
+| S0.43 | The NixOS options reference generated by `nixosOptionsDoc` and checked; 07 §4 points to it (ADR-221) | S0.34 | the check fails on a changed description until `nix run .#update-fixtures`; every visible `skein.*` option has a description; 07 §4's block replaced |
+| S0.44 | Small Nix items: `_class = "nixos"`, `lib.getExe`, `pending.nix` keyed by option path, `packageChecks` as a flake-parts option, nixf-diagnose | S0.32, S0.40 | importing `nixosModules.skein` into another module class fails with the class error; warnings' text unchanged; `nix fmt` clean with nixf-diagnose |
+| S0.45 | VM tests found by `lib.packagesFromDirectoryRecursive`: a new test needs no edit in `checks.nix` | S0.36, S0.37 | the check names unchanged; a new test file appears in `checks` and `ci.jobs` |
 
 ### S1 — Platform modules, profiles, packages (`M1a`)
 | ID | Title | Dep | Acceptance |
@@ -494,7 +521,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S0b 16 · S1 23 · S2 78 · S3 93 · S4 19 · S5 6 · S6 10 · S7 10 · S8 10 · S9 6 · S10 4 · A 28 = **315 issues** (S1.04, S1.20, S2.05, S2.06, S2.09 and S2.12 split into a/b, S2.02 and S2.10 into a/b/c, S2.13 into a/b/c/d, S2.14 into a–g; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086; S2.22–S2.28, S3.06b–S3.13c, S6.02b–S6.07, S9.02b and A1.03b–A1.03e from the 2026-12 network review; S2.29–S2.61 from the 2026-12 Rust review; S0.13–S0.28 from the 2026-12 CI analysis; S3.01c–S3.01n, S3.02a–S3.02m, S3.03a, S3.04a–S3.04c, S3.15a, S4.01a/b, S4.05a/b, S4.07a–S4.07c and S4.09a from the 2026-12 architecture review; S3.01o–S3.01u, S3.02n–S3.02v and S3.16–S3.16j from the 2026-12-31 Rust review; S3.01v–S3.01x and S3.04d from the owner's decisions of 2026-12-31, ADR-206–ADR-211)
+Totals: S0 12 · S0b 16 · S0c 17 · S1 23 · S2 78 · S3 93 · S4 19 · S5 6 · S6 10 · S7 10 · S8 10 · S9 6 · S10 4 · A 28 = **332 issues** (S1.04, S1.20, S2.05, S2.06, S2.09 and S2.12 split into a/b, S2.02 and S2.10 into a/b/c, S2.13 into a/b/c/d, S2.14 into a–g; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086; S2.22–S2.28, S3.06b–S3.13c, S6.02b–S6.07, S9.02b and A1.03b–A1.03e from the 2026-12 network review; S2.29–S2.61 from the 2026-12 Rust review; S0.13–S0.28 from the 2026-12 CI analysis; S0.29–S0.45 from the 2027-01-01 Nix review (ADR-221); S3.01c–S3.01n, S3.02a–S3.02m, S3.03a, S3.04a–S3.04c, S3.15a, S4.01a/b, S4.05a/b, S4.07a–S4.07c and S4.09a from the 2026-12 architecture review; S3.01o–S3.01u, S3.02n–S3.02v and S3.16–S3.16j from the 2026-12-31 Rust review; S3.01v–S3.01x and S3.04d from the owner's decisions of 2026-12-31, ADR-206–ADR-211)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---
