@@ -1,4 +1,4 @@
-# ADR-196 skein-radio-core plans a band's interface creation as an action of its own, before its TX power
+# ADR-196 skein-radio-core plans a band's interface creation as an action of its own, before its TX power **[Amended by ADR-210: item 2, IPv6 off before the TX power, the coverage class and `mesh_nolearn` as actions of their own]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31

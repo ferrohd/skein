@@ -1,4 +1,4 @@
-# ADR-192 radiod bounds every command below its watchdog's ping interval
+# ADR-192 radiod bounds every command below its watchdog's ping interval **[Amended by ADR-208: item 2, the bound measured first, in S3.04d; ADR-211: the reload's task deferred to the first module that reloads]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31

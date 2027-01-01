@@ -76,7 +76,7 @@
 | MediaMTX | RTSP media server; on every node it serves `rtsp://10.73.255.254:8554/skein-<S>` to the local EUD and joins the HQ or LQ multicast group of source S (per-viewer rendition selection: HQ if the path throughput to S is ≥ 1.5 × HQ bitrate for 10 s, switch at keyframes with hysteresis; ADR-064) |
 | Mesh-under / route-over | Multi-hop forwarding below the IP link, so that the mesh is one IP link (mesh-under, as batman-adv), or in the IP layer (route-over) (RFC 6606 §3; ADR-137) |
 | `mesh24` / `mesh5` | Skein's 802.11s interfaces on 2.4 GHz (batman primary hard interface, on every node incl. `uas`) and 5 GHz (DFS channel plan, `ground` nodes only) |
-| `mesh_nolearn` | mac80211 mesh parameter (NL80211_MESHCONF_NOLEARN, upstream since Linux 5.9) that avoids HWMP multi-hop path discovery towards direct neighbours; wpa_supplicant does not set it, so `skein-radiod` runs `iw dev <if> set mesh_param mesh_nolearn 1` after join (with `mesh_fwding=0`, ADR-063) |
+| `mesh_nolearn` | mac80211 mesh parameter (NL80211_MESHCONF_NOLEARN, upstream since Linux 5.9) that avoids HWMP multi-hop path discovery towards direct neighbours; wpa_supplicant does not set it, so `skein-radiod` sets it over nl80211 after the join, an action of its plan (with `mesh_fwding=0`, ADR-063, ADR-210) |
 | MIMIT | Ministero delle Imprese e del Made in Italy: Italian ministry responsible for radio frequency matters. Not consulted (ADR-068); see A-REG-1..4 |
 | Mininet-WiFi | Wi-Fi network emulator built on mac80211_hwsim + wmediumd; Skein ports its mobility/propagation models and packages its wmediumd fork (ADR-049, ADR-063) |
 | MLA | batman-adv multicast listener announcements: nodes announce their multicast listeners so batman can deliver only to subscribers |
