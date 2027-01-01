@@ -18,7 +18,7 @@
 //! marked as such; every threshold but `count`'s is a line at its bound on the value axis.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroU128, NonZeroUsize};
 use std::time::Duration;
 
 use crate::records::PlayedEvent;
@@ -33,6 +33,12 @@ pub(crate) const POINTS_MAX: usize = 1000;
 /// more than [`POINTS_MAX`] values. Presentation only, the owner's choice (ADR-135): a 1-h run's
 /// buckets are 7.2 s.
 pub(crate) const BUCKETS: u32 = 500;
+
+/// [`BUCKETS`], as the divisor of a bucket's [`edge`].
+const BUCKETS_NONZERO: NonZeroU32 = match NonZeroU32::new(BUCKETS) {
+    Some(n) => n,
+    None => panic!("a plot has buckets"),
+};
 
 /// An assert's plot.
 #[derive(Debug, Clone, PartialEq)]
@@ -345,30 +351,40 @@ fn event_marks(events: &[PlayedEvent], from: Duration, to: Duration) -> Vec<Even
         .collect()
 }
 
-/// Which of the [`BUCKETS`] equal buckets of `[from, to)` holds `t`; the last holds `to`.
+/// Which of the [`BUCKETS`] equal buckets of `[from, to)` holds `t`: the last whose [`edge`] is at
+/// or before it, so the last holds `to`; on an axis of no length, the first.
 fn bucket_of(t: Duration, from: Duration, to: Duration) -> u32 {
     let span = to.saturating_sub(from).as_nanos();
     let offset = t.saturating_sub(from).as_nanos();
     let last = BUCKETS.saturating_sub(1);
+    // Bucket i starts ⌊span·i / BUCKETS⌋ ns after `from`, at or before `offset` while
+    // span·i < (offset + 1)·BUCKETS: for each i up to ⌊((offset + 1)·BUCKETS − 1) / span⌋.
     offset
+        .saturating_add(1)
         .saturating_mul(u128::from(BUCKETS))
+        .saturating_sub(1)
         .checked_div(span)
         .map_or(0, |i| u32::try_from(i).unwrap_or(last).min(last))
 }
 
-/// The `i`-th of the [`BUCKETS`] equal buckets of `[from, to)`.
+/// Where the `i`-th of the [`BUCKETS`] equal buckets of `[from, to)` starts: `span · i / BUCKETS`
+/// after `from`, rounded down to a nanosecond. The `BUCKETS`-th is `to`, as is any past it. The one
+/// definition of the buckets: [`bucket`] draws them, [`bucket_of`] fills them.
+fn edge(i: u32, from: Duration, to: Duration) -> Duration {
+    // In nanoseconds, as `bucket_of` counts them: a span's, about 1.8e28 at most, times BUCKETS
+    // fit a u128.
+    let span = to.saturating_sub(from).as_nanos();
+    let nanos =
+        span.saturating_mul(u128::from(i.min(BUCKETS))) / NonZeroU128::from(BUCKETS_NONZERO);
+    // An edge is at most the span, so it is below `Duration::MAX`.
+    from.saturating_add(Duration::from_nanos_u128(nanos))
+}
+
+/// The `i`-th of the [`BUCKETS`] equal buckets of `[from, to)`: from its [`edge`] to the next.
 fn bucket(i: u32, from: Duration, to: Duration) -> Bucket {
-    let span = to.saturating_sub(from);
-    let edge = |i: u32| {
-        let offset = span
-            .checked_mul(i)
-            .and_then(|scaled| scaled.checked_div(BUCKETS))
-            .unwrap_or(span);
-        from.saturating_add(offset)
-    };
     Bucket {
-        start: edge(i),
-        end: edge(i.saturating_add(1)),
+        start: edge(i, from, to),
+        end: edge(i.saturating_add(1), from, to),
     }
 }
 
