@@ -330,6 +330,16 @@ fn a_shipped_profiles_band_limits_give_the_same_ceiling(
     );
 }
 
+/// The card's maximum is a level, its own floor: `Settable::card_max` gives what `Settable::new`
+/// gives for its term, at every level mac80211 has.
+#[test]
+fn a_cards_maximum_is_its_own_floor_at_every_level() {
+    for dbm in 0..=u8::MAX {
+        let card = Settable::card_max(TxLevel::from_dbm(dbm));
+        assert_eq!(Settable::new(card.term), Ok(card), "{dbm} dBm");
+    }
+}
+
 #[test]
 fn the_ceiling_reports_its_bound_before_the_card_is_known() {
     let etsi = ceiling(limits_of("etsi", "mesh24"), antenna(5.5, 1.0), None).expect("settable");

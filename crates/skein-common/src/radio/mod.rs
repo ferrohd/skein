@@ -240,8 +240,9 @@ impl TxLevel {
     /// refuses a negative power, and the band stays down (A16).
     #[must_use]
     pub fn floor(power: Dbm) -> Option<Self> {
-        let mbm = u32::try_from(power.hundredths()).ok()?;
-        Some(Self::from_mbm_floor(mbm))
+        u32::try_from(power.hundredths())
+            .ok()
+            .map(Self::from_mbm_floor)
     }
 
     /// The level in dBm.

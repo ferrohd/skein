@@ -78,6 +78,7 @@ fn tx_levels_are_whole_non_negative_dbm(#[case] mbm: u32, #[case] dbm: u8) {
 #[case::a_fractional_power(1550, Some(15))]
 #[case::the_highest_level(25_500, Some(255))]
 #[case::just_below_256_dbm(25_599, Some(255))]
+#[case::the_first_power_past_the_highest_level(25_600, Some(255))]
 #[case::the_highest_power(i32::MAX, Some(255))]
 fn a_power_floors_to_a_level_from_0_dbm_up(#[case] hundredths: i32, #[case] dbm: Option<u8>) {
     let level = TxLevel::floor(Dbm::from_hundredths(hundredths));
