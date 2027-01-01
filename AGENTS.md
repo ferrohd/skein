@@ -174,9 +174,9 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   is strum's generated conversion (`self.into()`), exhaustive by construction with no second list to keep in step; a
   standalone `…Kind` enum (several variants share a kind, or the error is a struct) comes from an exhaustive `match`.
   No `_` arm either way. Logs and metrics take the enum, never a string, so every series starts at zero and no label
-  can be misspelt; the text label comes from the enum. Its `TextForm::WHAT`, which a label that fails to parse prints
-  (`unknown netlink error "x"`), names the error and ends in `error` (`settings error`, `socket path error`), never in
-  `kind` (#970); the kind of something that is no error names that thing (`stop reason`, `mounting`).
+  can be misspelt; the text label comes from the enum. The kind's `TextForm::WHAT`, which a label that fails to parse
+  prints (`unknown netlink error "x"`), names the error and ends in `error` (`settings error`, `socket path error`),
+  never in `kind` (#970); the kind of something that is no error names that thing (`down reason`, `verdict`).
 - **Time is a parameter:** decision logic takes `now: Instant` (or an elapsed `Duration`) as an argument and never
   reads the clock; only the loop or adapter calls `Instant::now()`, tokio's (`tokio::time::Instant`), which paused
   tests control. A daemon's core reads no clock at all (ADR-175). Clippy checks it: the root `clippy.toml`'s
