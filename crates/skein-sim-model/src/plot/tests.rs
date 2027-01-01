@@ -280,6 +280,33 @@ fn an_assert_without_samples_has_no_plot(#[case] name: &str, #[case] samples: Sa
     assert_eq!(plot(&judged(&run, name, (0, 60), samples), &[]), None);
 }
 
+/// Bucket edges are rounded down to a nanosecond, so where a span of nanoseconds is not a multiple
+/// of `BUCKETS`, some are drawn a nanosecond early, and on an axis shorter than `BUCKETS`
+/// nanoseconds some are empty: a time is in the last bucket that starts at or before it.
+#[rstest]
+#[case::the_first_nanosecond_of_a_bucket_ending_early(1001, 1, 0, (0, 2))]
+#[case::a_nanosecond_at_an_edge_rounded_down(1001, 2, 1, (2, 4))]
+#[case::the_end_of_the_axis(1001, 1001, 499, (998, 1001))]
+#[case::the_start_of_a_short_axis(100, 0, 4, (0, 1))]
+#[case::a_nanosecond_into_a_short_axis(100, 1, 9, (1, 2))]
+#[case::an_axis_of_no_length(0, 0, 0, (0, 0))]
+fn a_time_is_in_the_last_bucket_that_starts_at_or_before_it(
+    #[case] span: u64,
+    #[case] offset: u64,
+    #[case] expected: u32,
+    #[case] (start, end): (u64, u64),
+) {
+    let from = secs(3);
+    let at = |ns: u64| from.saturating_add(Duration::from_nanos(ns));
+    let to = at(span);
+    let i = bucket_of(at(offset), from, to);
+    let drawn = Bucket {
+        start: at(start),
+        end: at(end),
+    };
+    assert_eq!((i, bucket(i, from, to)), (expected, drawn));
+}
+
 #[test]
 fn the_buckets_tile_the_axis_and_hold_its_ends() {
     let (from, to) = (secs(3), ms(10_500));
@@ -471,14 +498,14 @@ proptest! {
         prop_assert!(bucket_of(early, from, to) <= bucket_of(late, from, to));
     }
 
-    // Closed at its end: `bucket` rounds its edges down to a nanosecond, so a time `bucket_of` puts
-    // in a bucket may be at its end, and on an axis shorter than `BUCKETS` nanoseconds a bucket
-    // may hold no time but its start.
     #[test]
     fn a_time_on_the_axis_lies_within_the_bucket_drawn_for_it(
         (from, to, t, _) in axis_and_two_times(),
     ) {
-        let drawn = bucket(bucket_of(t, from, to), from, to);
-        prop_assert!(drawn.start() <= t && t <= drawn.end(), "{:?} in {:?}", t, drawn);
+        let i = bucket_of(t, from, to);
+        let drawn = bucket(i, from, to);
+        // `to` is in the bucket that ends there: the last, or on an axis of no length any.
+        let holds = drawn.start() <= t && (t < drawn.end() || t == to && drawn.end() == to);
+        prop_assert!(holds, "{:?} in bucket {}, {:?}", t, i, drawn);
     }
 }

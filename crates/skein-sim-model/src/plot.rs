@@ -345,30 +345,39 @@ fn event_marks(events: &[PlayedEvent], from: Duration, to: Duration) -> Vec<Even
         .collect()
 }
 
-/// Which of the [`BUCKETS`] equal buckets of `[from, to)` holds `t`; the last holds `to`.
+/// Which of the [`BUCKETS`] equal buckets of `[from, to)` holds `t`: the last whose [`edge`] is at
+/// or before it, so the last holds `to`; on an axis of no length, the first.
 fn bucket_of(t: Duration, from: Duration, to: Duration) -> u32 {
     let span = to.saturating_sub(from).as_nanos();
     let offset = t.saturating_sub(from).as_nanos();
     let last = BUCKETS.saturating_sub(1);
+    // Bucket i starts ⌊span·i / BUCKETS⌋ ns after `from`, at or before `offset` while
+    // span·i < (offset + 1)·BUCKETS: for each i up to ⌊((offset + 1)·BUCKETS − 1) / span⌋.
     offset
+        .saturating_add(1)
         .saturating_mul(u128::from(BUCKETS))
+        .saturating_sub(1)
         .checked_div(span)
         .map_or(0, |i| u32::try_from(i).unwrap_or(last).min(last))
 }
 
-/// The `i`-th of the [`BUCKETS`] equal buckets of `[from, to)`.
-fn bucket(i: u32, from: Duration, to: Duration) -> Bucket {
+/// Where the `i`-th of the [`BUCKETS`] equal buckets of `[from, to)` starts: `span · i / BUCKETS`
+/// after `from`, rounded down to a nanosecond. The `BUCKETS`-th is `to`. The one definition of the
+/// buckets: [`bucket`] draws them, [`bucket_of`] fills them.
+fn edge(i: u32, from: Duration, to: Duration) -> Duration {
     let span = to.saturating_sub(from);
-    let edge = |i: u32| {
-        let offset = span
-            .checked_mul(i)
-            .and_then(|scaled| scaled.checked_div(BUCKETS))
-            .unwrap_or(span);
-        from.saturating_add(offset)
-    };
+    let offset = span
+        .checked_mul(i)
+        .and_then(|scaled| scaled.checked_div(BUCKETS))
+        .unwrap_or(span);
+    from.saturating_add(offset)
+}
+
+/// The `i`-th of the [`BUCKETS`] equal buckets of `[from, to)`: from its [`edge`] to the next.
+fn bucket(i: u32, from: Duration, to: Duration) -> Bucket {
     Bucket {
-        start: edge(i),
-        end: edge(i.saturating_add(1)),
+        start: edge(i, from, to),
+        end: edge(i.saturating_add(1), from, to),
     }
 }
 
