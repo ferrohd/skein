@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use skein_common::non_empty::NonEmpty;
-use skein_common::radio::{Band, PerBand};
-use skein_common::units::{Dbm, TimeUnits};
+use skein_common::radio::{Band, CoverageClass, Mbps, PerBand};
+use skein_common::units::{Dbm, Metres, TimeUnits};
 
 use super::raw::{RawBatman, RawMeshLink};
 
@@ -44,10 +44,10 @@ impl fmt::Display for RssiThreshold {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkSettings {
     beacon_interval: TimeUnits,
-    basic_rates_mbps: NonEmpty<NonZeroU64>,
-    mcast_rate_mbps: NonZeroU64,
+    basic_rates: NonEmpty<Mbps>,
+    mcast_rate: Mbps,
     rssi_threshold: PerBand<RssiThreshold>,
-    distance_m: PerBand<NonZeroU64>,
+    distance: PerBand<Metres>,
     max_peer_links: NonZeroU64,
     plink_timeouts: Duration,
     max_inactivity: Duration,
@@ -57,10 +57,10 @@ impl From<RawMeshLink> for LinkSettings {
     fn from(raw: RawMeshLink) -> Self {
         Self {
             beacon_interval: raw.beacon_int_tu,
-            basic_rates_mbps: raw.basic_rates_mbps,
-            mcast_rate_mbps: raw.mcast_rate_mbps,
+            basic_rates: raw.basic_rates_mbps,
+            mcast_rate: raw.mcast_rate_mbps,
             rssi_threshold: raw.rssi_threshold_dbm,
-            distance_m: raw.distance_m,
+            distance: raw.distance_m,
             max_peer_links: raw.max_peer_links,
             plink_timeouts: Duration::from_millis(raw.plink_timeouts_ms.get()),
             max_inactivity: Duration::from_secs(raw.max_inactivity_s.get()),
@@ -75,16 +75,16 @@ impl LinkSettings {
         self.beacon_interval
     }
 
-    /// Basic rates in Mb/s (802.11b rates disabled); at least one.
+    /// Basic rates (802.11b rates disabled); at least one.
     #[must_use]
-    pub const fn basic_rates_mbps(&self) -> &NonEmpty<NonZeroU64> {
-        &self.basic_rates_mbps
+    pub const fn basic_rates(&self) -> &NonEmpty<Mbps> {
+        &self.basic_rates
     }
 
-    /// Multicast rate in Mb/s.
+    /// Multicast rate.
     #[must_use]
-    pub const fn mcast_rate_mbps(&self) -> NonZeroU64 {
-        self.mcast_rate_mbps
+    pub const fn mcast_rate(&self) -> Mbps {
+        self.mcast_rate
     }
 
     /// Peering RSSI threshold of `band`.
@@ -93,10 +93,22 @@ impl LinkSettings {
         *self.rssi_threshold.get(band)
     }
 
-    /// Coverage-class distance in metres of `band`; the card uses the larger of the two (ADR-063).
+    /// Coverage-class distance of `band`; the card uses the larger of the two (ADR-063).
     #[must_use]
-    pub const fn distance_m(&self, band: Band) -> NonZeroU64 {
-        *self.distance_m.get(band)
+    pub const fn distance(&self, band: Band) -> Metres {
+        *self.distance.get(band)
+    }
+
+    /// The node's coverage class (04 §4.2, ADR-063, ADR-210): one value for the card, the class of
+    /// the longer of the two bands' distances whichever bands run, as `iw phy set distance`
+    /// computes it. A18 keeps both distances of a profile the node trusts within class 255, at
+    /// build time (05 §4, ADR-076), so this is that distance's class; a longer distance, which no
+    /// such profile has, gets the largest class: the parse refuses no profile data again, and no
+    /// caller is left with an error it can only drop.
+    #[must_use]
+    pub fn coverage_class(&self) -> CoverageClass {
+        let longest = self.distance(Band::Mesh24).max(self.distance(Band::Mesh5));
+        CoverageClass::for_distance(longest).unwrap_or(CoverageClass::LARGEST)
     }
 
     /// Maximum mesh peer links.

@@ -130,7 +130,7 @@ struct PlannedRadio<P> {
     /// Its TX power (05 §2.3), or its ceiling until its `card_max` is known.
     power: P,
     frequency: Khz,
-    /// The BSS's basic rates (Mb/s) (the profile's `basic_rates_mbps`, 04 §4.1): at least one.
+    /// The BSS's basic rates (Mb/s) (the profile's `basicRatesMbps`, 04 §4.1): at least one.
     basic_rates: NonEmpty<u64>,
 }
 
@@ -171,8 +171,8 @@ impl LinkPlan {
                             basic_rates: plan
                                 .link()
                                 .settings()
-                                .basic_rates_mbps()
-                                .mapped_ref(|rate| rate.get()),
+                                .basic_rates()
+                                .mapped_ref(|rate| rate.get().get()),
                         });
                     }
                     // Both bands say so; the node is listed once.

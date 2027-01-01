@@ -153,13 +153,13 @@ impl fmt::Display for WpaConfig<'_> {
         }
         writeln!(f, "    beacon_int={}", settings.beacon_interval().count())?;
         write!(f, "    mesh_basic_rates=")?;
-        for (i, rate) in settings.basic_rates_mbps().iter().enumerate() {
+        for (i, rate) in settings.basic_rates().iter().enumerate() {
             let separator = if i == 0 { "" } else { " " };
-            let units = rate.get().saturating_mul(RATE_UNITS_PER_MBPS);
+            let units = rate.get().get().saturating_mul(RATE_UNITS_PER_MBPS);
             write!(f, "{separator}{units}")?;
         }
         writeln!(f)?;
-        writeln!(f, "    mcast_rate={}", settings.mcast_rate_mbps())?;
+        writeln!(f, "    mcast_rate={}", settings.mcast_rate().get())?;
         writeln!(f, "    mesh_fwding=0")?;
         writeln!(
             f,

@@ -137,28 +137,58 @@ fn a_tx_level_is_its_dbm_in_mbm_in_the_power_and_in_text() {
     assert_eq!(level.to_string(), "22 dBm");
 }
 
+// A distance is at least 1 m (`Metres`), as the profile's `distanceM` (Nix `types.ints.positive`).
 #[rstest]
-#[case::no_distance(0, 0)]
 #[case::one_metre(1, 1)]
 #[case::one_class_exactly(450, 1)]
 #[case::just_past_one_class(451, 2)]
 #[case::the_mesh5_default(3000, 7)]
 #[case::the_mesh24_default(5000, 12)]
 #[case::the_last_class(114_750, 255)]
-fn a_distance_gives_the_coverage_class_iw_sets(#[case] metres: u64, #[case] class: u8) {
+fn a_distance_gives_the_coverage_class_iw_sets(#[case] n: u64, #[case] class: u8) {
     assert_eq!(
-        CoverageClass::for_distance(metres),
+        CoverageClass::for_distance(crate::testing::metres(n)),
         Ok(CoverageClass::new(class))
     );
+}
+
+/// A rate reads as the count of Mb/s it wraps, the profile's `basicRatesMbps` and `mcastRateMbps`
+/// as before it had a type of its own: the same values, the same refusals and messages (ADR-076).
+#[rstest]
+#[case::one("1")]
+#[case::the_plans_multicast_rate("24")]
+#[case::the_longest("18446744073709551615")]
+#[case::zero("0")]
+#[case::negative("-1")]
+#[case::a_fraction("5.5")]
+#[case::a_string("\"24\"")]
+#[case::past_u64("18446744073709551616")]
+fn a_rate_reads_as_its_count_of_mbps(#[case] json: &str) {
+    let read = |json| {
+        serde_json::from_str::<Mbps>(json)
+            .map(Mbps::get)
+            .map_err(|e| e.to_string())
+    };
+    let count = serde_json::from_str::<std::num::NonZeroU64>(json).map_err(|e| e.to_string());
+    assert_eq!(read(json), count);
+}
+
+#[test]
+fn the_largest_class_is_the_last_distances() {
+    assert_eq!(
+        CoverageClass::for_distance(crate::testing::metres(114_750)),
+        Ok(CoverageClass::LARGEST)
+    );
+    assert_eq!(CoverageClass::LARGEST.get(), 255);
 }
 
 #[rstest]
 #[case::just_past_the_last_class(114_751)]
 #[case::the_longest(u64::MAX)]
-fn a_distance_past_class_255_is_too_long(#[case] metres: u64) {
+fn a_distance_past_class_255_is_too_long(#[case] n: u64) {
     assert_eq!(
-        CoverageClass::for_distance(metres),
-        Err(DistanceTooLong(metres))
+        CoverageClass::for_distance(crate::testing::metres(n)),
+        Err(DistanceTooLong(n))
     );
 }
 

@@ -12,8 +12,8 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Deserializer};
 use skein_common::non_empty::NonEmpty;
-use skein_common::radio::{Channel24, PerBand, Regdomain};
-use skein_common::units::{Dbm, TimeUnits};
+use skein_common::radio::{Channel24, Mbps, PerBand, Regdomain};
+use skein_common::units::{Dbm, Metres, TimeUnits};
 
 use super::Regdb;
 use super::band::{AllowedPairs, ChannelSelection, ProfileError};
@@ -106,10 +106,10 @@ pub(super) struct RawMeshLink {
     #[serde(rename = "beaconIntTU")]
     pub(super) beacon_int_tu: TimeUnits,
     #[serde(deserialize_with = "non_empty")]
-    pub(super) basic_rates_mbps: NonEmpty<NonZeroU64>,
-    pub(super) mcast_rate_mbps: NonZeroU64,
+    pub(super) basic_rates_mbps: NonEmpty<Mbps>,
+    pub(super) mcast_rate_mbps: Mbps,
     pub(super) rssi_threshold_dbm: PerBand<RssiThreshold>,
-    pub(super) distance_m: PerBand<NonZeroU64>,
+    pub(super) distance_m: PerBand<Metres>,
     pub(super) max_peer_links: NonZeroU64,
     #[serde(rename = "plinkTimeouts")]
     pub(super) plink_timeouts_ms: NonZeroU64,

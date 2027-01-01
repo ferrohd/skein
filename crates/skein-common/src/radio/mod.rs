@@ -22,14 +22,14 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use crate::name::{TextForm, UnknownName};
-use crate::units::Dbm;
+use crate::units::{Dbm, Metres};
 
 mod freq;
 pub mod groups;
 mod rate;
 
 pub use freq::{Channel5, Channel24, ChannelError, FreqRange, Khz, Pair40, PairError};
-pub use rate::{Bitrate, Throughput};
+pub use rate::{Bitrate, Mbps, Throughput};
 
 /// Hundredths of a dBm (mBm) per dBm.
 const MBM_PER_DBM: u32 = 100;
@@ -282,19 +282,23 @@ const METRES_PER_COVERAGE_CLASS: u64 = 450;
 pub struct CoverageClass(u8);
 
 impl CoverageClass {
+    /// The largest class, the most nl80211's `u8` holds: it covers 114 750 m (04 §4.2, ADR-210).
+    pub const LARGEST: Self = Self(u8::MAX);
+
     /// The class `class`, as nl80211 reads it.
     #[must_use]
     pub const fn new(class: u8) -> Self {
         Self(class)
     }
 
-    /// The class for a link `metres` long, as `iw phy <phy> set distance` computes it (04 §4.2,
+    /// The class for a link `distance` long, as `iw phy <phy> set distance` computes it (04 §4.2,
     /// ADR-210): the distance over 450 m, rounded up, `(distance + 449) / 450` (iw 6.17
     /// `phy.c:685`).
     ///
     /// # Errors
     /// [`DistanceTooLong`] beyond class 255, 114 750 m, which iw refuses too (`phy.c:686-687`).
-    pub fn for_distance(metres: u64) -> Result<Self, DistanceTooLong> {
+    pub fn for_distance(distance: Metres) -> Result<Self, DistanceTooLong> {
+        let metres = distance.get().get();
         u8::try_from(metres.div_ceil(METRES_PER_COVERAGE_CLASS))
             .ok()
             .map(Self)

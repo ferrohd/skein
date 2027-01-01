@@ -290,6 +290,25 @@ fn directed_hundredths(value: f64, rounding: Rounding) -> i32 {
     i32::try_from(signed).unwrap_or(if negative { i32::MIN } else { i32::MAX })
 }
 
+/// A distance in whole metres, at least 1: a band's link distance as the profile gives it (05 §2.1
+/// `distanceM`, Nix `types.ints.positive`), which sets the card's coverage class (04 §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+pub struct Metres(NonZeroU64);
+
+impl Metres {
+    /// `metres` metres.
+    #[must_use]
+    pub const fn new(metres: NonZeroU64) -> Self {
+        Self(metres)
+    }
+
+    /// The distance in metres.
+    #[must_use]
+    pub const fn get(self) -> NonZeroU64 {
+        self.0
+    }
+}
+
 /// A time in 802.11 time units (1 TU = 1024 µs), as `wpa_supplicant` expects for `beacon_int`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 pub struct TimeUnits(NonZeroU64);

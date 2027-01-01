@@ -5,7 +5,6 @@
 //! equal to the file Nix generates by the flake check `rust-fixtures`, so a schema change on
 //! either side fails CI.
 
-use std::num::NonZeroU64;
 use std::time::Duration;
 
 use proptest::prelude::*;
@@ -122,9 +121,9 @@ fn shipped_etsi_has_the_values_of_the_plan() {
         link.beacon_interval().as_duration(),
         Duration::from_micros(204_800)
     );
-    let rates: Vec<u64> = link.basic_rates_mbps().iter().map(|r| r.get()).collect();
+    let rates: Vec<u64> = link.basic_rates().iter().map(|r| r.get().get()).collect();
     assert_eq!(rates, [6, 12, 24]);
-    assert_eq!(link.mcast_rate_mbps().get(), 24);
+    assert_eq!(link.mcast_rate().get().get(), 24);
     let threshold = |band| link.rssi_threshold(band);
     assert_eq!(
         (threshold(Band::Mesh24).dbm(), threshold(Band::Mesh5).dbm()),
@@ -132,14 +131,11 @@ fn shipped_etsi_has_the_values_of_the_plan() {
     );
     assert_eq!(threshold(Band::Mesh5).power(), Dbm::from_whole(-82));
     assert_eq!(threshold(Band::Mesh24).to_string(), "-80 dBm");
-    assert_eq!(
-        link.distance_m(Band::Mesh24),
-        NonZeroU64::new(5000).expect("non-zero")
-    );
-    assert_eq!(
-        link.distance_m(Band::Mesh5),
-        NonZeroU64::new(3000).expect("non-zero")
-    );
+    let metres = skein_common::testing::metres;
+    assert_eq!(link.distance(Band::Mesh24), metres(5000));
+    assert_eq!(link.distance(Band::Mesh5), metres(3000));
+    // 04 §4.1's 5000 m, the longer, gives class 12 (ADR-210).
+    assert_eq!(link.coverage_class().get(), 12);
     assert_eq!(link.max_peer_links().get(), 16);
     assert_eq!(link.plink_timeouts(), Duration::from_millis(255));
     assert_eq!(link.max_inactivity(), Duration::from_secs(30));
@@ -234,6 +230,57 @@ proptest! {
                 prop_assert_eq!(cac.as_secs(), cac_s, "{}", band);
             }
         }
+    }
+}
+
+/// The fixture with the bands' `distanceM` set.
+fn with_distances(mesh24: u64, mesh5: u64) -> Value {
+    let mut file = with("/etsi/mesh/distanceM/mesh24", json!(mesh24));
+    *file
+        .pointer_mut("/etsi/mesh/distanceM/mesh5")
+        .expect("distanceM.mesh5 is in the fixture") = json!(mesh5);
+    file
+}
+
+/// 04 §4.2, ADR-063, ADR-210: the node's coverage class is the longer band distance's, as `iw phy
+/// set distance` computes it, whichever band it is; past class 255, which A18 refuses at build
+/// time, the largest class, and the profile data still parses (ADR-076).
+#[rstest]
+#[case::the_plans_distances(5000, 3000, 12)]
+#[case::the_longer_on_mesh5(3000, 5000, 12)]
+#[case::one_metre(1, 1, 1)]
+#[case::one_class_exactly(450, 450, 1)]
+#[case::just_past_one_class(450, 451, 2)]
+#[case::the_longest_a18_allows(114_750, 1, 255)]
+#[case::past_what_a18_allows(1, 114_751, 255)]
+#[case::the_longest_nix_writes(i64::MAX.unsigned_abs(), 1, 255)]
+fn the_coverage_class_is_the_longer_distances(
+    #[case] mesh24: u64,
+    #[case] mesh5: u64,
+    #[case] class: u8,
+) {
+    let shipped = parse(&with_distances(mesh24, mesh5)).expect("the distances parse");
+    assert_eq!(etsi(&shipped).link().coverage_class().get(), class);
+}
+
+proptest! {
+    /// Within A18 (at most 114 750 m, 05 §4), the coverage class is iw's for the longer distance,
+    /// `(d + 449) / 450` (iw 6.17 `phy.c:685`), and every distance Nix's type allows parses.
+    #[test]
+    fn the_coverage_class_within_a18_is_iws_for_the_longer_distance(
+        mesh24 in 1..=114_750_u64,
+        mesh5 in 1..=114_750_u64,
+    ) {
+        let shipped = parse(&with_distances(mesh24, mesh5)).expect("the distances parse");
+        let longest = mesh24.max(mesh5);
+        #[expect(
+            clippy::manual_div_ceil,
+            clippy::arithmetic_side_effects,
+            reason = "iw's formula as iw writes it, an oracle apart from the code's div_ceil; \
+                      at most 115 199 within A18"
+        )]
+        let class = u8::try_from((longest + 449) / 450).expect("class 255 at most within A18");
+        prop_assert_eq!(etsi(&shipped).link().coverage_class().get(), class);
     }
 }
 

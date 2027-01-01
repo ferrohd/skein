@@ -112,6 +112,19 @@ pub const fn ms(t: u64) -> Duration {
     Duration::from_millis(t)
 }
 
+/// `n` metres.
+///
+/// # Panics
+/// If `n` is 0, which is no distance: at the caller's line, or as the build evaluates a `const`.
+#[track_caller]
+#[must_use]
+pub const fn metres(n: u64) -> crate::units::Metres {
+    match std::num::NonZeroU64::new(n) {
+        Some(n) => crate::units::Metres::new(n),
+        None => panic!("a distance is at least 1 m"),
+    }
+}
+
 /// The check every enum with a text form runs in its round-trip test: its variants print as
 /// `texts`, in `VARIANTS` order, and each text parses back.
 ///
