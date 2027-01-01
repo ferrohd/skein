@@ -24,7 +24,7 @@ use skein_netlink::batman::{
 };
 use skein_netlink::genl::{self, Dump};
 use skein_netlink::nl80211::{self, Interface, Station};
-use skein_netlink::{Connection, GONE, IfIndex, NetlinkError, Opened, refused};
+use skein_netlink::{Connection, GONE, IfIndex, NetlinkError, Opened};
 
 /// The node's mesh interface (ADR-100, 04 §5).
 const MESH_INTERFACE: &str = "bat0";
@@ -79,7 +79,7 @@ impl NetnsState {
             .dump()
             .match_name(MESH_INTERFACE)
             .execute();
-        match links.try_next().await.map_err(refused) {
+        match links.try_next().await.map_err(NetlinkError::from) {
             // rtnetlink numbers no interface 0.
             Ok(link) => Ok(link.and_then(|link| IfIndex::new(link.header.index))),
             Err(NetlinkError::Refused(GONE)) => Ok(None),

@@ -14,6 +14,8 @@ use netlink_packet_core::{
     DecodeError, DefaultNla, NLA_TYPE_MASK, Nla, parse_mac, parse_string, parse_u32,
 };
 use skein_common::identity::MacAddress;
+use skein_common::name::{TextForm, UnknownName};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::Message;
@@ -110,10 +112,18 @@ fn is(attribute: &DefaultNla, kind: u16) -> bool {
 }
 
 /// Why a generic netlink reply is not what the request asked for.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(ReplyErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`ReplyError`], without its command and attribute: its label in logs and \
+           metrics (ADR-216)."
+)]
 pub enum ReplyError {
     /// A reply to another command.
     #[error("a reply to command {got}, not {expected}")]
+    #[strum_discriminants(strum(to_string = "reply-command"))]
     Command {
         /// The command asked.
         expected: u8,
@@ -122,6 +132,7 @@ pub enum ReplyError {
     },
     /// A reply without an attribute it always has.
     #[error("command {command}'s reply lacks attribute {attribute}")]
+    #[strum_discriminants(strum(to_string = "reply-attribute-missing"))]
     Missing {
         /// The command.
         command: u8,
@@ -130,6 +141,7 @@ pub enum ReplyError {
     },
     /// An attribute of the wrong length or form.
     #[error("command {command}'s attribute {attribute} is malformed ({length} bytes)")]
+    #[strum_discriminants(strum(to_string = "reply-attribute-malformed"))]
     Malformed {
         /// The command.
         command: u8,
@@ -143,5 +155,17 @@ pub enum ReplyError {
     },
 }
 
+impl TextForm for ReplyErrorKind {
+    const WHAT: &'static str = "reply error kind";
+}
+
+impl ReplyError {
+    /// Its kind, its label in logs and metrics: its discriminant.
+    #[must_use]
+    pub fn kind(&self) -> ReplyErrorKind {
+        self.into()
+    }
+}
+
 #[cfg(test)]
-mod testing;
+mod tests;

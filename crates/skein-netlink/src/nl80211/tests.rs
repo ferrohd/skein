@@ -8,6 +8,7 @@ use netlink_packet_core::{DefaultNla, Emitable as _, Nla as _, ParseableParametr
 use netlink_packet_generic::GenlHeader;
 use proptest::prelude::*;
 use rstest::rstest;
+use skein_common::testing::assert_text_forms;
 use strum::VariantArray;
 
 use super::*;
@@ -364,6 +365,7 @@ fn every_peer_link_state_of_the_kernels_enum_is_read(#[case] value: u8, #[case] 
 fn a_peer_link_state_past_the_kernels_enum_is_refused() {
     let info = vec![Nl80211StaInfo::PeerLinkState(7.into())];
     let refused = stations([&entry(Some(ADDRESS), Some(info))]).expect_err("refused");
+    assert_eq!(refused.kind(), StationErrorKind::Plink);
     assert_eq!(
         refused.to_string(),
         "a station whose peer link state is 7, which this code does not know"
@@ -376,16 +378,39 @@ fn a_peer_link_state_past_the_kernels_enum_is_refused() {
         Nl80211Command::NewInterface,
         entry(Some(ADDRESS), Some(Vec::new())).attributes
     ),
+    StationErrorKind::Command,
     "an entry of command 7, not a station"
 )]
-#[case::no_address(entry(None, Some(Vec::new())), "a station without its address")]
-#[case::no_station_information(entry(Some(ADDRESS), None), "a station without its information")]
-fn a_station_entry_that_is_not_what_was_asked_is_refused(
+#[case::no_address(
+    entry(None, Some(Vec::new())),
+    StationErrorKind::NoAddress,
+    "a station without its address"
+)]
+#[case::no_station_information(
+    entry(Some(ADDRESS), None),
+    StationErrorKind::NoInfo,
+    "a station without its information"
+)]
+fn a_station_entry_that_is_not_what_was_asked_is_refused_with_its_kind(
     #[case] reply: Nl80211Message,
+    #[case] kind: StationErrorKind,
     #[case] refused: &str,
 ) {
     let error = stations([&reply]).expect_err("refused");
-    assert_eq!(error.to_string(), refused);
+    assert_eq!(
+        (error.kind(), error.to_string()),
+        (kind, refused.to_owned())
+    );
+}
+
+#[test]
+fn the_kinds_of_station_errors_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<StationErrorKind>(&[
+        "station-command",
+        "station-no-address",
+        "station-no-info",
+        "station-plink-unknown",
+    ]);
 }
 
 /// The attributes of a station entry of [`ADDRESS`] whose station information is `info`, each as

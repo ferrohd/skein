@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of a reply's reader: each reason a reply is not what was asked has its kind.
+
+use rstest::rstest;
+use skein_common::testing::assert_text_forms;
+
+use super::*;
+use crate::genl::{Nl80211, u32_attr};
+
+/// The command the replies below answer.
+const COMMAND: u8 = 2;
+/// The `u32` attribute they must have.
+const ATTRIBUTE: u16 = 7;
+
+/// [`ATTRIBUTE`] of `reply`, read as a reply to [`COMMAND`] that must have it.
+fn required_u32(reply: &Message<Nl80211>) -> Result<u32, ReplyError> {
+    Reader::of(reply, COMMAND)?.required(ATTRIBUTE, Reader::u32)
+}
+
+#[rstest]
+#[case::a_reply_to_another_command(
+    Message::new(COMMAND + 1, vec![u32_attr(ATTRIBUTE, 1)]),
+    Err(ReplyErrorKind::Command)
+)]
+#[case::a_reply_without_the_attribute(
+    Message::new(COMMAND, Vec::new()),
+    Err(ReplyErrorKind::Missing)
+)]
+#[case::a_two_byte_u32(
+    Message::new(COMMAND, vec![DefaultNla::new(ATTRIBUTE, vec![1, 2])]),
+    Err(ReplyErrorKind::Malformed)
+)]
+#[case::the_attribute(Message::new(COMMAND, vec![u32_attr(ATTRIBUTE, 1)]), Ok(1))]
+fn a_reply_is_read_or_refused_with_the_kind_of_its_reason(
+    #[case] reply: Message<Nl80211>,
+    #[case] expected: Result<u32, ReplyErrorKind>,
+) {
+    assert_eq!(required_u32(&reply).map_err(|e| e.kind()), expected);
+}
+
+#[test]
+fn the_kinds_of_reply_errors_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<ReplyErrorKind>(&[
+        "reply-command",
+        "reply-attribute-missing",
+        "reply-attribute-malformed",
+    ]);
+}

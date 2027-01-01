@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use futures::TryStreamExt as _;
 use skein_common::identity::MacAddress;
+use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, Bitrate, Khz, PeerLink as Plink, Signal, Throughput, Width};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tracing::warn;
 use wl_nl80211::{
@@ -28,7 +30,7 @@ use wl_nl80211::{
     Nl80211PeerLinkState, Nl80211RateInfo, Nl80211StaInfo,
 };
 
-use crate::{IfIndex, NetlinkError, nl80211_refused};
+use crate::{IfIndex, NetlinkError};
 
 /// A node's mesh interface, named for its band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +116,7 @@ pub struct Station {
 /// here (`interfaces`).
 ///
 /// # Errors
-/// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Nl80211`] if
+/// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Exchange`] if
 /// wl-nl80211 could not send it or decode a reply.
 pub async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, NetlinkError> {
     let replies: Vec<_> = handle
@@ -123,8 +125,7 @@ pub async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, Ne
         .execute()
         .await
         .try_collect()
-        .await
-        .map_err(nl80211_refused)?;
+        .await?;
     Ok(interfaces(replies.iter().map(|reply| &reply.payload)))
 }
 
@@ -133,7 +134,7 @@ pub async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, Ne
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump
 /// ([`GONE`](crate::GONE) if the interface is no longer there),
-/// [`NetlinkError::Nl80211`] if wl-nl80211 could not send it or decode a reply.
+/// [`NetlinkError::Exchange`] if wl-nl80211 could not send it or decode a reply.
 pub async fn station_dump(
     handle: &Nl80211Handle,
     interface: Interface,
@@ -144,8 +145,7 @@ pub async fn station_dump(
         .execute()
         .await
         .try_collect()
-        .await
-        .map_err(nl80211_refused)?;
+        .await?;
     Ok(StationDump(
         replies.into_iter().map(|reply| reply.payload).collect(),
     ))
@@ -351,20 +351,43 @@ fn bitrate(rate: &[Nl80211RateInfo]) -> Option<Bitrate> {
 
 /// Why a station dump's entry is not what was asked. An entry wl-nl80211 cannot decode fails the
 /// dump before it gets here, with wl-nl80211's error.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(StationErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`StationError`], without its number: its label in logs and metrics \
+           (ADR-216)."
+)]
 pub enum StationError {
     /// An entry of another command than `NL80211_CMD_NEW_STATION`.
     #[error("an entry of command {0}, not a station")]
+    #[strum_discriminants(strum(to_string = "station-command"))]
     Command(u8),
     /// An entry without its station's address (`NL80211_ATTR_MAC`).
     #[error("a station without its address")]
+    #[strum_discriminants(strum(to_string = "station-no-address"))]
     NoAddress,
     /// An entry without its station's information (`NL80211_ATTR_STA_INFO`).
     #[error("a station without its information")]
+    #[strum_discriminants(strum(to_string = "station-no-info"))]
     NoInfo,
     /// A peer link state past the kernel's enum.
     #[error("a station whose peer link state is {0}, which this code does not know")]
+    #[strum_discriminants(strum(to_string = "station-plink-unknown"))]
     Plink(u8),
+}
+
+impl TextForm for StationErrorKind {
+    const WHAT: &'static str = "station error kind";
+}
+
+impl StationError {
+    /// Its kind, its label in logs and metrics: its discriminant.
+    #[must_use]
+    pub fn kind(&self) -> StationErrorKind {
+        self.into()
+    }
 }
 
 #[cfg(test)]

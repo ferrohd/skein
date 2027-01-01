@@ -7,10 +7,10 @@
 use netlink_packet_core::{DecodeError, DefaultNla, Nla as _};
 use proptest::prelude::*;
 use rstest::rstest;
-use skein_common::testing::mac;
+use skein_common::testing::{assert_text_forms, mac};
 
 use super::*;
-use crate::genl::text_attr;
+use crate::genl::{ReplyErrorKind, text_attr};
 use crate::testing::{changed, if_index, recorded, recorded_bytes, reply_of};
 
 /// Node 1's originators dump in the VM test `sim-events` (2026-12-22, batman-adv 2026.4, captured
@@ -82,7 +82,7 @@ fn a_local_translation_without_its_address_or_of_another_dump_is_refused(
     #[case] reply: Message<Batadv>,
 ) {
     let refused = local_clients(&[reply]).expect_err("refused");
-    assert_eq!(refused.kind(), "batman-reply", "{refused:?}");
+    assert_eq!(refused.kind(), BatmanErrorKind::Reply, "{refused:?}");
 }
 
 #[test]
@@ -172,37 +172,63 @@ fn best_with(kind: u16, value: Option<DefaultNla>) -> Message<Batadv> {
         BATADV_CMD_GET_NEIGHBORS,
         recorded::<Batadv>(NEIGHBOURS[0]).attributes().to_vec()
     ),
-    "batman-reply"
+    BatmanErrorKind::Reply,
+    Some(ReplyErrorKind::Command)
 )]
-#[case::no_throughput(best_with(BATADV_ATTR_THROUGHPUT, None), "batman-reply")]
-#[case::no_next_hop(best_with(BATADV_ATTR_NEIGH_ADDRESS, None), "batman-reply")]
+#[case::no_throughput(
+    best_with(BATADV_ATTR_THROUGHPUT, None),
+    BatmanErrorKind::Reply,
+    Some(ReplyErrorKind::Missing)
+)]
+#[case::no_next_hop(
+    best_with(BATADV_ATTR_NEIGH_ADDRESS, None),
+    BatmanErrorKind::Reply,
+    Some(ReplyErrorKind::Missing)
+)]
 #[case::a_five_byte_address(
     best_with(
         BATADV_ATTR_ORIG_ADDRESS,
         Some(DefaultNla::new(BATADV_ATTR_ORIG_ADDRESS, vec![2, 0x73, 0, 4, 0])),
     ),
-    "batman-reply"
+    BatmanErrorKind::Reply,
+    Some(ReplyErrorKind::Malformed)
 )]
 #[case::a_two_byte_throughput(
     best_with(
         BATADV_ATTR_THROUGHPUT,
         Some(DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
     ),
-    "batman-reply"
+    BatmanErrorKind::Reply,
+    Some(ReplyErrorKind::Malformed)
 )]
 #[case::an_interface_that_is_not_a_bands(
     best_with(
         BATADV_ATTR_HARD_IFNAME,
         Some(text_attr(BATADV_ATTR_HARD_IFNAME, "eth0")),
     ),
-    "batman-interface-unknown"
+    BatmanErrorKind::Interface,
+    None
 )]
-fn a_reply_that_is_not_what_was_asked_is_refused(
+fn a_reply_that_is_not_what_was_asked_is_refused_with_its_kind_and_the_replys(
     #[case] reply: Message<Batadv>,
-    #[case] kind: &str,
+    #[case] kind: BatmanErrorKind,
+    #[case] reply_kind: Option<ReplyErrorKind>,
 ) {
     let refused = best_routes(&[reply]).expect_err("refused");
-    assert_eq!(refused.kind(), kind, "{refused:?}");
+    let of_the_reply = match &refused {
+        BatmanError::Reply(reply) => Some(reply.kind()),
+        BatmanError::Interface(_) => None,
+    };
+    assert_eq!(
+        (refused.kind(), of_the_reply),
+        (kind, reply_kind),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn the_kinds_of_batman_errors_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<BatmanErrorKind>(&["batman-reply", "batman-interface-unknown"]);
 }
 
 #[test]
@@ -211,7 +237,7 @@ fn a_refusal_names_the_command_and_the_attribute() {
     let BatmanError::Reply(reply) = &refused else {
         panic!("{refused:?}");
     };
-    assert_eq!(reply.kind(), "attribute-missing");
+    assert_eq!(reply.kind(), ReplyErrorKind::Missing);
     assert_eq!(reply.to_string(), "command 8's reply lacks attribute 26");
     let short = best_with(
         BATADV_ATTR_THROUGHPUT,

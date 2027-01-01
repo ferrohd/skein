@@ -636,9 +636,9 @@ pub enum RadioError {
 impl RadioError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
-            Self::Netlink(e) => e.kind(),
+            Self::Netlink(e) => e.kind().into(),
             Self::File(_) => "io",
             Self::WiphyIndex { .. } => "wiphy-index",
             Self::NoCardMax { .. } => "no-card-max",
@@ -762,9 +762,9 @@ pub enum LinkError {
 impl LinkError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
-            Self::Netlink(e) => e.kind(),
+            Self::Netlink(e) => e.kind().into(),
             Self::Enter(e) => e.kind(),
         }
     }
@@ -773,8 +773,8 @@ impl LinkError {
 /// Why the medium failed: wmediumd's unit, its configuration, and its wserver socket.
 #[derive(Debug, Error)]
 pub enum MediumError {
-    /// systemd did not do what it was asked. Boxed, as [`NetlinkError::Nl80211`] is (96 bytes
-    /// since it holds the unit's name, measured 2026-12-30).
+    /// systemd did not do what it was asked. Boxed (96 bytes since it holds the unit's name,
+    /// measured 2026-12-30), as a [`NetlinkError`]'s exchange is.
     #[error("systemd")]
     Systemd(#[source] Box<SystemdError>),
     /// wmediumd runs when it should be stopped: something other than skein-sim started it.
@@ -895,7 +895,7 @@ pub enum PortError {
 impl PortError {
     /// Stable, low-cardinality label for logs and metrics: its family's.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Radio(e) => e.kind(),
             Self::Netns(e) => e.kind(),

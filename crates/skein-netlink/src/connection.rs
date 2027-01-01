@@ -103,7 +103,7 @@ impl sealed::Sealed for GenetlinkHandle {
 
     fn open() -> Result<(proto::Connection<RawGenlMessage>, Self), NetlinkError> {
         let (connection, handle, _) =
-            genetlink::new_connection().map_err(NetlinkError::GenericSocket)?;
+            genetlink::new_connection().map_err(NetlinkError::generic_socket)?;
         Ok((connection, handle))
     }
 }
@@ -118,7 +118,7 @@ impl sealed::Sealed for rtnetlink::Handle {
 
     fn open() -> Result<(proto::Connection<RouteNetlinkMessage>, Self), NetlinkError> {
         let (connection, handle, _) =
-            rtnetlink::new_connection().map_err(|e| NetlinkError::Socket(Self::SOCKET, e))?;
+            rtnetlink::new_connection().map_err(|e| NetlinkError::socket(Self::SOCKET, e))?;
         Ok((connection, handle))
     }
 }
@@ -147,7 +147,7 @@ impl<H: Protocol> Opened<H> {
     /// the reactor of `runtime`, which runs its connection ([`Self::spawn`]).
     ///
     /// # Errors
-    /// [`NetlinkError::GenericSocket`] or [`NetlinkError::Socket`] if the socket cannot be opened.
+    /// [`NetlinkError::Socket`] if the socket cannot be opened.
     pub fn open(runtime: &Handle) -> Result<Self, NetlinkError> {
         let (connection, handle) = {
             // The socket registers with the reactor of the runtime the thread is in.
@@ -177,7 +177,7 @@ impl<H: Protocol> Opened<H> {
             .socket_ref()
             .as_fd()
             .try_clone_to_owned()
-            .map_err(|e| NetlinkError::Socket(H::SOCKET, e))
+            .map_err(|e| NetlinkError::socket(H::SOCKET, e))
     }
 
     /// Runs its connection on the runtime it was opened for.
