@@ -4,6 +4,7 @@
 //! Tests of a daemon's life on paused time: the watchdog's ping gated on every task running, the
 //! stop by a signal and its drain, and the ends that are failures.
 
+use std::backtrace::{Backtrace, BacktraceStatus};
 use std::future;
 use std::io;
 use std::time::Duration;
@@ -519,7 +520,7 @@ fn logged_panics(panics: impl FnOnce()) -> String {
 }
 
 #[test]
-fn a_panic_is_logged_with_its_payload_and_location_as_fields() {
+fn a_panic_is_logged_with_its_payload_location_thread_and_backtrace_as_fields() {
     let mut line = 0;
     let log = logged_panics(|| {
         line = line!() + 1;
@@ -532,6 +533,14 @@ fn a_panic_is_logged_with_its_payload_and_location_as_fields() {
         .collect();
     let file = file!();
     let (boom, not_text) = (line, line.saturating_add(1));
+    // The panics unwind this test's thread, named by libtest.
+    let thread = format!(
+        " thread={:?} thread_id={:?}",
+        std::thread::current().name().unwrap_or("<unnamed>"),
+        std::thread::current().id()
+    );
+    // Backtraces follow `RUST_BACKTRACE`, which this test does not set but its runner may.
+    let captured = Backtrace::capture().status() == BacktraceStatus::Captured;
     assert_eq!(events.len(), 2, "{log}");
     for (event, (payload, at)) in events.iter().zip([
         ("\"boom\"", boom),
@@ -541,7 +550,40 @@ fn a_panic_is_logged_with_its_payload_and_location_as_fields() {
             "skein_runtime::daemon: a panic kind=panic payload={payload} location={file}:{at}:"
         );
         assert!(event.starts_with(&expected), "{event}\nwanted {expected}");
+        let fields = event
+            .split_once(&format!(":{at}:"))
+            .map_or("", |(_, rest)| rest);
+        assert!(fields.contains(&thread), "{event}\nwanted{thread}");
+        assert_eq!(fields.contains(" backtrace="), captured, "{event}");
     }
+}
+
+#[test]
+fn a_panic_in_a_supervised_task_names_its_task_by_its_span() {
+    let log = logged_panics(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a runtime");
+        let end = runtime.block_on(async {
+            let mut supervisor = Supervisor::new();
+            supervisor.spawn(READER, async |_stop: Stop| -> Result<(), BusGone> {
+                panic!("boom")
+            });
+            supervisor.ended().await
+        });
+        assert_eq!(end.kind(), TaskEndKind::Panicked);
+    });
+    let panics: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains(" a panic kind=panic"))
+        .collect();
+    assert_eq!(panics.len(), 1, "{log}");
+    assert!(
+        panics[0].contains(" ERROR task{name=\"reader\"}: skein_runtime::daemon: a panic "),
+        "{log}"
+    );
 }
 
 /// The main loop's error: an I/O error, "bus gone".

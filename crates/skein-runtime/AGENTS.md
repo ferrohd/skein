@@ -17,7 +17,8 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   write (ADR-184 item 1), `StatusCode` and `Method` (http 1.x, re-exported), and skein-http's `StrongETag` and
   `Precondition` (ADR-222), the one strong tag the daemons share; no entity tag of its own.
 - No clock read but tokio's, which paused tests control; no environment read but `sd-notify`'s, behind the
-  `Notifier` port and `WatchdogTimeout::from_env`, and `RUST_LOG`, which `run`'s logging reads once (ADR-218).
+  `Notifier` port and `WatchdogTimeout::from_env`; `RUST_LOG`, which `run`'s logging reads once (ADR-218); and
+  `RUST_BACKTRACE` and `RUST_LIB_BACKTRACE`, which std's `Backtrace::capture` reads once and caches (the panic hook).
 - No detached task (ADR-157 item 4): a `Task` dropped requests its work's stop, and a `Supervisor` dropped aborts its
   tasks (tokio-util's `JoinMap`, keyed by the tasks' names, ADR-219); no `TaskTracker`, which reports no end. Two
   tasks of one name on a supervisor are a bug: `spawn` panics.
@@ -82,8 +83,12 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   `EnvFilter`): a unit's `Environment=RUST_LOG=…` drop-in changes one daemon's level without a rebuild.
   `skein_radiod=debug` raises radiod and keeps the rest at INFO, `warn` alone replaces the floor, `skein_radiod=off`
   silences that target only. In the journal an event's own fields carry the prefix `F_`, set
-  explicitly (`F_KIND`, `F_ERROR`): `journalctl -u skein-radiod F_KIND=task-panicked`. A panic is one event,
-  `F_KIND=panic`, with `F_PAYLOAD` and `F_LOCATION` (the panic's own; the event's `CODE_FILE` is the hook's) and the
-  fixed message "a panic".
+  explicitly (`F_KIND`, `F_ERROR`): `journalctl -u skein-radiod F_KIND=task-panicked -o json` (or `--all`: a
+  multi-line field, a backtrace or an error chain, shows as a blob otherwise). A panic is one event, `F_KIND=panic`,
+  with `F_PAYLOAD`, `F_LOCATION` (the panic's own; the event's `CODE_FILE` is the hook's), `F_THREAD` and
+  `F_THREAD_ID`, and the fixed message "a panic". The thread is `main` for every supervised task (one
+  `current_thread` runtime, ADR-206): a task's panic names its task by its span, `SPAN_NAME=task` with `F_NAME`.
+  `F_BACKTRACE` is there only with `RUST_BACKTRACE` set (a drop-in as for `RUST_LOG`); a release build has no line
+  tables, so it names the functions only (line tables would be an ADR).
 - Metrics: every name a `MetricName` (checked at compile time, registered once) prefixed `skein_<service>_`, every
   series labelled `kind` with an outcome's or an error's kind enum, each at zero from the start (ADR-206 item 6).
