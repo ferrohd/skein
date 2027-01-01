@@ -1,4 +1,4 @@
-# ADR-206 skein-runtime: supervised tasks that end the daemon, unwinding release builds, one `current_thread` runtime, sd-notify and tracing-journald
+# ADR-206 skein-runtime: supervised tasks that end the daemon, unwinding release builds, one `current_thread` runtime, sd-notify and tracing-journald **[Amended by ADR-219: item 4, the supervisor keeps its tasks in a `JoinMap`]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31

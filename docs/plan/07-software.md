@@ -313,19 +313,19 @@ return (ADR-064, N16).
 | Routing | batman-adv (pinned release) | fast-repair patch |
 
 ### 6.2 Common stack
-tokio, tracing (+ journald through tracing-journald, ADR-206), serde/toml, prost, axum + askama + htmx, hyper (the
-daemons' clients, ADR-184), headers (typed entity tags, ADR-214), prometheus-client, clap, thiserror/anyhow,
-netlink crates (rust-netlink: `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`; ADR-093, ADR-168; Skein's
-requests, the batman-adv generic-netlink module among them, in `skein-netlink`, ADR-178), `zbus` (`skein-systemd`,
-ADR-097, ADR-186),
-nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
-zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138, and in
-the same way wmediumd's frame records, wserver's messages, the flows' datagram header and RTP's), tokio-util
-(cancellation tokens and tasks aborted on drop, ADR-157), quick-xml, sd-notify (readiness and watchdog, ADR-206).
-This is the starting point, not a closed list: further crates are added once they pass the ADR-081 vetting (fit,
-guarantees, boundary, health, cost). Every dependency is declared once in the root `[workspace.dependencies]`; crates
-inherit it (`name.workspace = true`, `checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl.
-`clippy::pedantic`), every warning an error in the checks; `unsafe` only in FFI wrappers.
+tokio, tracing (+ journald through tracing-journald, ADR-206; INFO unless `RUST_LOG` says otherwise, ADR-218),
+serde/toml, prost, axum + askama + htmx, hyper (the daemons' clients, ADR-184), headers (typed entity tags, ADR-214),
+prometheus-client, clap, thiserror/anyhow, netlink crates (rust-netlink: `wl-nl80211`, `netlink-packet-*`, `genetlink`,
+`rtnetlink`; ADR-093, ADR-168; Skein's requests, the batman-adv generic-netlink module among them, in `skein-netlink`,
+ADR-178), `zbus` (`skein-systemd`, ADR-097, ADR-186), nftables JSON, wpa_supplicant control-socket client, gstreamer-rs,
+libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf, zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's
+Ethernet, IPv4 and UDP headers, ADR-138, and in the same way wmediumd's frame records, wserver's messages, the flows'
+datagram header and RTP's), tokio-util (cancellation tokens, tasks aborted on drop and the supervisor's `JoinMap`,
+ADR-157, ADR-219), quick-xml, sd-notify (readiness and watchdog, ADR-206). This is the starting point, not a closed
+list: further crates are added once they pass the ADR-081 vetting (fit, guarantees, boundary, health, cost). Every
+dependency is declared once in the root `[workspace.dependencies]`; crates inherit it (`name.workspace = true`,
+`checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl. `clippy::pedantic`), every warning an error in the
+checks; `unsafe` only in FFI wrappers.
 
 ### 6.3 Crates
 

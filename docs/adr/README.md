@@ -142,3 +142,8 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-213](0213-gray-zone.md) | gray-zone: the diamond's link gray for five minutes, on two bands and on one; a gray link is a route-switch cause | Accepted | 2027-01-01 |
 | [ADR-214](0214-http-entity-tags-typed-with-headers.md) | HTTP entity tags are typed values of hyperium's `headers` crate | Accepted | 2027-01-01 |
 | [ADR-215](0215-daemon-http-body-limit.md) | The daemons' HTTP bodies are capped at 2 MiB, one `BODY_LIMIT` for both ends | Accepted | 2027-01-01 |
+| [ADR-216](0216-error-kinds-are-enums.md) | Error kinds are enums with a text form | Accepted | 2027-01-01 |
+| [ADR-217](0217-no-interface-created-on-an-unread-link.md) | skein-radio-core creates no interface while the band's link is unread | Accepted | 2027-01-01 |
+| [ADR-218](0218-daemons-log-level-from-rust-log.md) | The daemons log at INFO unless `RUST_LOG` says otherwise | Accepted | 2027-01-01 |
+| [ADR-219](0219-tokio-util-join-map.md) | tokio-util's `join-map` feature: the supervisor keeps task names in a `JoinMap` | Accepted | 2027-01-01 |
+| [ADR-220](0220-defaults-toml-fixture-in-skein-settings.md) | The `defaults.toml` fixture moves to skein-settings | Accepted | 2027-01-01 |

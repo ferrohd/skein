@@ -21,6 +21,9 @@ conditional request fields.
    so its dependency list gains `headers` (`checks.crate-deps`); it still has no async runtime and no I/O crate.
 4. **`headers = "0.4.2"`** in `[workspace.dependencies]`, with no features (its only one is `nightly`). Its types stay
    in skein-api, skein-runtime and the shells.
+5. **Its four duplicate versions are accepted** (owner decision of 2027-01-01): `deny.toml` skips `block-buffer` 0.10,
+   `cpufeatures` 0.2, `crypto-common` 0.1 and `digest` 0.10, each with its reason (headers' `sha1 = "0.10"`, this
+   ADR). #847 removes them once headers moves to sha1 0.11.
 
 ## Why
 - **The fields have a grammar with traps:** a quoted opaque tag, a `W/` weakness prefix, lists and `*` in the
@@ -58,9 +61,8 @@ conditional request fields.
 - **Waiting for headers to take sha1 0.11:** it would hold S3.01l and S3.01w; the skips go with the update.
 
 ## Consequences
-- `[workspace.dependencies]`: `headers`. `deny.toml`: four `skip`s (`block-buffer` 0.10, `cpufeatures` 0.2,
-  `crypto-common` 0.1, `digest` 0.10), each citing headers' `sha1 = "0.10"` and this ADR, removed once headers moves to
-  sha1 0.11.
+- `[workspace.dependencies]`: `headers`; `deny.toml`: item 5's four skips, in the PR that adds the crate; #847 tracks
+  their removal.
 - skein-api: `headers` on its list (`nix/rust.nix`); `EntityTag` to and from `headers::ETag`, tested with a strong tag
   and a refused weak one.
 - skein-runtime (S3.01l, #658): `headers` on its list; the client hands back a reply's `ETag` as `headers::ETag`, not

@@ -1,4 +1,4 @@
-# ADR-157 tokio-util for stop signals and task handles, in skein-sim and skein-runtime; a recorder's runtime on a thread of its own **[Amended by ADR-206: item 2, skein-runtime supervises with `Task` and a `JoinSet`, no `TaskTracker`]**
+# ADR-157 tokio-util for stop signals and task handles, in skein-sim and skein-runtime; a recorder's runtime on a thread of its own **[Amended by ADR-206: item 2, skein-runtime supervises with `Task` and a `JoinSet`, no `TaskTracker`; ADR-219: item 1, the `join-map` feature]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
