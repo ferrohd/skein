@@ -30,7 +30,7 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   the stop: an end before it, an error or a panic is the daemon's failure, a `TaskEnd` with the task's name and a
   `kind()`, the first stays reported to every later ask and in the drain's report (`Drained::SeenBefore`), and the
   daemon exits with a failure. A task's error has a kind (`spawn` takes an `E: HasKind`; a task that cannot fail
-  returns `Result<(), Infallible>`, skein-common's `NoKind`), and a failed task's end keeps it as its `TaskCause`, which
+  returns `Result<(), !>`, skein-common's `NoKind`), and a failed task's end keeps it as its `TaskCause`, which
   the logs carry (`cause=bus-gone`, `F_CAUSE`; #953). No metric counts task ends: an end is fatal, so `/metrics` stops
   with the daemon and a counter would restart at zero before any scrape saw it. A task's name is lowercase words
   joined by `-`, checked at compile time in a constant. Release builds unwind, so a panic in a task is its end

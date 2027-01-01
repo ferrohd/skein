@@ -159,10 +159,7 @@ impl TempSocket {
 /// # Panics
 /// If the socket cannot be bound.
 #[cfg(feature = "server")]
-pub async fn served(
-    api: crate::Api,
-    socket: &SocketPath,
-) -> crate::Task<Result<(), std::convert::Infallible>> {
+pub async fn served(api: crate::Api, socket: &SocketPath) -> crate::Task<Result<(), !>> {
     let listening = match api.bind(socket, crate::Access::Inherit).await {
         Ok(listening) => listening,
         Err(e) => panic!("{e}"),

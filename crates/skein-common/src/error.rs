@@ -3,7 +3,6 @@
 
 //! An error with its sources on one line, [`ErrorChain`]; and an error's kind, [`HasKind`].
 
-use std::convert::Infallible;
 use std::error::Error;
 use std::fmt;
 use std::hash::Hash;
@@ -107,9 +106,10 @@ pub trait HasKind: Error {
     fn kind(&self) -> Self::Kind;
 }
 
-/// The kinds of [`Infallible`], the error that never happens: none. A work that cannot fail
-/// (`Result<(), Infallible>`, a server's `serve`) has an error type with a kind, as a supervisor
-/// asks of every task.
+/// The kinds of the never type `!`, the error that never happens: none. A work that cannot fail
+/// (`Result<(), !>`, a server's `serve`) has an error type with a kind, as a supervisor asks of
+/// every task. `!` is no enum of ours, so its kind is this empty one, which carries the text forms
+/// `!` cannot derive. (`std::convert::Infallible` is `!`; Skein writes `!`.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NoKind {}
 
@@ -142,7 +142,7 @@ impl VariantArray for NoKind {
     const VARIANTS: &'static [Self] = &[];
 }
 
-impl HasKind for Infallible {
+impl HasKind for ! {
     type Kind = NoKind;
 
     fn kind(&self) -> NoKind {

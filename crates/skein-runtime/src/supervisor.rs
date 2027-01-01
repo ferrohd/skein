@@ -92,7 +92,7 @@ impl Supervisor {
 
     /// Runs `task` on this runtime until the stop, in its span (`task{name=…}`). Its error has a
     /// kind ([`HasKind`]), which its end keeps as its [`TaskCause`]; a task that cannot fail
-    /// returns `Result<(), Infallible>`.
+    /// returns `Result<(), !>`.
     ///
     /// # Panics
     /// Outside a tokio runtime, as `tokio::spawn` does; and if a task of this name is on the

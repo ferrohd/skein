@@ -5,7 +5,6 @@
 //! daemon's API on a socket in a temporary directory, on paused time, whose instants are the
 //! backoff's and whose request counts show what reached the server.
 
-use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::iter;
@@ -107,11 +106,7 @@ fn counted(
 }
 
 /// Serves `routes` on `socket` from `after` on, as a task until its stop.
-fn served_after(
-    routes: Router,
-    socket: &SocketPath,
-    after: Duration,
-) -> Task<Result<(), Infallible>> {
+fn served_after(routes: Router, socket: &SocketPath, after: Duration) -> Task<Result<(), !>> {
     let socket = socket.clone();
     Task::spawn(TaskName::new("server"), async move |stop| {
         sleep(after).await;

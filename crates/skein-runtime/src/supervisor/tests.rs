@@ -4,7 +4,6 @@
 //! Tests of a daemon's supervised tasks: each end before the stop reported with its task, the proof
 //! that every task runs, and the shutdown's drain, on paused time.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -141,7 +140,7 @@ async fn a_task_that_cannot_fail_is_supervised_too() {
     let mut supervisor = Supervisor::new();
     supervisor.spawn(READER, async |stop: Stop| {
         stop.requested().await;
-        Ok::<(), Infallible>(())
+        Ok::<(), !>(())
     });
     assert!(matches!(supervisor.shut_down().await, Drained::Clean));
 }
@@ -305,7 +304,7 @@ async fn dropping_the_supervisor_aborts_its_tasks() {
     let flag = Arc::clone(&dropped);
     supervisor.spawn(READER, async move |_stop| {
         let _held = Dropped(flag);
-        std::future::pending::<Result<(), Infallible>>().await
+        std::future::pending::<Result<(), !>>().await
     });
     sleep(secs(1.0)).await;
     drop(supervisor);
