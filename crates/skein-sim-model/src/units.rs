@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use skein_common::units::Db;
+use strum::{Display, IntoStaticStr};
 use thiserror::Error;
 
 /// A floating-point value outside the range its quantity allows.
@@ -22,58 +23,73 @@ pub struct RealError {
     quantity: Quantity,
 }
 
-/// What a floating-point value was to be: a quantity within its range, which a [`RealError`]
-/// names by its range ([`Self::rule`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a floating-point value was to be: a quantity within its range. The text form is the
+/// range, as a [`RealError`] writes it; strum's `const_into_str` gives it to `const` code too, so a
+/// constant of the code out of its range fails the build with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, IntoStaticStr)]
+#[strum(const_into_str)]
 pub(crate) enum Quantity {
     /// [`Meters`]: a coordinate.
+    #[strum(to_string = "a finite number of metres")]
     Meters,
     /// [`Height`].
+    #[strum(to_string = "a height of 0 m or more")]
     Height,
     /// [`Spacing`].
+    #[strum(to_string = "a spacing above 0 m")]
     Spacing,
     /// [`Speed`].
+    #[strum(to_string = "a speed above 0 km/h")]
     Speed,
     /// [`Distance`].
+    #[strum(to_string = "a distance of 0 m or more")]
     Distance,
     /// [`Latitude`].
+    #[strum(to_string = "a latitude of -90° to 90°")]
     Latitude,
     /// [`Longitude`].
+    #[strum(to_string = "a longitude of -180° to 180°")]
     Longitude,
     /// [`PathLossExponent`].
+    #[strum(to_string = "an exponent above 0")]
     PathLossExponent,
     /// [`Shadowing`]: a standard deviation.
+    #[strum(to_string = "a standard deviation of 0 dB or more")]
     Shadowing,
     /// [`Rate`].
+    #[strum(to_string = "a rate above 0 Mb/s")]
     Rate,
     /// [`Percent`]: a share.
+    #[strum(to_string = "a share of 0 % or more")]
     Percent,
 }
 
 impl Quantity {
-    /// Its range, as a [`RealError`] writes it; `const`, so a constant of the code out of it
-    /// fails the build with it.
-    #[must_use]
-    pub(crate) const fn rule(self) -> &'static str {
-        match self {
-            Self::Meters => "a finite number of metres",
-            Self::Height => "a height of 0 m or more",
-            Self::Spacing => "a spacing above 0 m",
-            Self::Speed => "a speed above 0 km/h",
-            Self::Distance => "a distance of 0 m or more",
-            Self::Latitude => "a latitude of -90° to 90°",
-            Self::Longitude => "a longitude of -180° to 180°",
-            Self::PathLossExponent => "an exponent above 0",
-            Self::Shadowing => "a standard deviation of 0 dB or more",
-            Self::Rate => "a rate above 0 Mb/s",
-            Self::Percent => "a share of 0 % or more",
-        }
+    /// Whether `value` is within its range: the one check of each quantity, beside its text.
+    const fn admits(self, value: f64) -> bool {
+        value.is_finite()
+            && match self {
+                Self::Meters => true,
+                Self::Height | Self::Distance | Self::Shadowing | Self::Percent => value >= 0.0,
+                Self::Spacing | Self::Speed | Self::PathLossExponent | Self::Rate => value > 0.0,
+                Self::Latitude => value.abs() <= 90.0,
+                Self::Longitude => value.abs() <= 180.0,
+            }
     }
-}
 
-impl fmt::Display for Quantity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.rule())
+    /// `value`, if it is within its range.
+    ///
+    /// # Errors
+    /// [`RealError`] with `value` and this quantity, if it is not.
+    const fn check(self, value: f64) -> Result<f64, RealError> {
+        if self.admits(value) {
+            Ok(value)
+        } else {
+            Err(RealError {
+                value,
+                quantity: self,
+            })
+        }
     }
 }
 
@@ -85,13 +101,9 @@ pub(crate) struct Meters(f64);
 impl Meters {
     /// `m` metres, if it is a coordinate: the check of every constructor.
     const fn new(m: f64) -> Result<Self, RealError> {
-        if m.is_finite() {
-            Ok(Self(m))
-        } else {
-            Err(RealError {
-                value: m,
-                quantity: Quantity::Meters,
-            })
+        match Quantity::Meters.check(m) {
+            Ok(m) => Ok(Self(m)),
+            Err(error) => Err(error),
         }
     }
 
@@ -137,13 +149,9 @@ pub struct Height(f64);
 impl Height {
     /// `m` metres, if it is a height: the check of every constructor.
     const fn new(m: f64) -> Result<Self, RealError> {
-        if m.is_finite() && m >= 0.0 {
-            Ok(Self(m))
-        } else {
-            Err(RealError {
-                value: m,
-                quantity: Quantity::Height,
-            })
+        match Quantity::Height.check(m) {
+            Ok(m) => Ok(Self(m)),
+            Err(error) => Err(error),
         }
     }
 
@@ -181,13 +189,9 @@ pub(crate) struct Spacing(f64);
 impl Spacing {
     /// `m` metres, if it is a spacing: the check of every constructor.
     const fn new(m: f64) -> Result<Self, RealError> {
-        if m.is_finite() && m > 0.0 {
-            Ok(Self(m))
-        } else {
-            Err(RealError {
-                value: m,
-                quantity: Quantity::Spacing,
-            })
+        match Quantity::Spacing.check(m) {
+            Ok(m) => Ok(Self(m)),
+            Err(error) => Err(error),
         }
     }
 
@@ -220,13 +224,9 @@ pub(crate) struct Speed(f64);
 impl Speed {
     /// `kmh` km/h, if it is a speed: the check of every constructor.
     const fn new(kmh: f64) -> Result<Self, RealError> {
-        if kmh.is_finite() && kmh > 0.0 {
-            Ok(Self(kmh))
-        } else {
-            Err(RealError {
-                value: kmh,
-                quantity: Quantity::Speed,
-            })
+        match Quantity::Speed.check(kmh) {
+            Ok(kmh) => Ok(Self(kmh)),
+            Err(error) => Err(error),
         }
     }
 
@@ -264,13 +264,9 @@ pub(crate) struct Distance(f64);
 impl Distance {
     /// `m` metres, if it is a distance: the check of every constructor.
     const fn new(m: f64) -> Result<Self, RealError> {
-        if m.is_finite() && m >= 0.0 {
-            Ok(Self(m))
-        } else {
-            Err(RealError {
-                value: m,
-                quantity: Quantity::Distance,
-            })
+        match Quantity::Distance.check(m) {
+            Ok(m) => Ok(Self(m)),
+            Err(error) => Err(error),
         }
     }
 
@@ -303,13 +299,9 @@ pub(crate) struct Latitude(f64);
 impl Latitude {
     /// `degrees` north, if it is a latitude: the check of every constructor.
     const fn new(degrees: f64) -> Result<Self, RealError> {
-        if degrees.is_finite() && degrees.abs() <= 90.0 {
-            Ok(Self(degrees))
-        } else {
-            Err(RealError {
-                value: degrees,
-                quantity: Quantity::Latitude,
-            })
+        match Quantity::Latitude.check(degrees) {
+            Ok(degrees) => Ok(Self(degrees)),
+            Err(error) => Err(error),
         }
     }
 
@@ -342,13 +334,9 @@ pub(crate) struct Longitude(f64);
 impl Longitude {
     /// `degrees` east, if it is a longitude: the check of every constructor.
     const fn new(degrees: f64) -> Result<Self, RealError> {
-        if degrees.is_finite() && degrees.abs() <= 180.0 {
-            Ok(Self(degrees))
-        } else {
-            Err(RealError {
-                value: degrees,
-                quantity: Quantity::Longitude,
-            })
+        match Quantity::Longitude.check(degrees) {
+            Ok(degrees) => Ok(Self(degrees)),
+            Err(error) => Err(error),
         }
     }
 
@@ -381,13 +369,9 @@ pub(crate) struct PathLossExponent(f64);
 impl PathLossExponent {
     /// `exponent`, if it is a path-loss exponent: the check of every constructor.
     const fn new(exponent: f64) -> Result<Self, RealError> {
-        if exponent.is_finite() && exponent > 0.0 {
-            Ok(Self(exponent))
-        } else {
-            Err(RealError {
-                value: exponent,
-                quantity: Quantity::PathLossExponent,
-            })
+        match Quantity::PathLossExponent.check(exponent) {
+            Ok(exponent) => Ok(Self(exponent)),
+            Err(error) => Err(error),
         }
     }
 
@@ -401,7 +385,7 @@ impl PathLossExponent {
     pub(crate) const fn constant(exponent: f64) -> Self {
         match Self::new(exponent) {
             Ok(value) => value,
-            Err(error) => panic!("{}", error.quantity.rule()),
+            Err(error) => panic!("{}", error.quantity.into_str()),
         }
     }
 }
@@ -428,13 +412,9 @@ pub(crate) struct Shadowing(f64);
 impl Shadowing {
     /// `db` dB, if it is a shadowing deviation: the check of every constructor.
     const fn new(db: f64) -> Result<Self, RealError> {
-        if db.is_finite() && db >= 0.0 {
-            Ok(Self(db))
-        } else {
-            Err(RealError {
-                value: db,
-                quantity: Quantity::Shadowing,
-            })
+        match Quantity::Shadowing.check(db) {
+            Ok(db) => Ok(Self(db)),
+            Err(error) => Err(error),
         }
     }
 
@@ -448,7 +428,7 @@ impl Shadowing {
     pub(crate) const fn constant(db: f64) -> Self {
         match Self::new(db) {
             Ok(value) => value,
-            Err(error) => panic!("{}", error.quantity.rule()),
+            Err(error) => panic!("{}", error.quantity.into_str()),
         }
     }
 }
@@ -475,13 +455,9 @@ pub struct Rate(f64);
 impl Rate {
     /// `mbps` Mb/s, if it is a rate: the check of every constructor.
     const fn new(mbps: f64) -> Result<Self, RealError> {
-        if mbps.is_finite() && mbps > 0.0 {
-            Ok(Self(mbps))
-        } else {
-            Err(RealError {
-                value: mbps,
-                quantity: Quantity::Rate,
-            })
+        match Quantity::Rate.check(mbps) {
+            Ok(mbps) => Ok(Self(mbps)),
+            Err(error) => Err(error),
         }
     }
 
@@ -514,13 +490,9 @@ pub struct Percent(f64);
 impl Percent {
     /// `pct` %, if it is a share: the check of every constructor.
     const fn new(pct: f64) -> Result<Self, RealError> {
-        if pct.is_finite() && pct >= 0.0 {
-            Ok(Self(pct))
-        } else {
-            Err(RealError {
-                value: pct,
-                quantity: Quantity::Percent,
-            })
+        match Quantity::Percent.check(pct) {
+            Ok(pct) => Ok(Self(pct)),
+            Err(error) => Err(error),
         }
     }
 
@@ -605,6 +577,12 @@ impl From<Seconds> for Duration {
     }
 }
 
+impl fmt::Display for Seconds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} s", self.0.as_secs_f64())
+    }
+}
+
 /// `s` seconds, the check of [`Seconds`] and the first of [`PositiveSeconds`]: a `Duration` if `s`
 /// is finite, 0 or more and not too large for one. `Duration`'s error is dropped: it says only
 /// which bound `s` misses, and the caller's error holds `s` itself.
@@ -617,22 +595,23 @@ fn seconds(s: f64) -> Option<Duration> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(
     try_from = "[T; 2]",
-    bound = "T: Deserialize<'de> + PartialOrd + fmt::Debug"
+    bound = "T: Deserialize<'de> + PartialOrd + fmt::Display"
 )]
 pub(crate) struct Interval<T> {
     low: T,
     high: T,
 }
 
-/// An interval whose low end is above its high end: its two ends, as given.
+/// An interval whose low end is above its high end: its two ends, as given, shown in their unit
+/// to the scenario's author.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("an interval [low, high] needs low ≤ high, got [{low:?}, {high:?}]")]
-pub(crate) struct IntervalError<T: fmt::Debug> {
+#[error("an interval [low, high] needs low ≤ high, got [{low}, {high}]")]
+pub(crate) struct IntervalError<T> {
     low: T,
     high: T,
 }
 
-impl<T: PartialOrd + fmt::Debug> TryFrom<[T; 2]> for Interval<T> {
+impl<T: PartialOrd> TryFrom<[T; 2]> for Interval<T> {
     type Error = IntervalError<T>;
 
     fn try_from([low, high]: [T; 2]) -> Result<Self, Self::Error> {
