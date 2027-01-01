@@ -528,14 +528,18 @@ impl fmt::Display for Routes {
     }
 }
 
-/// The kinds of event a route switches after (T12's dead link, degraded link and node crash):
-/// those that take a link or a node off a route. The text form is the event kind's.
+/// The kinds of event a route switches after (T12's dead link, degraded link and node crash, and a
+/// gray link, ADR-213): those that take a link or a node off a route. The text form is the event
+/// kind's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum SwitchCause {
     /// [`EventKind::LinkCut`]: the routes over the link.
     LinkCut,
     /// [`EventKind::LinkDegrade`]: the routes over the link.
     LinkDegrade,
+    /// [`EventKind::LinkGray`]: the routes over the link, which carries no unicast data while its
+    /// hellos pass (ADR-204).
+    LinkGray,
     /// [`EventKind::Crash`]: the routes through the node.
     Crash,
     /// [`EventKind::NodeDown`]: the routes through the node.
@@ -557,6 +561,7 @@ impl SwitchCause {
         match self {
             Self::LinkCut => EventKind::LinkCut,
             Self::LinkDegrade => EventKind::LinkDegrade,
+            Self::LinkGray => EventKind::LinkGray,
             Self::Crash => EventKind::Crash,
             Self::NodeDown => EventKind::NodeDown,
             Self::Reboot => EventKind::Reboot,
@@ -569,6 +574,7 @@ impl SwitchCause {
         match kind {
             EventKind::LinkCut => Some(Self::LinkCut),
             EventKind::LinkDegrade => Some(Self::LinkDegrade),
+            EventKind::LinkGray => Some(Self::LinkGray),
             EventKind::Crash => Some(Self::Crash),
             EventKind::NodeDown => Some(Self::NodeDown),
             EventKind::Reboot => Some(Self::Reboot),
@@ -580,8 +586,6 @@ impl SwitchCause {
             | EventKind::EudAttach
             | EventKind::EudDetach
             | EventKind::LinkRestore
-            // Whether a gray link's routes count as taken off is S2.14g's to decide (#810).
-            | EventKind::LinkGray
             | EventKind::JamBand => None,
         }
     }

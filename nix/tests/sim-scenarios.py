@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Check sim-scenarios (S2.14a, S2.14b, S2.14d, S2.14e; 08 §2.5, ADR-187, ADR-195, ADR-201, ADR-203): every scenario
+"""Check sim-scenarios (S2.14a, S2.14b, S2.14d, S2.14e, S2.14g; 08 §2.5, ADR-187, ADR-195, ADR-201, ADR-203, ADR-213):
+every scenario
 of the library loads with the sim node's own checks (`skein-sim check --node-config`) at its own size and, if it
 scales, at each of its sizes: 5, 20 and 50 nodes (ADR-091), a chain at 3 to 9 (k = 2 to 8, ADR-195); and stands as its
 comments say, by the link budget `--links` prints:
@@ -10,6 +11,8 @@ comments say, by the link budget `--links` prints:
   nodes in mutual range, the node itself among them, so K = 8 is 7 peers each);
 - the diamonds peer on exactly 1–2, 1–3, 2–4, 3–4 and 4–5 on each band they run; degraded-not-dead's degradation takes
   1–2 out of range on every band, the smallest that does, and marginal-link holds it in range by 1 dB on each band;
+  gray-zone's 1–2 is gray both ways on every band it runs, in range, from its link_gray to its restore, for whole
+  minutes, at least five, inside the probe's flow, with 30 s of it before and 60 s after (ADR-213);
 - node-churn's field has no articulation point on `mesh24` at every size, so one node down leaves one mesh; its
   schedule has one node down at a time; its roles (the members its tables name) are distinct nodes at every size; and
   its quiet node numbers fewer than 64 broadcasts in every uptime, its busy node more than 64 (ADR-201);
@@ -75,6 +78,8 @@ class Listing:
         self.groups: dict[int, str | None] = {}
         self.moves: dict[int, str] = {}
         self.links: Links = {}
+        # The gray directions (ADR-204): `check` prints their budget, then `(gray` before what else acts on them.
+        self.gray: set[tuple[str, int, int]] = set()
         for line in text.splitlines():
             if node := NODE.match(line):
                 ident = int(node["id"])
@@ -86,6 +91,8 @@ class Listing:
                 snr = SNR.match(rest)
                 assert snr or rest.startswith("cut:"), line
                 self.links[(band, a, b)] = NOISE_LEVEL_DBM + int(snr.group(1)) if snr else None
+                if "  (gray" in rest:
+                    self.gray.add((band, a, b))
         assert self.bands and self.links, text
         self.targets = dict(TARGET.findall(text))
 
@@ -349,6 +356,48 @@ def held_just_in_range(path: Path, scenario: dict, config: Path, thresholds: dic
     assert not any(peers(rssi[band] - 1, thresholds[band]) for band in rssi), (path.name, "not the largest", rssi)
 
 
+def gray_window(scenario: dict) -> tuple[dict, int, int]:
+    """The scenario's link_gray, when it starts, and when the link_restore of its link ends it."""
+    (gray,) = [event for event in scenario["events"] if event["kind"] == "link_gray"]
+    (restore,) = [
+        event
+        for event in scenario["events"]
+        if event["kind"] == "link_restore"
+        and set(event["nodes"]) == set(gray["nodes"])
+        and event["at_s"] > gray["at_s"]
+    ]
+    return gray, gray["at_s"], restore["at_s"]
+
+
+# T15's route changes per minute (08 §3): the gray window's whole minutes, at least five.
+GRAY_MINUTES = 5
+# Seconds of the probe before the gray link turns gray, and after it is restored: its route as it was, and as it comes
+# back (ADR-213).
+GRAY_BEFORE_S, GRAY_AFTER_S = 30, 60
+
+
+def gray_link_held(path: Path, scenario: dict, config: Path, thresholds: dict[str, int]) -> None:
+    """The diamond's 1–2 turns gray on every band its nodes run, and stays gray both ways, in range, until its restore:
+    a gray link keeps its SNR (ADR-204), so only its unicast data is lost; then it is as it was. The window is whole
+    minutes, at least five, inside the probe's flow with its margins."""
+    gray, start, end = gray_window(scenario)
+    assert set(gray["nodes"]) == {1, 2} and "band" not in gray, (path.name, gray)
+    minutes, rest = divmod(end - start, 60)
+    assert rest == 0 and minutes >= GRAY_MINUTES, (path.name, "not whole minutes, at least five", start, end)
+    (probe,) = [flow for flow in scenario["traffic"] if flow["kind"] == "probe"]
+    flow_end = probe["start_s"] + probe.get("duration_s", scenario["duration_s"] - probe["start_s"])
+    assert probe["start_s"] <= start - GRAY_BEFORE_S and end + GRAY_AFTER_S <= flow_end, (path.name, probe, start, end)
+    for at in (start, (start + end) // 2, end - 1):
+        seen = listing(path, config, None, at)
+        for band in sorted(set.union(*seen.bands.values())):
+            for a, b in ((1, 2), (2, 1)):
+                rssi = seen.rssi(band, a, b)
+                assert rssi is not None and peers(rssi, thresholds[band]), (path.name, at, band, a, b, rssi)
+                assert (band, a, b) in seen.gray, (path.name, at, band, a, b, "not gray")
+    restored = listing(path, config, None, end)
+    assert not restored.gray, (path.name, end, "still gray", restored.gray)
+
+
 # The scalable scenarios that do not run at SIZES.
 SIZES_OF: dict[str, tuple[int, ...]] = {
     "chain-k": CHAIN_SIZES,
@@ -367,6 +416,8 @@ PINS: dict[str, list[Pin]] = {
     "degraded-not-dead": [diamond, degraded_just_out],
     "degraded-not-dead-mesh24": [diamond, degraded_just_out],
     "marginal-link": [diamond, held_just_in_range],
+    "gray-zone": [diamond, gray_link_held],
+    "gray-zone-mesh24": [diamond, gray_link_held],
     "node-churn": [one_mesh, no_cut_vertex, one_down_at_a_time, roles_apart, quiet_and_busy],
     "partition-merge": [barbell, split_past_purge],
 }

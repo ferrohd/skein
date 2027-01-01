@@ -1,4 +1,4 @@
-# ADR-204 A gray link: wmediumd loses its unicast data frames, never acknowledged, while its broadcasts pass
+# ADR-204 A gray link: wmediumd loses its unicast data frames, never acknowledged, while its broadcasts pass **[Amended by ADR-213: item 6, the scenario's times and its `mesh24` variant]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31

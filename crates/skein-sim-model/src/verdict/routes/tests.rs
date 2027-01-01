@@ -161,6 +161,37 @@ fn a_route_over_a_cut_link_switches_at_the_first_dump_that_goes_another_way_or_n
 }
 
 #[test]
+fn a_route_over_a_gray_link_switches_when_it_goes_another_way_and_one_that_stays_never_does() {
+    // ADR-213: the diamond's 1–2 turns gray at 120 s. Node 1's route to 5 stays on 2 for two dumps,
+    // then goes through 3; its route to 2 and node 2's to 1 stay on the gray link: never switched.
+    let tables = tables(&[
+        dump(119.5, 1, &[(2, 2, Mesh5), (5, 2, Mesh5)]),
+        dump(120.5, 1, &[(2, 2, Mesh5), (5, 2, Mesh5)]),
+        dump(121.5, 1, &[(2, 2, Mesh5), (5, 2, Mesh24)]),
+        dump(124.5, 1, &[(2, 2, Mesh5), (5, 3, Mesh24)]),
+        dump(119.6, 2, &[(1, 1, Mesh24)]),
+        dump(124.6, 2, &[(1, 1, Mesh24)]),
+    ]);
+    let gray = [event(120.0, EventKind::LinkGray, link(1, 2), None)];
+    let to_5 = Routes {
+        node: Some(node_id(1)),
+        originator: Some(node_id(5)),
+    };
+    let switch = |routes| {
+        route_switch(
+            &tables,
+            &gray,
+            SwitchCause::LinkGray,
+            routes,
+            window(0.0, 480.0),
+        )
+    };
+    // Another band through 2 is still over the gray link: the switch is at 3's dump.
+    assert_eq!(switch(to_5), [4.5]);
+    assert_eq!(switch(EVERY_ROUTE), [f64::INFINITY, 4.5, f64::INFINITY]);
+}
+
+#[test]
 fn a_cut_on_one_band_takes_only_that_bands_routes_and_another_band_is_another_way() {
     let tables = tables(&[
         dump(19.0, 1, &[(2, 2, Mesh5), (3, 3, Mesh5)]),

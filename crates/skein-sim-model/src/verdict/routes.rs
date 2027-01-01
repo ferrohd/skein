@@ -9,7 +9,8 @@
 //!   route to every other node of the run; infinite if none does (T1).
 //! - **`route_switch_s`:** for each event of the kind in the window, each route that went through
 //!   what the event acted on at the node's last dump before it: over the link (`link_cut`,
-//!   `link_degrade`: each end's routes through the other, on the event's band if it has one), or
+//!   `link_degrade`, `link_gray`: each end's routes through the other, on the event's band if it
+//!   has one), or
 //!   through the node (`crash`, `node_down`, `reboot`: every other node's routes through it, to
 //!   any other originator). The sample is the time from the event's start to the first dump that
 //!   shows the route another way, until the next event of the kind or the window's end; infinite
@@ -128,13 +129,14 @@ pub(super) fn formation(
         .collect()
 }
 
-/// Whether `event` takes `node`'s route to `originator`, `hop`, off its way: a cut or degraded link
-/// the route goes over, on its band, or a node it goes through that went down, crashed or rebooted.
+/// Whether `event` takes `node`'s route to `originator`, `hop`, off its way: a cut, degraded or
+/// gray link the route goes over, on its band, or a node it goes through that went down, crashed or
+/// rebooted.
 fn takes_off(event: &PlayedEvent, node: NodeId, originator: NodeId, hop: Hop) -> bool {
     match event.played {
         Played::Link {
             link,
-            change: LinkChangeKind::Cut | LinkChangeKind::Degrade,
+            change: LinkChangeKind::Cut | LinkChangeKind::Degrade | LinkChangeKind::Gray,
             ..
         } => {
             let [a, b] = link.nodes();
@@ -145,10 +147,8 @@ fn takes_off(event: &PlayedEvent, node: NodeId, originator: NodeId, hop: Hop) ->
             node: off,
             change: PowerChange::Down | PowerChange::Crash | PowerChange::Reboot,
         } => node != off && originator != off && hop.next_hop == off,
-        // A gray link is no cause of a route switch (`SwitchCause::of`), so no route switch follows
-        // one.
         Played::Link {
-            change: LinkChangeKind::Restore | LinkChangeKind::Gray,
+            change: LinkChangeKind::Restore,
             ..
         }
         | Played::Power {

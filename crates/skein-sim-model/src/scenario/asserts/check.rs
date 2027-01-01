@@ -102,7 +102,7 @@ pub(crate) enum AssertProblem {
     /// An event kind the metric does not follow.
     #[error(
         "{metric} follows no {event}: only the events that take a link or a node off routes \
-         (link_cut, link_degrade, crash, node_down, reboot)"
+         (link_cut, link_degrade, link_gray, crash, node_down, reboot)"
     )]
     EventNotTaken {
         /// The metric.

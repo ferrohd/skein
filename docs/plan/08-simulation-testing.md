@@ -684,7 +684,7 @@ at the median.
 | `urban-shadowing` | obstacles, marginal links | T15 |
 | `drone-relay` | elevated moving relay, mounting `uas` (`mesh24` only) | T3 |
 | `marginal-link` | the diamond: the link on node 1's route held 1 dB above each band's peering threshold for 5 min, then restored (S2.14a) | T15 |
-| `gray-zone` | a link whose unicast data fails while its broadcasts pass (Lundgren et al. 2002): wmediumd's gray link (S2.14c), made by the `link_gray` event (S2.14f) on the diamond's link on node 1's route (S2.14g, ADR-204) | T15 |
+| `gray-zone` | the diamond: the link on node 1's route turned gray for 5 min, its unicast data lost while its broadcasts pass (Lundgren et al. 2002; wmediumd's gray link, S2.14c; the `link_gray` event, S2.14f), then restored; dual band, and `mesh24` alone (`-mesh24`), where the other path scores near the gray link's floor; no loops, the diamond's peers and the gray station's peering asserted, node 1's route, its changes per minute and its switch (`route_switch_s` after `link_gray`) measured (S2.14g, ADR-204, ADR-213) | T15 |
 | `gateway-failover` | two gateways; uplink pulled and uplink unreachable | T23 |
 | `dfs-radar` | `ground` mesh at typical density; radar on node 1 → its channel vacated ≤ 10 s, `mesh24` keeps its traffic (S2.14a); the whole mesh moves along the hashed sequence, no scatter (S4.06) | T24 |
 | `dfs-radar-exhaust` | radar on every pair → `mesh5` down + dashboard alarm (S3.06) | T24 |
