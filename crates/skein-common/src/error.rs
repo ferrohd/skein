@@ -45,6 +45,10 @@ impl<T> Kind for T where
 {
 }
 
+/// Compiles only for a [`Kind`]: `const _: () = is_kind::<Label>();` pins that a label enum that
+/// is no error's kind keeps the contract too.
+pub const fn is_kind<K: Kind>() {}
+
 /// An error with a stable, low-cardinality [`Kind`] for logs, status and metrics. A string is no
 /// kind:
 ///
@@ -60,6 +64,37 @@ impl<T> Kind for T where
 ///
 ///     fn kind(&self) -> &'static str {
 ///         "gone"
+///     }
+/// }
+/// ```
+///
+/// Nor is an enum that misses one of [`Kind`]'s bounds, here `Hash`:
+///
+/// ```compile_fail,E0277
+/// use skein_common::error::HasKind;
+/// use skein_common::name::{TextForm, UnknownName};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// #[derive(strum::Display, strum::EnumString, strum::IntoStaticStr, strum::VariantArray)]
+/// #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+/// enum GoneKind {
+///     #[strum(to_string = "gone")]
+///     Gone,
+/// }
+///
+/// impl TextForm for GoneKind {
+///     const WHAT: &'static str = "gone kind";
+/// }
+///
+/// #[derive(Debug, thiserror::Error)]
+/// #[error("gone")]
+/// struct Gone;
+///
+/// impl HasKind for Gone {
+///     type Kind = GoneKind;
+///
+///     fn kind(&self) -> GoneKind {
+///         GoneKind::Gone
 ///     }
 /// }
 /// ```

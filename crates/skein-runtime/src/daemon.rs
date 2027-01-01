@@ -9,7 +9,7 @@ use std::io;
 use std::pin::pin;
 use std::process::ExitCode;
 
-use skein_common::error::{ErrorChain, HasKind};
+use skein_common::error::{ErrorChain, HasKind, is_kind};
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -102,8 +102,8 @@ where
 {
     match log::init() {
         Logging::Journald | Logging::Kept => {}
-        Logging::Stderr { journald } => {
-            warn!(error = %journald, "no journal: logging to stderr");
+        Logging::Stderr(error) => {
+            warn!(kind = %error.kind(), error = %ErrorChain(&error), "no journal: logging to stderr");
         }
     }
     std::panic::set_hook(Box::new(
@@ -168,7 +168,7 @@ impl RunError {
 /// What `run` logs at error level that is no error value: its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RunFailure {
     /// A panic, in any thread: the hook logs it before the thread unwinds.
     #[strum(to_string = "panic")]
@@ -181,6 +181,8 @@ enum RunFailure {
 impl TextForm for RunFailure {
     const WHAT: &'static str = "run failure";
 }
+
+const _: () = is_kind::<RunFailure>();
 
 /// Completes at the first SIGTERM or SIGINT. Listening to them keeps a later one from killing the
 /// process during the drain, which systemd's `TimeoutStopSec` bounds.
