@@ -16,6 +16,7 @@ use std::error::Error;
 use std::fmt;
 use std::future::Future;
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::panic;
 
 use genetlink::{GenetlinkHandle, RawGenlMessage};
 use rtnetlink::packet_route::RouteNetlinkMessage;
@@ -48,9 +49,10 @@ impl TextForm for NetlinkSocket {
     const WHAT: &'static str = "netlink socket";
 }
 
-/// A netlink protocol whose sockets this crate opens: [`GenericNetlink`] or [`Rtnetlink`], how its errors and
-/// log name its socket. Sealed: the crate's protocols are all there are, and a socket of one is
-/// opened only by [`Opened::open`], for a runtime, not even by a caller generic over the protocol:
+/// A netlink protocol whose sockets this crate opens: [`GenericNetlink`] or [`Rtnetlink`], how
+/// its errors and log name its socket. Sealed: the crate's protocols are all there are, and a
+/// socket of one is opened only by [`Opened::open`], for a runtime, not even by a caller generic
+/// over the protocol:
 ///
 /// ```compile_fail,E0624
 /// fn open<P: skein_netlink::Protocol>() {
@@ -249,12 +251,13 @@ impl<P: Protocol> Connection<P> {
     /// descriptor, which it owns, is closed when this returns. A drop would only schedule the abort
     /// (ADR-157).
     ///
-    /// # Errors
-    /// The task's failure if it panicked.
-    pub async fn close(self) -> Result<(), JoinError> {
+    /// # Panics
+    /// If the connection's task panicked: its panic resumes here, as a panic is a bug, which
+    /// unwinds (ADR-206).
+    pub async fn close(self) {
         let Self { handle, task } = self;
         drop(handle);
-        task.close().await
+        task.close().await;
     }
 }
 
@@ -278,10 +281,13 @@ struct Task(AbortOnDropHandle<()>);
 
 impl Task {
     /// Aborts the task and waits for it: it is gone when this returns.
-    async fn close(self) -> Result<(), JoinError> {
+    ///
+    /// # Panics
+    /// If the task panicked: its panic resumes here ([`closed`]).
+    async fn close(self) {
         let Self(task) = self;
         task.abort();
-        closed(task.await)
+        closed(task.await);
     }
 }
 
@@ -299,13 +305,17 @@ async fn run(
     }
 }
 
-/// How a connection's task ended once aborted: cancelled as asked, or with a panic, which is the
-/// task's failure.
-fn closed(ended: Result<(), JoinError>) -> Result<(), JoinError> {
-    match ended {
-        Ok(()) => Ok(()),
-        Err(e) if e.is_cancelled() => Ok(()),
-        Err(e) => Err(e),
+/// How a connection's task ended once aborted: on its own or cancelled as asked, which closed it,
+/// or with a panic, which resumes here: a panicked netlink connection is a bug, and a bug unwinds
+/// (ADR-206), so no caller handles tokio's `JoinError`.
+///
+/// # Panics
+/// With the task's panic, if it panicked.
+fn closed(ended: Result<(), JoinError>) {
+    if let Err(e) = ended
+        && let Ok(panic) = e.try_into_panic()
+    {
+        panic::resume_unwind(panic);
     }
 }
 

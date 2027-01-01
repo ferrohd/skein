@@ -20,7 +20,7 @@ use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::identity::MacAddress;
 
 pub(crate) use self::reply::Reader;
-pub use self::reply::{ReplyError, ReplyErrorKind};
+pub use self::reply::{MalformedAttribute, ReplyError, ReplyErrorKind};
 use crate::{GenericHandle, NetlinkError, errno};
 
 mod reply;
@@ -252,6 +252,12 @@ impl<F> Message<F> {
     pub(crate) fn attributes(&self) -> &[DefaultNla] {
         &self.attributes
     }
+
+    /// Emits its attributes into `out`, as they go out after its generic netlink header
+    /// ([`Payload`]'s `Emitable`, and the tests' `emitted`).
+    pub(crate) fn emit_attributes(&self, out: &mut EmitWriter<'_>) -> Result<(), EncodeError> {
+        self.attributes.as_slice().emit_nested(out)
+    }
 }
 
 /// A dump of a family: its request, and the one reader of its replies, so a dump's replies are read
@@ -394,7 +400,7 @@ impl<F: Family> GenlFamily for Payload<F> {
 
 impl<F> Emitable for Payload<F> {
     fn emit_value(&self, out: &mut EmitWriter<'_>) -> Result<(), EncodeError> {
-        self.0.attributes.as_slice().emit_nested(out)
+        self.0.emit_attributes(out)
     }
 }
 

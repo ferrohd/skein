@@ -12,7 +12,7 @@ use skein_common::radio::{Band, IfIndex};
 
 use super::{NetlinkError, NetlinkSocket};
 pub use crate::genl::testing::{
-    changed, emitted, header, header_of, recorded, recorded_bytes, reply_of,
+    RequestHeader, changed, emitted, header, header_of, recorded, recorded_bytes, reply_of,
 };
 use crate::nl80211::{Channel, Interface};
 

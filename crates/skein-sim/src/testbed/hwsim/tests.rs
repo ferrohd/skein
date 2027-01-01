@@ -13,7 +13,7 @@ use skein_common::testing::node_id;
 
 use super::*;
 use crate::testbed::fakes::one_blocking_thread_held;
-use skein_netlink::testing::{emitted, header, header_of};
+use skein_netlink::testing::{RequestHeader, emitted, header, header_of};
 
 #[test]
 fn a_new_radio_is_named_addressed_on_one_channel_without_an_interface_and_dies_with_the_socket() {
@@ -36,7 +36,14 @@ fn a_new_radio_is_named_addressed_on_one_channel_without_an_interface_and_dies_w
     .concat();
     assert_eq!(emitted(&message), expected);
     // Family MAC80211_HWSIM, HWSIM_CMD_NEW_RADIO = 4, version 1.
-    assert_eq!(header_of(message), ("MAC80211_HWSIM", 4, 1));
+    assert_eq!(
+        header_of(message),
+        RequestHeader {
+            family: "MAC80211_HWSIM",
+            command: 4,
+            version: 1
+        }
+    );
 }
 
 #[tokio::test]

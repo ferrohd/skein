@@ -194,10 +194,11 @@ impl Socket {
         let Self { connection, last } = self;
         // The connection's descriptor closes with the connection, which owns it; the close returns
         // once the connection is gone (ADR-157), so that `last` is the socket's last descriptor.
-        let ended = connection.close().await;
-        let released = Release::spawn(last, cut).ended().await;
-        ended.map_err(RadioError::Task)?;
-        released.map_err(RadioError::Task)
+        connection.close().await;
+        Release::spawn(last, cut)
+            .ended()
+            .await
+            .map_err(RadioError::Task)
     }
 }
 

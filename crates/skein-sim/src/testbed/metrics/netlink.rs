@@ -10,7 +10,6 @@
 //! booting: no rows, not a failure. The EUDs' announcer reads the nodes' translation tables through
 //! the same sockets (ADR-132).
 
-use futures::TryStreamExt as _;
 use skein_common::identity::{MacAddress, NodeId};
 use skein_common::radio::IfIndex;
 
@@ -23,6 +22,7 @@ use skein_netlink::batman::{
 };
 use skein_netlink::genl::{self, Dump};
 use skein_netlink::nl80211::{self, Interface, Station};
+use skein_netlink::route;
 use skein_netlink::{Connection, GONE, GenericNetlink, NetlinkError, Opened, Rtnetlink};
 
 /// The node's mesh interface (ADR-100, 04 §5).
@@ -71,19 +71,9 @@ impl NodeStates for NetnsStates {
 impl NetnsState {
     /// The index of the node's mesh interface, if it has one.
     async fn mesh(&self) -> Result<Option<IfIndex>, ScrapeError> {
-        let mut links = self
-            .rtnl
-            .handle()
-            .link()
-            .dump()
-            .match_name(MESH_INTERFACE)
-            .execute();
-        match links.try_next().await.map_err(NetlinkError::from) {
-            // rtnetlink numbers no interface 0.
-            Ok(link) => Ok(link.and_then(|link| IfIndex::try_from(link.header.index).ok())),
-            Err(NetlinkError::Refused(GONE)) => Ok(None),
-            Err(e) => Err(ScrapeError::Dump(e)),
-        }
+        route::link_index(&self.rtnl, MESH_INTERFACE)
+            .await
+            .map_err(ScrapeError::Dump)
     }
 
     /// What batman-adv's dump `of` the node's mesh interface says; `None` without an active one.

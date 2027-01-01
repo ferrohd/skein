@@ -4,6 +4,7 @@
 //! Tests of a connection's task, closed or dropped, and of the sockets' names.
 
 use std::future;
+use std::panic::{self, AssertUnwindSafe};
 
 use skein_common::testing::assert_text_forms;
 use tokio::sync::oneshot::{self, error::TryRecvError};
@@ -24,7 +25,7 @@ fn until_aborted() -> (Task, oneshot::Receiver<()>) {
 #[tokio::test]
 async fn a_closed_connections_task_is_gone_once_close_returns() {
     let (task, mut gone) = until_aborted();
-    task.close().await.expect("closed");
+    task.close().await;
     assert_eq!(gone.try_recv(), Err(TryRecvError::Closed));
 }
 
@@ -38,13 +39,22 @@ async fn a_dropped_connections_task_goes_once_the_runtime_runs() {
 }
 
 #[tokio::test]
-async fn a_connection_aborted_as_asked_is_closed_and_one_that_panicked_is_a_failed_task() {
+async fn a_connection_aborted_as_asked_or_ended_by_itself_is_closed() {
     let aborted = tokio::spawn(future::pending::<()>());
     aborted.abort();
-    assert!(closed(aborted.await).is_ok(), "aborted");
-    assert!(closed(Ok(())).is_ok(), "ended by itself");
-    let panicked = tokio::spawn(async { panic!("the connection panicked") }).await;
-    assert!(closed(panicked).is_err_and(|e| e.is_panic()), "panicked");
+    closed(aborted.await);
+    closed(Ok(()));
+}
+
+#[tokio::test]
+async fn a_connection_that_panicked_resumes_its_panic_in_the_closer() {
+    let panicked = tokio::spawn(async { panic::panic_any("the connection panicked") }).await;
+    let resumed = panic::catch_unwind(AssertUnwindSafe(|| closed(panicked)))
+        .expect_err("the connection's panic resumes");
+    assert_eq!(
+        resumed.downcast_ref::<&str>(),
+        Some(&"the connection panicked")
+    );
 }
 
 #[test]

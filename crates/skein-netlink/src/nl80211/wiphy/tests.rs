@@ -12,7 +12,7 @@ use skein_common::testing::assert_text_forms;
 use wl_nl80211::{Nl80211Band, Nl80211BandType, Nl80211Command};
 
 use super::*;
-use crate::genl::testing::{emitted, header, header_of};
+use crate::genl::testing::{RequestHeader, emitted, header, header_of};
 
 /// A file whose descriptor stands for a namespace's: the request carries only its number.
 fn netns() -> File {
@@ -34,7 +34,14 @@ fn a_radio_moves_by_its_wiphy_index_into_the_namespace_of_a_file_descriptor() {
     .concat();
     assert_eq!(emitted(&message), expected);
     // Family nl80211, NL80211_CMD_SET_WIPHY_NETNS = 49, version 1.
-    assert_eq!(header_of(message), ("nl80211", 49, 1));
+    assert_eq!(
+        header_of(message),
+        RequestHeader {
+            family: "nl80211",
+            command: 49,
+            version: 1
+        }
+    );
 }
 
 /// A channel at `mhz` with `extra` attributes.

@@ -5,7 +5,7 @@
 //! `testing`): recorded replies, their bytes changed, and the bytes and header a message goes out
 //! with. No binary compiles it.
 
-use netlink_packet_core::{Emitable as _, ParseableParametrized as _};
+use netlink_packet_core::{EmitWriter, ParseableParametrized as _};
 use netlink_packet_generic::{GenlFamily as _, GenlHeader, GenlMessage};
 
 use super::{Command, Family, Message, Payload};
@@ -103,22 +103,32 @@ pub fn header(value_len: u16, kind: u16) -> Vec<u8> {
 #[must_use]
 pub fn emitted<F>(message: &Message<F>) -> Vec<u8> {
     let mut buffer = Vec::new();
-    if let Err(e) = message.attributes().emit(&mut buffer) {
+    if let Err(e) = message.emit_attributes(&mut EmitWriter::new(&mut buffer)) {
         panic!("emitted: {e}");
     }
     buffer
 }
 
-/// The generic netlink header `request` goes out with: its family's name, which the kernel
-/// resolves to the family's ID, its command and its family's version.
+/// The generic netlink header of a request ([`header_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestHeader {
+    /// Its family's name, which the kernel resolves to the family's ID.
+    pub family: &'static str,
+    /// Its command.
+    pub command: u8,
+    /// Its family's version.
+    pub version: u8,
+}
+
+/// The generic netlink header `request` goes out with.
 #[must_use]
-pub fn header_of<F: Family>(request: Message<F>) -> (&'static str, u8, u8) {
+pub fn header_of<F: Family>(request: Message<F>) -> RequestHeader {
     let genl = GenlMessage::from_payload(Payload(request));
-    (
-        Payload::<F>::family_name(),
-        genl.header.cmd,
-        genl.header.version,
-    )
+    RequestHeader {
+        family: Payload::<F>::family_name(),
+        command: genl.header.cmd,
+        version: genl.header.version,
+    }
 }
 
 /// A family of the codec's own tests: the codec reads and writes any family's messages alike.
