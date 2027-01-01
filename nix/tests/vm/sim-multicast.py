@@ -27,7 +27,7 @@ run's directory:
   probe's from EUD 1 to EUD 7, are logged (#435).
 
 params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
-output whole).
+output whole), journal (journal.py, skein-sim's journal: a line waited for in the guest, the journal read whole).
 """
 
 import itertools
@@ -47,6 +47,8 @@ from typing import NamedTuple
 guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
+# skein-sim's journal: each line the script needs waited for in the guest, the journal read whole (#999).
+skein_sim = runpy.run_path(params["journal"])["Journal"](machine, UNIT, guest_files["output"])
 RUNS = "/var/lib/skein-sim/runs/sim-multicast"
 IP = "/run/current-system/sw/bin/ip"
 TCPDUMP = "/run/current-system/sw/bin/tcpdump"
@@ -106,13 +108,6 @@ def multicast_header(destinations: int) -> int:
 
 
 LONGEST = IPV6_MIN_MTU - multicast_header(2) - INNER_HEADERS
-
-
-def logged(pattern: str) -> None:
-    """Waits until skein-sim's journal has a line matching the extended regex `pattern`."""
-    machine.wait_until_succeeds(
-        f"journalctl -u {UNIT} -o cat | grep -qE {shlex.quote(pattern)}", timeout=timedelta(seconds=180)
-    )
 
 
 def rows(path: str) -> list[dict[str, str]]:
@@ -371,8 +366,10 @@ def exact_group_airtime(table: list[dict[str, str]], categories: set[str]) -> No
 machine.wait_for_unit("multi-user.target")
 
 with subtest("a run with multicast and broadcast flows starts, and every flow has a file"):
-    machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
-    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    # journald drops none of skein-sim's lines (its rate limit, by default 10,000 messages a unit in 30 s, is off):
+    # the stop's absence check relies on every line being in.
+    machine.succeed(f"systemd-run --unit={UNIT} -p LogRateLimitIntervalSec=0 skein-sim run {params['scenario']}")
+    skein_sim.wait(r"testbed up")
     (run,) = machine.succeed(f"ls {RUNS}").split()
     run = f"{RUNS}/{run}"
     flows = sorted(machine.succeed(f"ls {run}/flows").split())
@@ -383,12 +380,12 @@ with subtest("captures start before the flows: IGMP at EUDs 4 and 7, PTT at node
     ptt_at_4 = capture("ptt-4", "skein-4", "br0", f"udp and dst host {TALKGROUP}")
 
 with subtest("the flows' windows close, and their last rows are written out"):
-    logged(r"window closed flow=ptt-3")
+    skein_sim.wait(r"window closed flow=ptt-3")
     for sender in (1, 7):
-        logged(rf"window closed flow=cot-1 sender={sender}")
-    logged(r"window closed flow=geochat-2 sender=4")
+        skein_sim.wait(rf"window closed flow=cot-1 sender={sender}")
+    skein_sim.wait(r"window closed flow=geochat-2 sender=4")
     for sender in (1, 4, 7):
-        logged(rf"window closed flow=broadcast-4 sender={sender}")
+        skein_sim.wait(rf"window closed flow=broadcast-4 sender={sender}")
     # Datagrams still in flight, then the rows of each second written out.
     machine.sleep(3)
     for name in ("igmp-4", "igmp-7", "ptt-4"):
@@ -739,8 +736,8 @@ with subtest(
     # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
     # returns (#999). skein-sim's last line says where its report is, after every warning of the run: once it is in,
     # the journal is whole, and a line missing from it was never written.
-    logged(r"^report in ")
-    journal = guest_files["output"](machine, f"journalctl -u {UNIT} -o cat").decode()
+    skein_sim.wait_for_end()
+    journal = skein_sim.read()
     assert "1 of 1 asserts held" in journal, journal
     assert "flow datagrams left out" not in journal, journal
     report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}

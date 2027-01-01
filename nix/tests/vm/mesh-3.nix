@@ -38,5 +38,6 @@ pkgs.testers.runNixOSTest {
     ];
     node_state = "${./lib/node_state.py}";
     guest_files = "${./lib/guest_files.py}";
+    journal = "${./lib/journal.py}";
   };
 }

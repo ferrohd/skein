@@ -16,7 +16,7 @@ nodes 1 and 7, which are no peers, across node 4, both ways, and writes a row pe
 - batman-adv fragments nothing on any node, and node 4 forwards the sessions.
 
 params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
-output whole).
+output whole), journal (journal.py, skein-sim's journal: a line waited for in the guest, the journal read whole).
 """
 
 import re
@@ -29,6 +29,8 @@ from typing import NamedTuple
 guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
+# skein-sim's journal: each line the script needs waited for in the guest, the journal read whole (#999).
+skein_sim = runpy.run_path(params["journal"])["Journal"](machine, UNIT, guest_files["output"])
 RUNS = "/var/lib/skein-sim/runs/sim-tls"
 IP = "/run/current-system/sw/bin/ip"
 TCPDUMP = "/run/current-system/sw/bin/tcpdump"
@@ -53,13 +55,6 @@ UNREACHABLE, FRAGMENTATION_NEEDED = 3, 4
 BATMAN = b"\x43\x05"
 UNICAST, UNICAST_FRAG = 0x40, 0x41
 UNICAST_HEADER = 10
-
-
-def logged(pattern: str) -> None:
-    """Waits until skein-sim's journal has a line matching the extended regex `pattern`."""
-    machine.wait_until_succeeds(
-        f"journalctl -u {UNIT} -o cat | grep -qE {shlex.quote(pattern)}", timeout=timedelta(seconds=180)
-    )
 
 
 def rows(path: str) -> list[dict[str, str]]:
@@ -202,7 +197,7 @@ machine.wait_for_unit("multi-user.target")
 
 with subtest("a run with TLS sessions starts, and each flow has a file"):
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
-    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    skein_sim.wait(r"testbed up")
     (run,) = machine.succeed(f"ls {RUNS}").split()
     run = f"{RUNS}/{run}"
     flows = sorted(machine.succeed(f"ls {run}/flows").split())
@@ -219,7 +214,7 @@ with subtest("captures start on node 4's radios before the sessions"):
 
 with subtest("the sessions' windows close, and their last rows are written out"):
     for name in FLOWS:
-        logged(rf"window closed flow={name} ")
+        skein_sim.wait(rf"window closed flow={name} ")
     machine.sleep(2)
     for band in ("mesh24", "mesh5"):
         machine.succeed(f"systemctl stop capture-node-4-{band}")
@@ -295,7 +290,7 @@ with subtest("stopping the run removes the testbed, and its asserts hold: sessio
     assert 'ending = "stopped"' in record, record
     # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
     # returns (#999): wait for the printed summary in the guest.
-    logged(r"^3 of 3 asserts held$")
+    skein_sim.wait(r"^3 of 3 asserts held$")
     report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}
     assert {key: r["verdict"] for key, r in report.items()} == {
         ("sessions-there", "rate == 1"): "pass",

@@ -26,7 +26,7 @@ until about 360 s, past node 4's reboot at 310 s, which halts node 4's container
 
 params: scenario (the run, held until the test stops it), node_state (node_state.py, the dump of a wait that times
 out), guest_files (guest_files.py, which reads a file or a long output whole), power (the scenario's power events: at,
-kind, node).
+kind, node), journal (journal.py, skein-sim's journal: a line waited for in the guest, the journal read whole).
 """
 
 import itertools
@@ -43,6 +43,8 @@ node_state = runpy.run_path(params["node_state"])
 guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
+# skein-sim's journal: each line the script needs waited for in the guest, the journal read whole (#999).
+skein_sim = runpy.run_path(params["journal"])["Journal"](machine, UNIT, guest_files["output"])
 RUNS = "/var/lib/skein-sim/runs/sim-power"
 NODES = (1, 4, 7)
 # The scenario's power events: when each is due, its kind and its node.
@@ -132,14 +134,6 @@ def is_active(node: int) -> str:
 
 def invocation(node: int) -> str:
     return machine.succeed(f"systemctl show -p InvocationID --value container@skein-{node}.service").strip()
-
-
-def logged(pattern: str) -> str:
-    """Waits until skein-sim's journal has a line matching the extended regex `pattern`; returns the line."""
-    machine.wait_until_succeeds(
-        f"journalctl -u {UNIT} -o cat | grep -qE {shlex.quote(pattern)}", timeout=timedelta(seconds=180)
-    )
-    return machine.succeed(f"journalctl -u {UNIT} -o cat | grep -E {shlex.quote(pattern)}").strip()
 
 
 def state() -> str:
@@ -311,14 +305,14 @@ machine.wait_for_unit("multi-user.target")
 
 with subtest("a run with power events starts, and each node reaches its neighbours"):
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
-    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    skein_sim.wait(r"testbed up")
     wait_for(lambda: reaches(1, 4) and reaches(4, 7), timeout=timedelta(seconds=55))
     radios_of_7 = wiphys(7)
     assert sorted(radios_of_7) == ["skein-7-mesh24", "skein-7-mesh5"], radios_of_7
     instance_of_4 = invocation(4)
 
 with subtest("crash of 7 at 60 s: off the air at once, its container killed and left down, its namespace emptied"):
-    line = logged(r": event .*kind=crash event=crash on node 7")
+    line = skein_sim.matching(r": event .*kind=crash event=crash on node 7")
     # Off the air at its time, then the kill.
     assert 60.0 <= run_seconds(line, "off_s") < 60.5, line
     assert "on_s=" not in line, line
@@ -332,7 +326,7 @@ with subtest("crash of 7 at 60 s: off the air at once, its container killed and 
     assert is_active(7) == "inactive", is_active(7)
 
 with subtest("node_up of 7 at 90 s: new radios, a boot, and back on the air; mesh5 joins after a CAC of its own"):
-    line = logged(r": event .*kind=node_up event=node_up on node 7")
+    line = skein_sim.matching(r": event .*kind=node_up event=node_up on node 7")
     # On the air once booted.
     assert run_seconds(line, "on_s") > 90.0, line
     renewed = wiphys(7)
@@ -343,7 +337,7 @@ with subtest("node_up of 7 at 90 s: new radios, a boot, and back on the air; mes
     wait_for(lambda: reaches(4, 7), timeout=timedelta(seconds=BACK))
 
 with subtest("node_down of 1 at 180 s: a clean stop, then off the air; its EUD loses its carrier"):
-    line = logged(r": event .*kind=node_down event=node_down on node 1")
+    line = skein_sim.matching(r": event .*kind=node_down event=node_down on node 1")
     # Off the air once stopped.
     assert run_seconds(line, "off_s") > 180.0, line
     journal = unit_journal(1)
@@ -357,7 +351,7 @@ with subtest("node_down of 1 at 180 s: a clean stop, then off the air; its EUD l
     wait_for(lambda: unreachable(4, 1), timeout=timedelta(seconds=10))
 
 with subtest("node_up of 1 at 210 s: its EUD gets its carrier back, and node 4 reaches it again"):
-    logged(r": event .*kind=node_up event=node_up on node 1")
+    skein_sim.wait(r": event .*kind=node_up event=node_up on node 1")
     wait_for(
         lambda: "NO-CARRIER" not in machine.succeed("ip -n skein-1-eud -o link show eth0"),
         timeout=timedelta(seconds=10),
@@ -366,7 +360,7 @@ with subtest("node_up of 1 at 210 s: its EUD gets its carrier back, and node 4 r
     wait_for(lambda: reaches(4, 1), timeout=timedelta(seconds=BACK))
 
 with subtest("reboot of 4 at 310 s: a new instance of its container, and its neighbours reach it again"):
-    line = logged(r": event .*kind=reboot event=reboot on node 4")
+    line = skein_sim.matching(r": event .*kind=reboot event=reboot on node 4")
     assert 310.0 < run_seconds(line, "off_s") < run_seconds(line, "on_s"), line
     assert invocation(4) not in ("", instance_of_4), invocation(4)
     mesh5_back(4)
@@ -377,7 +371,7 @@ with subtest("events.csv: each power event's row has its journal line's times; n
     run = run_dir()
     played = {(r["kind"], r["node"]): r for r in rows(f"{run}/events.csv")}
     for kind, node in (("crash", 7), ("node_up", 7), ("node_down", 1), ("node_up", 1), ("reboot", 4)):
-        line = logged(rf": event .*kind={kind} event={kind} on node {node}")
+        line = skein_sim.matching(rf": event .*kind={kind} event={kind} on node {node}")
         row = played[(kind, str(node))]
         took = re.search(r"\btook_ms=(\d+)", line)
         assert took and int(row["took_ms"]) == int(took.group(1)), (row, line)
@@ -427,7 +421,7 @@ with subtest("run.toml: the setup's time and each container's boot, as the 'test
     setup = tomllib.loads(guest_files["text"](machine, f"{run_dir()}/run.toml"))["setup"]
     boots = {int(node): ms for node, ms in setup["boot_ms"].items()}
     assert sorted(boots) == list(NODES), setup
-    line = logged(r"testbed up ")
+    line = skein_sim.matching(r"testbed up ")
     took, slowest = (re.search(rf"\b{field}=(\d+)", line) for field in ("took_ms", "slowest_boot_ms"))
     assert took and int(took.group(1)) == setup["took_ms"], (line, setup)
     assert slowest and int(slowest.group(1)) == max(boots.values()), (line, setup)
@@ -451,6 +445,6 @@ with subtest("no mesh interface left its channel or stopped beaconing while its 
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
-    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
-    assert "stopped; testbed removed" in journal, journal
+    # Its last lines can reach the journal after the stop returns (#999): wait for the line in the guest.
+    skein_sim.wait(r"stopped; testbed removed")
     assert machine.succeed("ls /run/netns 2>/dev/null || true").split() == []

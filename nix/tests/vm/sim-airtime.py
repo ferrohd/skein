@@ -27,7 +27,8 @@ those pairs (ADR-125). In the whole run no frame is `non-batman`: the nodes send
 batman-adv's packets until the bridge filter (S3.09).
 
 params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
-output whole), beacons (beacons.py, each radio's beacons in a window and the counts its interval allows).
+output whole), beacons (beacons.py, each radio's beacons in a window and the counts its interval allows), journal
+(journal.py, skein-sim's journal: a line waited for in the guest, the journal read whole).
 """
 
 import math
@@ -40,6 +41,8 @@ guest_files = runpy.run_path(params["guest_files"])
 beacons = runpy.run_path(params["beacons"])
 
 UNIT = "skein-sim-run"
+# skein-sim's journal: each line the script needs waited for in the guest, the journal read whole (#999).
+skein_sim = runpy.run_path(params["journal"])["Journal"](machine, UNIT, guest_files["output"])
 RUNS = "/var/lib/skein-sim/runs/sim-airtime"
 NODES = (1, 4)
 BANDS = ("mesh24", "mesh5")
@@ -123,8 +126,10 @@ def exact_group_airtime(table: list[dict[str, str]], categories: set[str]) -> No
 machine.wait_for_unit("multi-user.target")
 
 with subtest("a run of two nodes starts, and its airtime files fill each second"):
-    machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
-    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    # journald drops none of skein-sim's lines (its rate limit, by default 10,000 messages a unit in 30 s, is off):
+    # the stop's absence check relies on every line being in.
+    machine.succeed(f"systemd-run --unit={UNIT} -p LogRateLimitIntervalSec=0 skein-sim run {params['scenario']}")
+    skein_sim.wait(r"testbed up")
     (run,) = machine.succeed(f"ls {RUNS}").split()
     metrics = f"{RUNS}/{run}/metrics"
     written_by(FLOODS[0] - 2)
@@ -255,8 +260,8 @@ with subtest("stopping the run writes the rest; no record had a problem, no TXTI
     # journald reads the unit's output on its own schedule, so its last lines can reach the journal after the stop
     # returns (#999). skein-sim's last line says where its report is, after every warning of the run: once it is in,
     # the journal is whole, and a line missing from it was never written.
-    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q '^report in '", timeout=timedelta(seconds=60))
-    journal = guest_files["output"](machine, f"journalctl -u {UNIT} -o cat").decode()
+    skein_sim.wait_for_end()
+    journal = skein_sim.read()
     assert "stopped; testbed removed" in journal, journal
     assert "airtime records with problems" not in journal, journal
     assert not machine.succeed("ls /run/wmediumd/frames.sock 2>/dev/null || true").strip()
