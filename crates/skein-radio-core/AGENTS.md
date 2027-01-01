@@ -29,8 +29,9 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   is stopped first (ADR-196 item 4). While a band's link is unread, no interface is created, nor `ipv6-off`, the TX
   power, a start or `mesh_nolearn` planned (ADR-217): unread is not absent, and a creation over an interface that
   exists fails at every trigger. A stop that is due and the card's settings still come; a band left nothing else is
-  `link-unread`, a running one too. A running band whose unit may run and whose formula level is below the one radiod
-  set is stopped while its link is unread, as the lower level cannot be set (ADR-225, risk:high).
+  `link-unread`, a running one too. A running band whose unit may run and whose formula level is below the level in
+  force (the one radiod set or, on an adopted band, the formula's level of its plan) is stopped while its link is
+  unread, as the lower level cannot be set (ADR-225, risk:high).
   The TX power is set before every start, except where the formula's only term is the unread card maximum (05 §6.2,
   L5; no shipped profile reaches it), and a level on a band radiod has not started is never recorded. A read-back is
   compared only after the join: before it mac80211 reports none, and a missing reading changes nothing.

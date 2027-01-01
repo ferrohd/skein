@@ -110,17 +110,62 @@ pub enum StopReason {
     /// the link, and the creation waits for it (ADR-225 item 2).
     #[strum_discriminants(strum(to_string = "unit-may-run"))]
     UnitMayRun(MayRun),
-    /// It runs at a TX power radiod set, the formula now gives a lower one (its antenna data or
-    /// power request changed, 05 §5.3), and its link is unread, so the level cannot be set on its
-    /// interface. The stop goes through its unit, not the interface, and the band starts again at
-    /// the formula's level, set before the join (ADR-193), once the link is read (ADR-225 item 3).
+    /// It runs, the formula now gives a lower TX power than the level in force (its antenna data
+    /// or power request changed, 05 §5.3, or its card's maximum reads lower), and its link is
+    /// unread, so the level cannot be set on its interface. The stop goes through its unit, not the
+    /// interface, and the band starts again at the formula's level, set before the join (ADR-193),
+    /// once the link is read (ADR-225 item 3).
     #[strum_discriminants(strum(to_string = "tx-power-lowered"))]
-    TxPowerLowered {
-        /// The level radiod set.
-        recorded: TxLevel,
-        /// The formula's level, below it.
-        level: TxLevel,
-    },
+    TxPowerLowered(TxLevelDrop),
+}
+
+/// A TX power level in force and the lower one the formula gives now: `to` is below `from`, which
+/// only [`TxLevelDrop::new`] checks, so a drop that rises or stays cannot be built.
+///
+/// ```
+/// use skein_common::radio::TxLevel;
+/// use skein_radio_core::TxLevelDrop;
+///
+/// let (high, low) = (TxLevel::from_dbm(15), TxLevel::from_dbm(13));
+/// assert!(TxLevelDrop::new(high, low).is_some());
+/// assert_eq!(TxLevelDrop::new(low, high), None);
+/// assert_eq!(TxLevelDrop::new(high, high), None);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TxLevelDrop {
+    from: TxLevel,
+    to: TxLevel,
+}
+
+impl TxLevelDrop {
+    /// The drop from `from` to `to`; `None` unless `to` is below `from`.
+    #[must_use]
+    pub const fn new(from: TxLevel, to: TxLevel) -> Option<Self> {
+        if to.dbm() < from.dbm() {
+            Some(Self { from, to })
+        } else {
+            None
+        }
+    }
+
+    /// The level in force.
+    #[must_use]
+    pub const fn from(self) -> TxLevel {
+        self.from
+    }
+
+    /// The formula's level, below it.
+    #[must_use]
+    pub const fn to(self) -> TxLevel {
+        self.to
+    }
+}
+
+impl fmt::Display for TxLevelDrop {
+    /// Both levels: `15 dBm to 13 dBm`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} to {}", self.from, self.to)
+    }
 }
 
 impl StopReason {
@@ -144,7 +189,7 @@ impl fmt::Display for StopReason {
             Self::Changed(changes) => write!(f, "{kind} ({changes})"),
             Self::UnitMayRun(unit) => write!(f, "{kind} ({unit})"),
             Self::Unrecorded => write!(f, "{kind}"),
-            Self::TxPowerLowered { recorded, level } => write!(f, "{kind} ({recorded} to {level})"),
+            Self::TxPowerLowered(drop) => write!(f, "{kind} ({drop})"),
         }
     }
 }

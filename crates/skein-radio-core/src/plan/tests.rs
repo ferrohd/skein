@@ -13,7 +13,7 @@ use skein_common::radio::{Band, IfIndex, Mounting, TxLevel};
 use skein_config::{DownReason, MissingItem};
 
 use super::*;
-use crate::observed::{Coverage, Ipv6, MeshNolearn, UnitState};
+use crate::observed::{Adopted, Adoption, Coverage, Ipv6, MeshNolearn, Observation, UnitState};
 use crate::testing::{
     self, FRESH, GROUND, IPV6_OFF, IPV6_ON, JOINED, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET,
     joined_at, lines, link_and_unit,
@@ -472,14 +472,20 @@ enum Before {
     Started,
     /// It started each band with the plan of another passphrase.
     StartedWithAnotherPassphrase,
+    /// The shell adopted each band running (ADR-191), as after every radiod restart: started, with
+    /// no TX power recorded. `mesh24` with `GROUND`'s plan; `mesh5` with the plan of a 3 dBi
+    /// antenna, as before an `/apply` that raised its gain to `GROUND`'s 5 dBi, so its level in
+    /// force is above `GROUND`'s 22 dBm where the card allows it.
+    Adopted,
 }
 
 impl Before {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Nothing,
         Self::InterfaceCreated,
         Self::Started,
         Self::StartedWithAnotherPassphrase,
+        Self::Adopted,
     ];
 
     /// What the core knows after it, with nothing read.
@@ -491,6 +497,7 @@ impl Before {
             Self::StartedWithAnotherPassphrase => testing::applied(&Desired::from(
                 &testing::assessment(GROUND, OTHER_PASSPHRASE),
             )),
+            Self::Adopted => adopted(&ground_with("[radio.mesh5]\nantenna_gain_dbi = 3.0\n")),
         }
     }
 }
@@ -660,32 +667,90 @@ fn while_its_link_is_unread_a_band_creates_no_interface_and_acts_on_none(
     assert_eq!(lines(plan.mesh24()), to_strings(expected));
 }
 
+/// What radiod knows at its start once the shell adopted each band running as `node_toml` has it
+/// (ADR-191): the readings of the adoption, each band joined with its unit running.
+fn adopted(node_toml: &str) -> Observed {
+    let desired = testing::desired(node_toml);
+    let running = Readings {
+        unit: RUNNING,
+        ..JOINED
+    };
+    let mut observed = Observed::at_start();
+    let adoptions = observed.observe(
+        Observation::new(PerBand::new(running, running))
+            .adopting_mesh24(Adopted::checked(testing::mesh24_plan(&desired).clone()))
+            .adopting_mesh5(Adopted::checked(testing::mesh5_plan(&desired).clone())),
+    );
+    assert_eq!(
+        adoptions,
+        PerBand::new(Some(Adoption::Recorded), Some(Adoption::Recorded))
+    );
+    observed
+}
+
+/// What the shell reads of a band whose link is unread and its unit `unit`, nothing else.
+const fn unread_with(unit: Reading<UnitState>) -> Readings {
+    link_and_unit(Reading::Unknown, unit)
+}
+
+/// The antenna gain that brings `mesh24`'s 15 dBm down to 13 dBm (05 §2.3).
+const HIGHER_GAIN: &str = "[radio.mesh24]\nantenna_gain_dbi = 7.0\n";
+
 /// ADR-225 item 3 (owner decision of 2027-01-01): a running band whose link is unread cannot be
-/// set a lower TX power, so where the formula's level falls below the one radiod set, as after an
+/// set a lower TX power, so where the formula's level falls below the level in force, as after an
 /// `/apply` that raises the antenna gain (05 §5.3), it is stopped through its unit, and starts
-/// again at the new level, set before the join, once its link is read (ADR-193). An equal or
-/// higher level stops nothing, and nor does a lower one where the unit is read stopped: nothing
-/// transmits. Here the card's maximum is unread, so the formula gives 15 dBm as `GROUND` applied.
+/// again at the new level, set before the join, once its link is read (ADR-193). The level in
+/// force is the one radiod set or, on a band the shell adopted, which records none, the formula's
+/// level of the plan it was adopted with. A card's maximum read below it stops the band too, the
+/// safe direction. An equal or higher level stops nothing, and nor does a lower one where the unit
+/// is read stopped: nothing transmits. With the card's maximum unread, the formula gives 15 dBm.
 #[rstest]
-#[case::a_lower_level("[radio.mesh24]\nantenna_gain_dbi = 7.0\n", RUNNING, &["stop: tx-power-lowered (15 dBm to 13 dBm)"])]
+#[case::a_lower_level(
+    Before::Started,
+    HIGHER_GAIN,
+    unread_with(RUNNING),
+    &["stop: tx-power-lowered (15 dBm to 13 dBm)"]
+)]
 #[case::a_lower_level_its_unit_unread(
-    "[radio.mesh24]\nantenna_gain_dbi = 7.0\n",
-    Reading::Unknown,
+    Before::Started,
+    HIGHER_GAIN,
+    unread_with(Reading::Unknown),
     &["stop: tx-power-lowered (15 dBm to 13 dBm)"]
 )]
 #[case::a_lower_level_its_unit_stopped(
-    "[radio.mesh24]\nantenna_gain_dbi = 7.0\n",
-    INACTIVE,
+    Before::Started,
+    HIGHER_GAIN,
+    unread_with(INACTIVE),
     LINK_UNREAD
 )]
-#[case::the_same_level("", RUNNING, LINK_UNREAD)]
-#[case::a_higher_level("[radio.mesh24]\nfeed_loss_db = 2.0\n", RUNNING, LINK_UNREAD)]
+#[case::the_same_level(Before::Started, "", unread_with(RUNNING), LINK_UNREAD)]
+#[case::a_higher_level(
+    Before::Started,
+    "[radio.mesh24]\nfeed_loss_db = 2.0\n",
+    unread_with(RUNNING),
+    LINK_UNREAD
+)]
+#[case::a_lower_card_maximum(
+    Before::Started,
+    "",
+    Readings { card_max: Reading::Known(TxLevel::from_dbm(12)), ..unread_with(RUNNING) },
+    &["stop: tx-power-lowered (15 dBm to 12 dBm)"]
+)]
+#[case::an_adopted_band_at_a_lower_level(
+    Before::Adopted,
+    HIGHER_GAIN,
+    unread_with(RUNNING),
+    &["stop: tx-power-lowered (15 dBm to 13 dBm)"]
+)]
+#[case::an_adopted_band_at_the_same_level(Before::Adopted, "", unread_with(RUNNING), LINK_UNREAD)]
 fn a_running_band_whose_link_is_unread_is_stopped_for_a_lower_tx_power_alone(
+    #[case] before: Before,
     #[case] radio: &str,
-    #[case] unit: Reading<UnitState>,
+    #[case] mesh24: Readings,
     #[case] expected: &[&str],
 ) {
-    let observed = applied_and_read(GROUND, link_and_unit(Reading::Unknown, unit), JOINED);
+    let mut observed = before.observed();
+    observed.read(PerBand::new(mesh24, JOINED));
     let plan = plan_of(&testing::desired(&ground_with(radio)), &observed);
     assert_eq!(lines(plan.mesh24()), to_strings(expected));
 }
@@ -727,10 +792,10 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
             }
         }
     }
-    // Every combination: 4 records × 4 links × 4 unit states × 3 card maxima × 5 IPv6 readings
+    // Every combination: 5 records × 4 links × 4 unit states × 3 card maxima × 5 IPv6 readings
     // (of the band's interface, or of the one a driver reload replaced) × 3 `mesh_nolearn`
     // readings × 5 coverage-class readings × 2 verdicts.
-    assert_eq!(cases, 28_800);
+    assert_eq!(cases, 36_000);
 }
 
 /// The index of the interface an IPv6 reading from before a driver reload names: not the one the
@@ -819,7 +884,7 @@ fn assert_invariants(
     let case = format!("{before:?}, {readings:?}, {node_toml:?}:\n{plan}");
     let level = match desired.mesh5() {
         BandVerdict::Run(run) => {
-            desired_tx_power(run.tx_ceiling(), readings).map(|power| power.level())
+            desired_tx_power(run.tx_ceiling(), readings.card_max).map(|power| power.level())
         }
         BandVerdict::Down(_) => None,
     };
@@ -951,30 +1016,30 @@ fn assert_link_unread<P>(
             .iter()
             .any(|action| action.kind() == BandActionKind::Stop)
     });
-    let recorded = match observed.mesh5().applied() {
-        Applied::Started { tx_power, .. } => *tx_power,
+    // The level in force (ADR-225 item 3): the one radiod set or, on a band the shell adopted,
+    // which records none, the formula's level of the plan it was adopted with.
+    let in_force = match observed.mesh5().applied() {
+        Applied::Started { plan, tx_power } => tx_power.or_else(|| {
+            desired_tx_power(plan.tx_ceiling(), readings.card_max).map(|power| power.level())
+        }),
         Applied::Stopped | Applied::InterfaceCreated => None,
     };
     let lowered = !readings.unit_is_stopped()
-        && matches!((recorded, level), (Some(recorded), Some(level)) if level < recorded);
+        && matches!((in_force, level), (Some(in_force), Some(level)) if level < in_force);
     assert_eq!(
         has(BandActionKind::Stop),
         each_read_link_stops || lowered,
         "a stop exactly where each reading of the link has one, or the formula's level is below \
-         the one radiod set on a band whose unit may run: {case}"
+         the one in force on a band whose unit may run: {case}"
     );
     for action in actions {
         if let BandAction::Stop {
-            reason:
-                StopReason::TxPowerLowered {
-                    recorded: set,
-                    level: lower,
-                },
+            reason: StopReason::TxPowerLowered(drop),
         } = action
         {
             assert!(
-                lowered && recorded == Some(*set) && level == Some(*lower),
-                "a stop for a lower TX power only for the formula's level below the recorded one: \
+                lowered && in_force == Some(drop.from()) && level == Some(drop.to()),
+                "a stop for a lower TX power only for the formula's level below the one in force: \
                  {case}"
             );
         }

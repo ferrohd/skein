@@ -359,7 +359,7 @@ fn band_status<R: BandRules>(
     BandStatus {
         verdict: verdict
             .as_ref()
-            .map(|plan| plan::desired_tx_power(plan.tx_ceiling(), readings)),
+            .map(|plan| plan::desired_tx_power(plan.tx_ceiling(), readings.card_max)),
         applied: observed.applied().as_ref().map(|_| ()),
         readings,
         steps,

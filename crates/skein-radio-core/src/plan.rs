@@ -22,7 +22,7 @@
 //! `ipv6-off`, the TX power, a start or `mesh_nolearn` planned: they wait for the reading (ADR-217
 //! item 1). A stop that is due and the card's settings come all the same, and with nothing else to
 //! do the band's reason is `link-unread` (ADR-225 items 1 and 2). A running band whose formula
-//! level falls below the one radiod set is stopped while its link is unread, as the lower level
+//! level falls below the level in force is stopped while its link is unread, as the lower level
 //! cannot be set on its interface (ADR-225 item 3). One function, `in_order`, sets that order. A failed TX power leaves its band unstarted: the shell
 //! runs none of a band's actions after one that fails.
 //!
@@ -57,7 +57,8 @@ pub use reason::{
     Changes, CoverageClassReason, CoverageClassReasonKind, CreateInterfaceReason,
     CreateInterfaceReasonKind, Ipv6OffReason, Ipv6OffReasonKind, MeshNolearnReason,
     MeshNolearnReasonKind, PlanChange, RegdomainReason, RegdomainReasonKind, Settled, SettledKind,
-    StartReason, StartReasonKind, StopReason, StopReasonKind, TxPowerReason, TxPowerReasonKind,
+    StartReason, StartReasonKind, StopReason, StopReasonKind, TxLevelDrop, TxPowerReason,
+    TxPowerReasonKind,
 };
 
 /// One action on a band, with its reason. `P` is the band's plan: [`Mesh24Plan`] or [`Mesh5Plan`],
@@ -492,7 +493,7 @@ fn run_steps<R: BandRules>(
     let readings = *observed.readings();
     // No power only where the card's maximum is the formula's one term and is not read (05 §6.2,
     // L5): the driver's default, the channel's maximum, is then the formula's result.
-    let power = desired_tx_power(plan.tx_ceiling(), readings);
+    let power = desired_tx_power(plan.tx_ceiling(), readings.card_max);
     let lifecycle = match readings.link {
         Reading::Known(link) => lifecycle(plan, observed.applied(), link, readings),
         // ADR-217: unread is unknown, not absent, and a creation over an interface that exists
@@ -502,7 +503,7 @@ fn run_steps<R: BandRules>(
                 plan,
                 observed.applied(),
                 readings.unit_may_run(),
-                power.map(|power| power.level()),
+                readings.card_max,
             ),
         },
     };
@@ -615,32 +616,47 @@ fn lifecycle<R: BandRules>(
 /// The stop a band that should run with `plan`, its link unread, is due, if it is: an unread link
 /// holds back no stop, which needs no reading of it (ADR-225 item 2). A band radiod has no record
 /// of may need a new interface, so its unit is stopped where it may run (`may_run`, ADR-196 item
-/// 4); a band that runs with another plan is stopped for it. One radiod started with the desired
-/// plan is stopped where its unit may run and the formula's `level` is below the one radiod set:
-/// the level cannot be set on an interface that is not read, and the stop goes through the unit
-/// (owner decision of 2027-01-01, ADR-225 item 3). A band whose interface radiod created is not.
+/// 4); a band that runs with another plan is stopped for it. One that runs with the desired plan
+/// is stopped where its unit may run and the formula's level, with the card's maximum `card_max`,
+/// is below the level in force: the level cannot be set on an interface that is not read, and the
+/// stop goes through the unit (owner decision of 2027-01-01, ADR-225 item 3). A band whose
+/// interface radiod created is not.
 fn stop_while_link_unread<R: BandRules>(
     plan: &config::Plan<R>,
     applied: &Applied<config::Plan<R>>,
     may_run: Option<MayRun>,
-    level: Option<TxLevel>,
+    card_max: Reading<TxLevel>,
 ) -> Option<StopReason> {
     match applied {
         Applied::Stopped => may_run.map(StopReason::UnitMayRun),
         Applied::InterfaceCreated => None,
         Applied::Started {
             plan: applied,
-            tx_power,
-        } => match changes(plan, applied) {
-            Some(changes) => Some(StopReason::Changed(changes)),
-            None => match (may_run, *tx_power, level) {
-                (Some(_), Some(recorded), Some(level)) if level < recorded => {
-                    Some(StopReason::TxPowerLowered { recorded, level })
-                }
-                (Some(_) | None, Some(_) | None, Some(_) | None) => None,
-            },
-        },
+            tx_power: recorded,
+        } => changes(plan, applied).map(StopReason::Changed).or_else(|| {
+            may_run
+                .and(tx_level_drop(plan, applied, *recorded, card_max))
+                .map(StopReason::TxPowerLowered)
+        }),
     }
+}
+
+/// The drop from the TX power level in force on a band radiod started, or adopted, with
+/// `applied` to the formula's level of `plan`, both with the card's maximum `card_max`, if the
+/// level drops. The level in force as far as the core knows it is the one radiod set,
+/// `recorded`, or, for a band it adopted, which records none (ADR-191 item 1), the formula's
+/// level of the plan it adopted it with (ADR-225 item 3).
+fn tx_level_drop<R: BandRules>(
+    plan: &config::Plan<R>,
+    applied: &config::Plan<R>,
+    recorded: Option<TxLevel>,
+    card_max: Reading<TxLevel>,
+) -> Option<TxLevelDrop> {
+    let level = |plan: &config::Plan<R>| {
+        desired_tx_power(plan.tx_ceiling(), card_max).map(|power| power.level())
+    };
+    let in_force = recorded.or_else(|| level(applied))?;
+    TxLevelDrop::new(in_force, level(plan)?)
 }
 
 /// The node's coverage class (04 §4.2, ADR-063): one value for the card, for the longer of the
@@ -790,8 +806,8 @@ fn changes<R: BandRules>(desired: &config::Plan<R>, applied: &config::Plan<R>) -
 
 /// The formula's TX power (05 §2.3): with the card's maximum where it is read, else without it,
 /// which mac80211 caps to the channel's maximum itself.
-pub(crate) fn desired_tx_power(ceiling: &TxCeiling, readings: Readings) -> Option<TxPower> {
-    match readings.card_max {
+pub(crate) fn desired_tx_power(ceiling: &TxCeiling, card_max: Reading<TxLevel>) -> Option<TxPower> {
+    match card_max {
         Reading::Known(card_max) => Some(ceiling.with_card_max(card_max)),
         Reading::Unknown => ceiling.without_card_max(),
     }

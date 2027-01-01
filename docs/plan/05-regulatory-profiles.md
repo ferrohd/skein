@@ -392,7 +392,7 @@ channels); `skein-radiod` tears down both mesh interfaces, loads the regdb, appl
 | A runtime check fails for one band | only that band goes down (not started or torn down); reason on the dashboard and in status; the other band is not affected |
 | Loaded regdb rejects channel or power (A11) | as above; usually wrong regdb variant or country (V-REG-4) |
 | Driver read-back differs (A12) | as above |
-| A band's interface unread (its link reading failed) | no interface created, nor IPv6 off, TX power, start or `mesh_nolearn` on it, until it is read; stops and the card's regdomain and coverage class still apply; a running band whose TX power must go down is stopped, and starts again at the new level once read (ADR-217, ADR-225) |
+| A band's interface unread (its link not read yet, or its reading failed) | no interface created, nor IPv6 off, TX power, start or `mesh_nolearn` on it, until it is read; stops and the card's regdomain and coverage class still apply; a running band whose TX power must go down is stopped, and starts again at the new level once read (owner decision of 2027-01-01; ADR-217, ADR-225) |
 | CAC in progress | `mesh5` not yet joined; `mesh24` carries traffic; CAC state on the dashboard |
 | Radar on the current pair | move to the next pair of the hashed sequence (§3.4) |
 | No pair available | `mesh5` down, `mesh24` keeps the mesh, dashboard alarm; return to the first pair after non-occupancy |

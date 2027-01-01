@@ -44,7 +44,7 @@ pub use plan::{
     CoverageClassReasonKind, CreateInterfaceReason, CreateInterfaceReasonKind, Ipv6OffReason,
     Ipv6OffReasonKind, MeshNolearnReason, MeshNolearnReasonKind, Plan, PlanChange, RegdomainReason,
     RegdomainReasonKind, Settled, SettledKind, StartReason, StartReasonKind, StopReason,
-    StopReasonKind, TxPowerReason, TxPowerReasonKind, plan,
+    StopReasonKind, TxLevelDrop, TxPowerReason, TxPowerReasonKind, plan,
 };
 pub use ran::{BandResult, Failure, NoSuchAction, Ran};
 pub use reconciler::{BandStatus, Command, Input, Outcome, OutcomeKind, RadioCore, Status, Step};
