@@ -239,10 +239,11 @@ fn node_toml_error(text: &str) -> (String, Option<&str>) {
     (parsed.message().to_owned(), at(&parsed))
 }
 
-// Each file has two errors. toml's map is in key order, not the file's, and the sections are read
-// in that order, so the first error in key order is reported, whichever the file writes first
-// (ADR-190 item 8). A check of the sections' shapes before they are read would not keep this
-// order (#873).
+// Each file has two errors. toml's map is a `BTreeMap` without `preserve_order`, so in key order,
+// not the file's, and the sections are read in that order: the first error in key order is
+// reported, whichever the file writes first (the crate's AGENTS.md, ADR-190 item 8). At each level,
+// an unknown key and a section's shape error are each reported first when they sort first. A check
+// of the sections' shapes before they are read would not keep this order (#873).
 #[rstest]
 #[case::an_unknown_key_in_node_before_an_array_at_radio(
     "radio = [1]\n[node]\nmountng = \"ground\"\n",
@@ -253,6 +254,11 @@ fn node_toml_error(text: &str) -> (String, Option<&str>) {
     "radio = { mesh24 = [1], foo = 1 }\n",
     "foo",
     "unknown field `foo`, expected `mesh24` or `mesh5`"
+)]
+#[case::an_array_at_a_band_before_an_unknown_key_in_radio(
+    "radio = { mesh5 = [1], zzz = 1 }\n",
+    "[1]",
+    "invalid type: sequence, expected the [radio.mesh5] table"
 )]
 #[case::an_array_of_service_tables_before_an_unknown_key_in_node(
     "[node]\nmountng = \"ground\"\n[[cot]]\nx = 1\n",
@@ -269,7 +275,10 @@ fn of_two_errors_the_first_in_key_order_is_reported(
 
 // toml's serde layer reads a table whose one key is its private datetime key, written quoted, as a
 // datetime, so the section refuses it as one, at the key or the header (`table.rs`'s
-// `DATETIME_KEY`, #873).
+// `DATETIME_KEY`, #873). This pins today's reading of an input no operator writes: a change that
+// reads it otherwise does so on purpose and updates `DATETIME_KEY`'s doc with it. The key's value
+// must be a valid datetime string, which toml parses as one: with any other string, the error would
+// be toml's own.
 #[rstest]
 #[case::a_struct_section(
     "node = { \"$__toml_private_datetime\" = \"1979-05-27\" }\n",

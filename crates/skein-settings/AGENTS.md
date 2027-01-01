@@ -11,9 +11,10 @@ their errors (`SettingsError`, `SettingsErrorKind`) and their `load`. Every daem
   `serde`, `toml`, `strum`, `thiserror`.
 - **Service sections:** they stay raw tables (`Section`), which each service types in its own crate (ADR-076 item 7).
 - **Errors:** every `kind()` label and message stays as it is, and so does the order in which errors are reported
-  (ADR-190 item 8): `defaults.toml` before `node.toml`, then the missing values in the order of `RadioKey`. Each
-  settings label is written once, on `SettingsError`'s variants, whose strum discriminants are `SettingsErrorKind`
-  (ADR-216); the validator's `ConfigErrorKind` nests it.
+  (ADR-190 item 8): `defaults.toml` before `node.toml`, then the missing values in the order of `RadioKey`; within a
+  file, of two errors, the one first in toml's key order is reported, because toml's map is a `BTreeMap` without
+  `preserve_order` (#873). Each settings label is written once, on `SettingsError`'s variants, whose strum
+  discriminants are `SettingsErrorKind` (ADR-216); the validator's `ConfigErrorKind` nests it.
 - **Tests:** the parser's tests are here, so `cargo nextest run -p skein-settings` runs them; they read the reference
   node's `defaults.toml`, `fixtures::DEFAULTS_TOML`, which Nix writes (`nix/checks/rust-fixtures/fixtures.nix`,
   `checks.rust-fixtures`) and other crates' tests take behind `test-util` (ADR-220). skein-config keeps one test per
