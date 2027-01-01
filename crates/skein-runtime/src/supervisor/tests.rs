@@ -150,6 +150,30 @@ async fn not_healthy_once_a_task_has_ended(#[case] end: End, #[case] kind: &str)
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_first_failure_stays_reported_to_every_later_ask() {
+    let mut supervisor = Supervisor::new();
+    spawn_ending(&mut supervisor, READER, End::Panics, secs(1.0));
+    spawn_ending(&mut supervisor, SERVER, End::Fails, secs(2.0));
+    sleep(secs(3.0)).await;
+    let first = |ended: Result<(), TaskEnd>| ended.map_err(|e| (e.task(), e.kind()));
+    let reader = Err((READER, "task-panicked"));
+    assert_eq!(
+        first(supervisor.healthy().map(drop)),
+        reader,
+        "the first ping"
+    );
+    assert_eq!(
+        first(supervisor.healthy().map(drop)),
+        reader,
+        "the next ping"
+    );
+    let start = Instant::now();
+    let ended = supervisor.ended().await;
+    assert_eq!((ended.task(), ended.kind()), (READER, "task-panicked"));
+    assert_eq!(start.elapsed(), Duration::ZERO, "at once");
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_drain_waits_for_each_tasks_cleanup_and_leaves_no_task() {
     let mut supervisor = Supervisor::new();
     spawn_ending_after_the_stop(&mut supervisor, READER, End::Returns, secs(1.0));
@@ -201,7 +225,7 @@ async fn dropping_the_supervisor_aborts_its_tasks() {
 #[rstest]
 #[case::returned(TaskEnd::Returned { task: READER }, "task-returned", "task reader returned before the stop")]
 #[case::failed(
-    TaskEnd::Failed { task: READER, error: Box::new(io::Error::other("bus gone")) },
+    TaskEnd::Failed { task: READER, error: Arc::new(io::Error::other("bus gone")) },
     "task-failed",
     "task reader failed"
 )]

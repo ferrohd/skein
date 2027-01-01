@@ -9,8 +9,8 @@
 //!   job, or a work on a runtime of its own ([`Task::spawn_on`], skein-sim's recorders, ADR-157
 //!   item 3).
 //! - [`Supervisor`]: a daemon's long-lived tasks, each of which runs until the stop. The end of one
-//!   before it is the daemon's failure ([`TaskEnd`]), and only while every one runs is the daemon
-//!   [`Healthy`], the proof the watchdog's ping takes (ADR-192 item 1).
+//!   before it is the daemon's failure ([`TaskEnd`]), and only while every one runs may the
+//!   watchdog be pinged (ADR-192 item 1).
 //!
 //! No task runs detached (ADR-157 item 4): a dropped [`Task`] requests its stop, and a dropped
 //! [`Supervisor`] aborts its tasks. Release builds unwind, so a panic in a task is its end, which
@@ -21,5 +21,5 @@ mod supervisor;
 mod task;
 
 pub use stop::Stop;
-pub use supervisor::{BoxError, Drained, Healthy, Supervisor, TaskEnd};
+pub use supervisor::{Drained, Supervisor, TaskEnd};
 pub use task::{Ended, PanicMessage, Task, TaskName};

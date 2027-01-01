@@ -3,11 +3,19 @@
 
 //! [`Supervisor`]: a daemon's long-lived tasks, every one of which runs until the stop; the end of
 //! one before it is the daemon's failure (ADR-206).
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the daemon, S3.01's next part, makes its supervisor and asks it for the ping's proof"
+    )
+)]
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::{self, Future};
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
@@ -18,29 +26,34 @@ use tracing::Instrument as _;
 use crate::Stop;
 use crate::task::{Ended, PanicMessage, TaskName};
 
-/// A task's error, kept as the source of its end (`err-source-chain`), whatever its type.
-pub type BoxError = Box<dyn Error + Send + Sync + 'static>;
+/// A task's error, kept as the source of its end (`err-source-chain`), whatever its type, and
+/// shared, as the first failure is reported to every later ask.
+type TaskError = Arc<dyn Error + Send + Sync + 'static>;
 
-/// A daemon's long-lived tasks (reader tasks, the server, retrying clients): each runs until the
-/// stop, and an end before it, an error or a panic is the daemon's failure, which
-/// [`ended`](Self::ended) and [`healthy`](Self::healthy) report with the task's name. On tokio's
-/// `JoinSet`, which reports each end with its task and aborts what still runs when dropped, so no
-/// task outlives its supervisor (ADR-157 item 4); no `TaskTracker`, which reports no end.
+/// A daemon's long-lived tasks (reader tasks, the server, retrying clients), on the daemon's own
+/// supervisor: each runs until the stop, and an end before it, an error or a panic is the daemon's
+/// failure, which [`ended`](Self::ended) reports with the task's name. The first failure stays
+/// reported: every later ask returns it at once, so a daemon that missed it cannot ping again. On
+/// tokio's `JoinSet`, which reports each end with its task and aborts what still runs when dropped,
+/// so no task outlives its supervisor (ADR-157 item 4); no `TaskTracker`, which reports no end.
 #[derive(Debug)]
 pub struct Supervisor {
-    tasks: JoinSet<Result<(), BoxError>>,
+    tasks: JoinSet<Result<(), TaskError>>,
     names: BTreeMap<Id, TaskName>,
     stop: CancellationToken,
+    /// The first failure, once seen: the end every later ask returns.
+    failed: Option<TaskEnd>,
 }
 
 impl Supervisor {
-    /// A supervisor with no task yet, and a stop of its own.
-    #[must_use]
-    pub fn new() -> Self {
+    /// A supervisor with no task yet, and a stop of its own: a daemon's, which only the daemon
+    /// makes.
+    pub(crate) fn new() -> Self {
         Self {
             tasks: JoinSet::new(),
             names: BTreeMap::new(),
             stop: CancellationToken::new(),
+            failed: None,
         }
     }
 
@@ -61,34 +74,37 @@ impl Supervisor {
         E: Error + Send + Sync + 'static,
     {
         let work = task(self.stop());
-        let boxed = async move { work.await.map_err(BoxError::from) };
-        let id = self.tasks.spawn(boxed.instrument(name.span())).id();
+        let shared = async move { work.await.map_err(|error| -> TaskError { Arc::new(error) }) };
+        let id = self.tasks.spawn(shared.instrument(name.span())).id();
         self.names.insert(id, name);
     }
 
     /// The first end of a task that is a failure: any end before the stop, an error or a panic.
-    /// Pending while every task runs, and while there is none. Cancel-safe: a wait dropped loses no
-    /// end.
+    /// Pending while every task runs, and while there is none; at once once a failure was seen.
+    /// Cancel-safe: a wait dropped loses no end.
     pub async fn ended(&mut self) -> TaskEnd {
+        if let Some(end) = &self.failed {
+            return end.clone();
+        }
         loop {
             let Some(joined) = self.tasks.join_next_with_id().await else {
                 return future::pending().await;
             };
             if let Some(end) = self.end_of(joined) {
-                return end;
+                return self.failed.insert(end).clone();
             }
         }
     }
 
     /// The proof that every task still runs, for the watchdog's ping (ADR-192 item 1), or the first
-    /// end that is a failure, taken from the ends already there.
-    ///
-    /// # Errors
-    /// The [`TaskEnd`] of a task that ended before the stop, failed or panicked.
-    pub fn healthy(&mut self) -> Result<Healthy<'_>, TaskEnd> {
+    /// end that is a failure: one seen before, or the first of the ends already there.
+    pub(crate) fn healthy(&mut self) -> Result<Healthy<'_>, TaskEnd> {
+        if let Some(end) = &self.failed {
+            return Err(end.clone());
+        }
         while let Some(joined) = self.tasks.try_join_next_with_id() {
             if let Some(end) = self.end_of(joined) {
-                return Err(end);
+                return Err(self.failed.insert(end).clone());
             }
         }
         Ok(Healthy(PhantomData))
@@ -108,7 +124,10 @@ impl Supervisor {
 
     /// What the end `joined` of a task is: a failure, or nothing for a task that returned after
     /// the stop.
-    fn end_of(&mut self, joined: Result<(Id, Result<(), BoxError>), JoinError>) -> Option<TaskEnd> {
+    fn end_of(
+        &mut self,
+        joined: Result<(Id, Result<(), TaskError>), JoinError>,
+    ) -> Option<TaskEnd> {
         let (id, end) = match joined {
             Ok((id, returned)) => (id, Ended::Returned(returned)),
             Err(error) => (error.id(), Ended::of(Err(error))),
@@ -135,26 +154,13 @@ impl Supervisor {
     }
 }
 
-impl Default for Supervisor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// The proof that every task of a [`Supervisor`] still runs, which the watchdog's ping takes
-/// (ADR-192 item 1): only [`Supervisor::healthy`] makes one.
-///
-/// ```compile_fail,E0423
-/// use std::marker::PhantomData;
-/// use skein_runtime::Healthy;
-///
-/// let healthy = Healthy(PhantomData);
-/// ```
+/// (ADR-192 item 1): only [`Supervisor::healthy`] makes one, and it stays in this crate.
 #[derive(Debug)]
-pub struct Healthy<'a>(PhantomData<&'a mut Supervisor>);
+pub(crate) struct Healthy<'a>(PhantomData<&'a mut Supervisor>);
 
 /// The end of a task that is the daemon's failure.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum TaskEnd {
     /// It returned before the stop.
     #[error("task {task} returned before the stop")]
@@ -169,7 +175,7 @@ pub enum TaskEnd {
         task: TaskName,
         /// Its error.
         #[source]
-        error: BoxError,
+        error: Arc<dyn Error + Send + Sync + 'static>,
     },
     /// It panicked.
     #[error("task {task} panicked: {message}")]
