@@ -18,6 +18,7 @@ use super::*;
 use crate::testbed::airtime::AirtimeError;
 use crate::testbed::csv::{self, FileSpec};
 use crate::testbed::fakes::{self, Transcript, one_blocking_thread_held};
+use crate::testbed::memory::{AccountError, MemoryError, MemoryFileError};
 use crate::testbed::metrics::{MetricsError, OpenError};
 use crate::testbed::plan::Netns;
 use crate::testbed::ports::NotHeld;
@@ -616,6 +617,25 @@ fn down() -> io::Error {
     "no-reply",
     "metrics-failed"
 )]
+#[case::a_container_without_its_cgroup(
+    MemoryError::NoCgroup {
+        node: node_id(4),
+        path: PathBuf::from("/sys/fs/cgroup/machine.slice/container@skein-4.service"),
+    },
+    "memory-no-cgroup",
+    "memory-failed"
+)]
+#[case::a_containers_memory_unreadable(
+    MemoryError::Unreadable {
+        node: node_id(4),
+        source: AccountError::Parse {
+            path: PathBuf::from("/sys/fs/cgroup/machine.slice/container@skein-4.service/memory.stat"),
+            source: MemoryFileError::Missing("kernel"),
+        },
+    },
+    "memory-unreadable",
+    "memory-failed"
+)]
 #[case::the_frames_bind(
     AirtimeError::Bind {
         path: PathBuf::from("/run/wmediumd/frames.sock"),
@@ -639,6 +659,7 @@ fn a_recorders_failure_has_its_own_label_and_the_run_names_the_recorder<W: WorkE
 #[rstest]
 #[case::traffic(shared::<TrafficError>(), "traffic-failed")]
 #[case::metrics(shared::<MetricsError>(), "metrics-failed")]
+#[case::memory(shared::<MemoryError>(), "memory-failed")]
 #[case::airtime(shared::<AirtimeError>(), "airtime-failed")]
 fn a_failure_every_recorder_shares_has_its_label_and_the_run_names_the_recorder<W: WorkError>(
     #[case] failures: [(RecorderError<W>, &'static str); 3],

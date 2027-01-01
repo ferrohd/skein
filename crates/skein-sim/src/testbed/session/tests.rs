@@ -436,10 +436,13 @@ async fn a_run_whose_traffic_cannot_start_removes_its_testbed_at_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_run_records_its_t_0_in_its_run_toml_in_utc_as_the_wall_clock_reads_it() {
+async fn a_run_records_its_t_0_in_its_run_toml_in_utc_as_the_wall_clock_reads_it_with_its_setup() {
     let tmp = tempfile::tempdir().expect("a directory");
     let dir = run_dir(tmp.path());
-    let log = CallLog::default();
+    let log = CallLog::with([Rule::lasting(
+        Call::BootContainer(node_id(3)),
+        Duration::from_millis(4_321),
+    )]);
     Drive::new(&plan(), &log)
         .run_into(dir.clone())
         .await
@@ -449,6 +452,10 @@ async fn a_run_records_its_t_0_in_its_run_toml_in_utc_as_the_wall_clock_reads_it
     assert!(
         text.contains("\nstart = \"2026-12-30T10:15:30.125Z\"\n"),
         "{text}"
+    );
+    assert!(
+        text.contains("\n[setup]\ntook_ms = 4321\n\n[setup.boot_ms]\n3 = 4321\n"),
+        "the setup's time and node 3's boot, the only step that took any: {text}"
     );
 }
 

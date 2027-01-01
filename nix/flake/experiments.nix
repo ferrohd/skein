@@ -31,6 +31,10 @@
       # - sim-library (S2.14a, ADR-187): every scenario of the library (sim/scenarios) at 5 nodes,
       #   about 45 min, its verdicts and what it measures; `size` runs the scalable ones at another
       #   size, `scenarios` another directory.
+      # - sim-scale (S2.15a, ADR-223): `typical` and `dense` at 5 and 20 nodes in the nightly runner's
+      #   vCPUs and memory budget, what each run used summarised: the boots against the container
+      #   template's minute, each node's memory, simhost's, the CPU's pressure; `sizes`, `cores` and
+      #   `memory` run others.
       # - medium-backlog (#408): a dead link backs up wmediumd's medium; each run's files, hwsim's
       #   counters and a summary, for the fix to be judged by.
       legacyPackages.experiments = lib.optionalAttrs (system == "x86_64-linux") (

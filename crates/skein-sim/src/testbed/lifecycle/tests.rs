@@ -14,7 +14,7 @@ use super::*;
 use crate::testbed::air::tests::snrs;
 use crate::testbed::fakes::{
     Call, CallLog, FAKE_CARD_MAX, FakeLeftoverContainers, FakeLeftoverMedium,
-    FakeLeftoverNamespaces, Refused, Rule, logged, ports, run,
+    FakeLeftoverNamespaces, Refused, Rule, logged, logged_from, paused_runtime, ports, run,
 };
 use crate::testbed::lock::LockError;
 use crate::testbed::ports::RadioError;
@@ -103,6 +103,39 @@ fn up_starts_the_medium_builds_node_after_node_prepares_then_boots_them_and_down
             Call::StopMedium,
         ]
     );
+}
+
+#[test]
+fn the_testbed_keeps_how_long_its_setup_took_and_each_boot_from_the_start_of_the_boots() {
+    let log = CallLog::with([
+        Rule::lasting(Call::StartMedium(4), Duration::from_secs(2)),
+        Rule::lasting(Call::BootContainer(node_id(1)), Duration::from_secs(3)),
+        Rule::lasting(Call::BootContainer(node_id(4)), Duration::from_secs(7)),
+    ]);
+    let mut lock = RunLock::fake();
+    let mut result = None;
+    let logs = logged_from(tracing::Level::INFO, || {
+        result = Some(paused_runtime().block_on(up(&mut lock, &two_nodes(), ports(&log))));
+    });
+    let Some(Ok((up, _))) = result else {
+        panic!("up: {result:?}");
+    };
+    assert_eq!(
+        up.setup(),
+        &Setup {
+            // The medium's 2 s, then the boots together: the slowest, node 4's 7 s.
+            took: Duration::from_secs(9),
+            boots: BTreeMap::from([
+                (node_id(1), Duration::from_secs(3)),
+                (node_id(4), Duration::from_secs(7)),
+            ]),
+        }
+    );
+    assert!(
+        logs.contains("testbed up nodes=2 took_ms=9000 slowest_boot_ms=7000"),
+        "{logs}"
+    );
+    paused_runtime().block_on(up.down()).expect("down");
 }
 
 #[test]

@@ -238,8 +238,10 @@ with subtest("the run's metrics say the same: node 1's route to node 7 through n
         "airtime.csv",
         "channel.csv",
         "interfaces.csv",
+        "memory.csv",
         "neighbours.csv",
         "originators.csv",
+        "simhost.csv",
         "stations.csv",
     ]
 

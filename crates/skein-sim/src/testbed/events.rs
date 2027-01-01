@@ -939,6 +939,9 @@ pub enum PlayError {
     /// The run's metrics failed (ADR-111).
     #[error("the run's metrics")]
     Metrics(#[from] RecorderError<super::metrics::MetricsError>),
+    /// The run's memory failed (ADR-223).
+    #[error("the run's memory")]
+    Memory(#[from] RecorderError<super::memory::MemoryError>),
     /// The run's airtime failed (ADR-112).
     #[error("the run's airtime")]
     Airtime(#[from] RecorderError<super::airtime::AirtimeError>),
@@ -959,6 +962,7 @@ impl PlayError {
             Self::Event { .. } => "event-failed",
             Self::Traffic(_) => "traffic-failed",
             Self::Metrics(_) => "metrics-failed",
+            Self::Memory(_) => "memory-failed",
             Self::Airtime(_) => "airtime-failed",
             Self::EventLog(_) => "event-log-failed",
             Self::Start(_) => "start-record-failed",

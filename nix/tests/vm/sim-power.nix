@@ -4,7 +4,8 @@
 # testbed. A crash takes the node off the air at once and kills its container, which stays down; a
 # node_down shuts it down first; a power-off leaves the node's namespace as the setup made it, with
 # no radio and its EUD port down; a node_up makes its radios again, boots it, and puts it back on
-# the air; a reboot is both. Script: sim-power.py.
+# the air; a reboot is both. The run's memory shows the same: no row of a container while it is
+# stopped (S2.15a, ADR-223). Script: sim-power.py.
 {
   pkgs,
   scenarioLib,
