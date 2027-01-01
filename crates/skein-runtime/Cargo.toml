@@ -16,11 +16,19 @@ workspace = true
 
 # Only the dependencies on its list in `nix/rust.nix` (`checks.crate-deps`): no netlink, zbus or GStreamer.
 [dependencies]
+sd-notify.workspace = true
 skein-common.workspace = true
+strum.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
+tracing-journald.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt", "registry", "std"] }
+
+[features]
+# Test helpers for the daemons' tests: a notifier that records and a daemon with it (`testing`).
+test-util = []
 
 [dev-dependencies]
 rstest.workspace = true

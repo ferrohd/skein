@@ -336,13 +336,18 @@ let
     # ADR-075 item 2, ADR-206: what the daemons share. No netlink, zbus (skein-systemd), GStreamer, skein-api,
     # skein-config or skein-passphrase: a daemon's shell takes those itself.
     skein-runtime = [
-      # ADR-095: the drain's failures, at least one.
+      # ADR-095: the drain's failures, at least one; ADR-094: text forms, with strum.
       "skein-common"
+      "strum"
       "thiserror"
       # ADR-157 item 5: the tasks, their stop and their handles.
       "tokio"
       "tokio-util"
       "tracing"
+      "tracing-subscriber"
+      # ADR-206: journald, and sd_notify(3) for READY, STOPPING and the watchdog.
+      "tracing-journald"
+      "sd-notify"
     ];
     # ADR-186: systemd over D-Bus, for skein-sim and radiod; no netlink and nothing of the simulator.
     skein-systemd = [

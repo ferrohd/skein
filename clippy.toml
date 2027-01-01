@@ -40,6 +40,9 @@ disallowed-methods = [
   # of `clock_gettime` fails as unfulfilled if that path stops resolving in skein-sim.
   { path = "rustix::time::clock_gettime", reason = "only a shell reads a clock, and tokio's (ADR-175)", allow-invalid = true },
   { path = "rustix::time::clock_gettime_dynamic", reason = "only a shell reads a clock, and tokio's (ADR-175)", allow-invalid = true },
+  # Only the daemon's main loop pings the watchdog, through skein-runtime's `SdNotify`, which only `run` makes (ADR-192
+  # item 1, ADR-206). sd-notify is skein-runtime's alone, so, as jiff, no `allow-invalid`.
+  { path = "sd_notify::notify", reason = "only skein-runtime's SdNotify notifies the service manager (ADR-192)" },
   # A timer is tokio's, which `start_paused` tests control, as the clock (AGENTS.md "Time is a parameter").
   { path = "std::thread::sleep", reason = "a timer is tokio's, which paused tests control (ADR-175)" },
   # A hash map's or set's order changes from run to run, so no output may follow it (ADR-175 item 2): an ordered

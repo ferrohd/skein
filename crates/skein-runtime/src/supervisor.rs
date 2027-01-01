@@ -3,13 +3,6 @@
 
 //! [`Supervisor`]: a daemon's long-lived tasks, every one of which runs until the stop; the end of
 //! one before it is the daemon's failure (ADR-206).
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the daemon, S3.01's next part, makes its supervisor and asks it for the ping's proof"
-    )
-)]
 
 use std::collections::BTreeMap;
 use std::error::Error;

@@ -1,0 +1,264 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of a daemon's life on paused time: the watchdog's ping gated on every task running, the
+//! stop by a signal and its drain, and the ends that are failures.
+
+use std::future;
+use std::io;
+use std::time::Duration;
+
+use rstest::rstest;
+use skein_common::non_empty::NonEmpty;
+use skein_common::testing::secs;
+use tokio::time::{sleep, sleep_until};
+
+use super::*;
+use crate::TaskName;
+use crate::testing::{self, FailingNotifier, RecordingNotifier};
+
+const READER: TaskName = TaskName::new("reader");
+
+/// A test daemon's main loop's error.
+#[derive(Debug, Error)]
+enum LoopError {
+    #[error(transparent)]
+    Task(#[from] TaskEnd),
+    #[error(transparent)]
+    Unhealthy(#[from] Unhealthy),
+}
+
+/// Completes at `at`, or never without it.
+async fn due(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => future::pending().await,
+    }
+}
+
+/// A daemon's main loop as a daemon writes it: pings the watchdog when due, and returns at the
+/// stop, or with a task's end.
+async fn main_loop<N: Notifier>(daemon: &mut Daemon<N>) -> Result<(), LoopError> {
+    let stop = daemon.stop();
+    loop {
+        let ping = daemon.next_ping();
+        tokio::select! {
+            () = stop.requested() => return Ok(()),
+            end = daemon.supervisor().ended() => return Err(end.into()),
+            () = due(ping) => {
+                let _pinged = daemon.ping(Instant::now())?;
+            }
+        }
+    }
+}
+
+/// How a test's task ends.
+#[derive(Debug, Clone, Copy)]
+enum End {
+    Returns,
+    Fails,
+    Panics,
+}
+
+/// Spawns `READER` on `daemon`, which ends as `end` after `after`, before the stop, or at the stop
+/// if that comes first.
+fn spawn_ending<N: Notifier>(daemon: &mut Daemon<N>, end: End, after: Duration) {
+    daemon.supervisor().spawn(READER, async move |stop: Stop| {
+        tokio::select! {
+            () = stop.requested() => return Ok(()),
+            () = sleep(after) => {}
+        }
+        match end {
+            End::Returns => Ok(()),
+            End::Fails => Err(io::Error::other("bus gone")),
+            End::Panics => panic!("boom"),
+        }
+    });
+}
+
+/// Spawns `READER` on `daemon`, which waits for the stop, then ends as `end` after `cleanup`.
+fn spawn_ending_after_the_stop<N: Notifier>(daemon: &mut Daemon<N>, end: End, cleanup: Duration) {
+    daemon.supervisor().spawn(READER, async move |stop: Stop| {
+        stop.requested().await;
+        sleep(cleanup).await;
+        match end {
+            End::Returns => Ok(()),
+            End::Fails => Err(io::Error::other("bus gone")),
+            End::Panics => panic!("boom"),
+        }
+    });
+}
+
+/// The notices of `notifier`, each at its time from `start`.
+fn notices(notifier: &RecordingNotifier, start: Instant) -> Vec<(Duration, Notice)> {
+    notifier
+        .notices()
+        .into_iter()
+        .map(|(at, notice)| (at.duration_since(start), notice))
+        .collect()
+}
+
+#[rstest]
+#[case::returned(End::Returns, "task-returned")]
+#[case::failed(End::Fails, "task-failed")]
+#[case::panicked(End::Panics, "task-panicked")]
+#[tokio::test(start_paused = true)]
+async fn no_ping_once_a_task_has_ended(#[case] end: End, #[case] kind: &str) {
+    let start = Instant::now();
+    let notifier = RecordingNotifier::default();
+    let mut daemon = testing::daemon(notifier.clone(), Some(secs(10.0)).into());
+    spawn_ending(&mut daemon, end, secs(1.0));
+    assert!(daemon.ping(start).is_ok(), "every task runs");
+    sleep(secs(2.0)).await;
+    let refused = daemon.ping(Instant::now()).map(drop).map_err(|e| e.kind());
+    assert_eq!(refused, Err(kind));
+    sleep(secs(5.0)).await;
+    let still_refused = daemon.ping(Instant::now()).map(drop).map_err(|e| e.kind());
+    assert_eq!(still_refused, Err(kind), "a refused ping stays refused");
+    assert_eq!(
+        notices(&notifier, start),
+        [(Duration::ZERO, Notice::Watchdog)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ping_that_cannot_be_sent_is_unhealthy() {
+    let mut daemon = testing::daemon(FailingNotifier, Some(secs(10.0)).into());
+    let refused = daemon.ping(Instant::now()).map(drop).map_err(|e| e.kind());
+    assert_eq!(refused, Err("notify"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn ready_tells_the_service_manager() {
+    let start = Instant::now();
+    let notifier = RecordingNotifier::default();
+    let daemon = testing::daemon(notifier.clone(), WatchdogTimeout::OFF);
+    assert!(daemon.ready().is_ok());
+    assert_eq!(notices(&notifier, start), [(Duration::ZERO, Notice::Ready)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ready_is_not_sent_once_the_stop_is_requested() {
+    let notifier = RecordingNotifier::default();
+    let daemon = testing::daemon(notifier.clone(), WatchdogTimeout::OFF);
+    daemon.stop().request();
+    assert!(daemon.ready().is_ok());
+    assert_eq!(notifier.notices(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_drains_the_tasks_and_ends_cleanly() {
+    let start = Instant::now();
+    let notifier = RecordingNotifier::default();
+    let outcome = supervise(
+        notifier.clone(),
+        Some(secs(10.0)).into(),
+        sleep(secs(6.0)),
+        async |daemon: &mut Daemon<RecordingNotifier>| {
+            spawn_ending_after_the_stop(daemon, End::Returns, secs(1.0));
+            main_loop(daemon).await
+        },
+    )
+    .await;
+    assert!(matches!(outcome.main, MainEnd::Stopped));
+    assert!(matches!(outcome.drained, Drained::Clean));
+    assert_eq!(outcome.exit(), Exit::Success);
+    assert_eq!(start.elapsed(), secs(7.0), "the task's cleanup drained");
+    assert_eq!(
+        notices(&notifier, start),
+        [
+            (secs(0.0), Notice::Watchdog),
+            (secs(5.0), Notice::Watchdog),
+            (secs(6.0), Notice::Stopping),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_end_stops_the_daemon_with_a_failure() {
+    let start = Instant::now();
+    let notifier = RecordingNotifier::default();
+    let outcome = supervise(
+        notifier.clone(),
+        Some(secs(10.0)).into(),
+        sleep(secs(3600.0)),
+        async |daemon: &mut Daemon<RecordingNotifier>| {
+            spawn_ending(daemon, End::Panics, secs(1.0));
+            main_loop(daemon).await
+        },
+    )
+    .await;
+    let MainEnd::Failed(LoopError::Task(end)) = &outcome.main else {
+        panic!("the task's end: {:?}", outcome.main);
+    };
+    assert_eq!((end.task(), end.kind()), (READER, "task-panicked"));
+    assert_eq!(outcome.exit(), Exit::Failure);
+    assert_eq!(
+        notices(&notifier, start),
+        [(secs(0.0), Notice::Watchdog), (secs(1.0), Notice::Stopping)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_main_loop_that_returns_before_the_stop_is_a_failure() {
+    let notifier = RecordingNotifier::default();
+    let outcome = supervise(
+        notifier.clone(),
+        WatchdogTimeout::OFF,
+        sleep(secs(3600.0)),
+        async |_daemon: &mut Daemon<RecordingNotifier>| Ok::<_, LoopError>(()),
+    )
+    .await;
+    assert!(matches!(outcome.main, MainEnd::ReturnedBeforeTheStop));
+    assert_eq!(outcome.exit(), Exit::Failure);
+    let sent: Vec<_> = notifier.notices().into_iter().map(|(_, n)| n).collect();
+    assert_eq!(sent, [Notice::Stopping]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_with_a_failure_is_a_failure() {
+    let outcome = supervise(
+        RecordingNotifier::default(),
+        WatchdogTimeout::OFF,
+        sleep(secs(1.0)),
+        async |daemon: &mut Daemon<RecordingNotifier>| {
+            spawn_ending_after_the_stop(daemon, End::Fails, secs(1.0));
+            main_loop(daemon).await
+        },
+    )
+    .await;
+    assert!(matches!(outcome.main, MainEnd::Stopped));
+    let Drained::Failed(failed) = &outcome.drained else {
+        panic!("the task failed in the drain");
+    };
+    let kinds: Vec<_> = failed.iter().map(TaskEnd::kind).collect();
+    assert_eq!(kinds, ["task-failed"]);
+    assert_eq!(outcome.exit(), Exit::Failure);
+}
+
+#[rstest]
+#[case::a_clean_stop(MainEnd::Stopped, Drained::Clean, Exit::Success)]
+#[case::a_stop_whose_drain_failed(MainEnd::Stopped, failed_drain(), Exit::Failure)]
+#[case::the_main_loops_error(
+    MainEnd::Failed(io::Error::other("bus gone")),
+    Drained::Clean,
+    Exit::Failure
+)]
+#[case::a_return_before_the_stop(MainEnd::ReturnedBeforeTheStop, Drained::Clean, Exit::Failure)]
+fn the_exit_is_a_success_only_for_a_clean_stop(
+    #[case] main: MainEnd<io::Error>,
+    #[case] drained: Drained,
+    #[case] exit: Exit,
+) {
+    assert_eq!(Outcome { main, drained }.exit(), exit);
+}
+
+/// A drain in which `READER` failed.
+fn failed_drain() -> Drained {
+    Drained::Failed(NonEmpty::new(TaskEnd::Returned { task: READER }))
+}
+
+#[test]
+fn notices_print_as_their_datagrams_assignments_and_parse_back() {
+    skein_common::testing::assert_text_forms::<Notice>(&["READY=1", "STOPPING=1", "WATCHDOG=1"]);
+}
