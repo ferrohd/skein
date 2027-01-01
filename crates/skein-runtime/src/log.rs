@@ -6,7 +6,7 @@
 //! journal's socket, a daemon run by hand. INFO and above unless `RUST_LOG` says otherwise
 //! (ADR-218), in the journal and on stderr alike.
 
-use std::io;
+use std::{env, io};
 
 use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
@@ -14,7 +14,6 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::filter::Builder;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -37,7 +36,9 @@ const FIELD_PREFIX: &str = "F";
 /// Sets the process's subscriber: the journal's, else stderr's, each line filtered by
 /// `RUST_LOG`'s directives ([`filter`]).
 pub(crate) fn init() -> Logging {
-    let registry = tracing_subscriber::registry().with(filter().from_env_lossy());
+    // Read once; a value that is not UTF-8 is no directive, as `EnvFilter`'s own reading has it.
+    let directives = env::var(EnvFilter::DEFAULT_ENV).unwrap_or_default();
+    let registry = tracing_subscriber::registry().with(filter(&directives));
     let journald = tracing_journald::layer()
         .map(|layer| layer.with_field_prefix(Some(FIELD_PREFIX.to_owned())));
     let (set, logging) = match journald {
@@ -56,13 +57,14 @@ pub(crate) fn init() -> Logging {
     }
 }
 
-/// The filter of every line, which takes `RUST_LOG`'s directives (ADR-218): INFO and above when
-/// the variable is unset, empty or holds no directive it can read. A directive it cannot read is
-/// skipped, with a line on stderr, so a mistyped drop-in never silences a daemon. As
-/// tracing-subscriber's `EnvFilter` reads them, a directive for one target leaves every other off:
-/// `info,skein_radiod=debug` keeps INFO for the rest.
-fn filter() -> Builder {
-    EnvFilter::builder().with_default_directive(LevelFilter::INFO.into())
+/// The filter of every line: INFO for every target, a floor `directives` (`RUST_LOG`'s) add to
+/// (ADR-218, ADR-229). `skein_radiod=debug` raises radiod's lines and keeps the rest at INFO;
+/// `warn` alone replaces the floor; `skein_radiod=off` silences that target only. A directive it
+/// cannot read is skipped, with a line on stderr, so a mistyped drop-in never silences a daemon.
+fn filter(directives: &str) -> EnvFilter {
+    EnvFilter::builder()
+        .with_default_directive(LevelFilter::INFO.into())
+        .parse_lossy(format!("info,{directives}"))
 }
 
 /// Why the logs go to stderr: the journal's socket could not be opened, as for a daemon run by

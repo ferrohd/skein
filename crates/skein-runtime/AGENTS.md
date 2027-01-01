@@ -73,9 +73,10 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   sent again; nothing else. A plain POST (`Request::Post`) is only opened again and exchanged once. `send_retrying`
   waits for a peer as long as it is down: a supervised task runs it, selected against its stop, never the loop that
   pings the watchdog (ADR-175 item 5).
-- Logs: INFO and above unless `RUST_LOG` says otherwise (ADR-218, tracing-subscriber's `EnvFilter`): a unit's
-  `Environment=RUST_LOG=…` drop-in changes one daemon's level without a rebuild; a directive for one target leaves the
-  others off, so `info,skein_radiod=debug`. In the journal an event's own fields carry the prefix `F_`, set
+- Logs: INFO for every target, a floor `RUST_LOG`'s directives add to (ADR-218, ADR-229, tracing-subscriber's
+  `EnvFilter`): a unit's `Environment=RUST_LOG=…` drop-in changes one daemon's level without a rebuild.
+  `skein_radiod=debug` raises radiod and keeps the rest at INFO, `warn` alone replaces the floor, `skein_radiod=off`
+  silences that target only. In the journal an event's own fields carry the prefix `F_`, set
   explicitly (`F_KIND`, `F_ERROR`): `journalctl -u skein-radiod F_KIND=task-panicked`. A panic is one event,
   `F_KIND=panic`, with `F_PAYLOAD` and `F_LOCATION` (the panic's own; the event's `CODE_FILE` is the hook's) and the
   fixed message "a panic".

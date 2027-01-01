@@ -263,7 +263,8 @@ return (ADR-064, N16).
 | Routing | batman-adv (pinned release) | fast-repair patch |
 
 ### 6.2 Common stack
-tokio, tracing (+ journald through tracing-journald, ADR-206; INFO unless `RUST_LOG` says otherwise, ADR-218),
+tokio, tracing (+ journald through tracing-journald, ADR-206; INFO unless `RUST_LOG` says otherwise, ADR-218, its
+directives adding to that floor, ADR-229),
 serde/toml, prost, axum + askama + htmx, hyper (the daemons' clients, ADR-184), headers (under skein-http's entity tags,
 ADR-214, ADR-222), prometheus-client, clap, thiserror/anyhow, netlink crates (rust-netlink: `wl-nl80211`,
 `netlink-packet-*`, `genetlink`, `rtnetlink`; ADR-093, ADR-168; Skein's requests, the batman-adv generic-netlink module
