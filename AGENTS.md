@@ -129,12 +129,16 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   struct's size or a member's offset is a `usize` whose doc comment starts with its C expression instead,
   `` `sizeof(struct NAME)` `` or `` `offsetof(struct NAME, member.member)` ``, a typedef's NAME without `struct` (as in
   C). Its value is literals and the file's other one-line integer constants (`1 + REQUEST_LEN + 1`).
-  `checks.header-numbers` asserts it against the one header of `nix/checks/header-numbers.nix` that defines it. A
-  `const`'s doc comment that starts with any other backticked ALL_CAPS name, or with `sizeof` or `offsetof` in any
+  `checks.header-numbers` asserts it against the one header of `nix/checks/header-numbers/default.nix` that defines it.
+  A `const`'s doc comment that starts with any other backticked ALL_CAPS name, or with `sizeof` or `offsetof` in any
   other form (a sum, a member of a `sizeof`), fails the check.
-  A generic netlink family's command or attribute type is typed by its family, its number the argument of its `new`
-  (`const BATADV_CMD_GET_ORIGINATORS: Command<Batadv> = Command::new(8);`), which the check reads as it reads an
-  integer constant's value; a message of one family then takes no other's.
+  A generic netlink family's command or attribute type is typed by its family, its `new` given its number and its C
+  name (`const BATADV_CMD_GET_ORIGINATORS: Command<Batadv> = Command::new(8, "BATADV_CMD_GET_ORIGINATORS");`, which
+  rustfmt may wrap): the check reads the number as it reads an integer constant's value and asserts the name is the
+  identifier and the cited one, which a reply's errors show. A message of one family then takes no other's. Production
+  code makes a typed number only in such a constant: the check refuses one that cites no C name, one made inline
+  (qualified paths and turbofish too), `new` taken as a function value, and a wrapper renamed (`use …genl… as`) or
+  aliased (`type`).
 
 **Code conventions.**
 - **Crates before own code** (ADR-081, ADR-048): `std`, then a crate the workspace already uses, then a new crate, then

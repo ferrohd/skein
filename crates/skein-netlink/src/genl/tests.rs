@@ -80,10 +80,10 @@ fn a_dumps_answer_is_its_replies_unless_the_kernel_refused_the_dump_or_ended_it_
 #[test]
 fn a_reply_keeps_its_command_and_attributes() {
     let sent = Message::<TestFamily>::new(
-        Command::new(49),
+        Command::new(49, "TEST_CMD_SET"),
         vec![
-            Attribute::u32(AttributeType::new(1), 3),
-            Attribute::u32(AttributeType::new(219), 7),
+            Attribute::u32(AttributeType::new(1, "TEST_ATTR_ONE"), 3),
+            Attribute::u32(AttributeType::new(219, "TEST_ATTR_TWO"), 7),
         ],
     );
     let bytes = emitted(&sent);

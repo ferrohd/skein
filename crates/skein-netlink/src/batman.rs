@@ -29,27 +29,36 @@ use crate::genl::{
 const BATADV_FAMILY: &str = "batadv";
 const BATADV_VERSION: u8 = 1;
 /// `BATADV_CMD_GET_TRANSTABLE_LOCAL`.
-const BATADV_CMD_GET_TRANSTABLE_LOCAL: Command<Batadv> = Command::new(6);
+const BATADV_CMD_GET_TRANSTABLE_LOCAL: Command<Batadv> =
+    Command::new(6, "BATADV_CMD_GET_TRANSTABLE_LOCAL");
 /// `BATADV_CMD_GET_ORIGINATORS`.
-const BATADV_CMD_GET_ORIGINATORS: Command<Batadv> = Command::new(8);
+const BATADV_CMD_GET_ORIGINATORS: Command<Batadv> = Command::new(8, "BATADV_CMD_GET_ORIGINATORS");
 /// `BATADV_CMD_GET_NEIGHBORS`.
-const BATADV_CMD_GET_NEIGHBORS: Command<Batadv> = Command::new(9);
+const BATADV_CMD_GET_NEIGHBORS: Command<Batadv> = Command::new(9, "BATADV_CMD_GET_NEIGHBORS");
 /// `BATADV_ATTR_MESH_IFINDEX` (u32): the mesh interface asked about.
-const BATADV_ATTR_MESH_IFINDEX: AttributeType<Batadv> = AttributeType::new(3);
+const BATADV_ATTR_MESH_IFINDEX: AttributeType<Batadv> =
+    AttributeType::new(3, "BATADV_ATTR_MESH_IFINDEX");
 /// `BATADV_ATTR_HARD_IFNAME` (string): the interface an entry goes out of.
-const BATADV_ATTR_HARD_IFNAME: AttributeType<Batadv> = AttributeType::new(7);
+const BATADV_ATTR_HARD_IFNAME: AttributeType<Batadv> =
+    AttributeType::new(7, "BATADV_ATTR_HARD_IFNAME");
 /// `BATADV_ATTR_ORIG_ADDRESS` (6 bytes).
-const BATADV_ATTR_ORIG_ADDRESS: AttributeType<Batadv> = AttributeType::new(9);
+const BATADV_ATTR_ORIG_ADDRESS: AttributeType<Batadv> =
+    AttributeType::new(9, "BATADV_ATTR_ORIG_ADDRESS");
 /// `BATADV_ATTR_TT_ADDRESS` (6 bytes): a client's MAC.
-const BATADV_ATTR_TT_ADDRESS: AttributeType<Batadv> = AttributeType::new(16);
+const BATADV_ATTR_TT_ADDRESS: AttributeType<Batadv> =
+    AttributeType::new(16, "BATADV_ATTR_TT_ADDRESS");
 /// `BATADV_ATTR_FLAG_BEST` (flag): the route batman uses.
-const BATADV_ATTR_FLAG_BEST: AttributeType<Batadv> = AttributeType::new(22);
+const BATADV_ATTR_FLAG_BEST: AttributeType<Batadv> =
+    AttributeType::new(22, "BATADV_ATTR_FLAG_BEST");
 /// `BATADV_ATTR_LAST_SEEN_MSECS` (u32).
-const BATADV_ATTR_LAST_SEEN_MSECS: AttributeType<Batadv> = AttributeType::new(23);
+const BATADV_ATTR_LAST_SEEN_MSECS: AttributeType<Batadv> =
+    AttributeType::new(23, "BATADV_ATTR_LAST_SEEN_MSECS");
 /// `BATADV_ATTR_NEIGH_ADDRESS` (6 bytes).
-const BATADV_ATTR_NEIGH_ADDRESS: AttributeType<Batadv> = AttributeType::new(24);
+const BATADV_ATTR_NEIGH_ADDRESS: AttributeType<Batadv> =
+    AttributeType::new(24, "BATADV_ATTR_NEIGH_ADDRESS");
 /// `BATADV_ATTR_THROUGHPUT` (u32, kbit/s).
-const BATADV_ATTR_THROUGHPUT: AttributeType<Batadv> = AttributeType::new(26);
+const BATADV_ATTR_THROUGHPUT: AttributeType<Batadv> =
+    AttributeType::new(26, "BATADV_ATTR_THROUGHPUT");
 
 /// `batadv`.
 #[derive(Debug)]

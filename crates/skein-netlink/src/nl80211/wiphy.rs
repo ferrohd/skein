@@ -27,11 +27,13 @@ use crate::{GenericHandle, NetlinkError};
 const NL80211_FAMILY: &str = "nl80211";
 const NL80211_VERSION: u8 = 1;
 /// `NL80211_CMD_SET_WIPHY_NETNS`.
-const NL80211_CMD_SET_WIPHY_NETNS: Command<Nl80211> = Command::new(49);
+const NL80211_CMD_SET_WIPHY_NETNS: Command<Nl80211> =
+    Command::new(49, "NL80211_CMD_SET_WIPHY_NETNS");
 /// `NL80211_ATTR_WIPHY` (u32).
-const NL80211_ATTR_WIPHY: AttributeType<Nl80211> = AttributeType::new(1);
+const NL80211_ATTR_WIPHY: AttributeType<Nl80211> = AttributeType::new(1, "NL80211_ATTR_WIPHY");
 /// `NL80211_ATTR_NETNS_FD` (u32).
-const NL80211_ATTR_NETNS_FD: AttributeType<Nl80211> = AttributeType::new(219);
+const NL80211_ATTR_NETNS_FD: AttributeType<Nl80211> =
+    AttributeType::new(219, "NL80211_ATTR_NETNS_FD");
 
 /// A radio's wiphy index, which nl80211 names it by: read from its decimal text, as sysfs gives it
 /// (`FromStr`), and used only by the requests here.

@@ -4,12 +4,14 @@
 
 A number from a header is a one-line integer `const` whose doc comment starts with the header's name for it, or with
 the C expression of a size or an offset, optionally followed by the header; or, a generic netlink family's command or
-attribute type, a one-line `const` of skein-netlink's typed form, whose number is its `new`'s argument:
+attribute type, a `const` of skein-netlink's typed form, whose number is its `new`'s first argument and whose C name,
+its second, is its identifier and the name its doc comment cites (one statement, which rustfmt may wrap onto a second
+line):
 
     /// `HWSIM_ATTR_CHANNELS` (u32).
-    const HWSIM_ATTR_CHANNELS: AttributeType<Hwsim> = AttributeType::new(9);
+    const HWSIM_ATTR_CHANNELS: AttributeType<Hwsim> = AttributeType::new(9, "HWSIM_ATTR_CHANNELS");
     /// `BATADV_CMD_GET_ORIGINATORS`.
-    const BATADV_CMD_GET_ORIGINATORS: Command<Batadv> = Command::new(8);
+    const BATADV_CMD_GET_ORIGINATORS: Command<Batadv> = Command::new(8, "BATADV_CMD_GET_ORIGINATORS");
     /// `IFNAMSIZ` (`include/uapi/linux/if.h`): an interface name's bytes and their NUL.
     const IFNAMSIZ: usize = 16;
     /// `offsetof(struct batadv_mcast_packet, tvlv_len)`: the TVLVs' length.
@@ -30,10 +32,18 @@ the citation names that header (a suffix of its path in its own source tree). Th
 - a tag naming another header;
 - any other `sizeof` or `offsetof` form, or a size or an offset whose constant is not a `usize`;
 - a citing constant it cannot read;
+- a typed constant whose C name is not its identifier or the name it cites;
+- in a production file, a typed constant that cites no C name, or a typed number made anywhere but in a typed
+  constant (`Command::new(N, "NAME")`, `AttributeType::<F>::new(N, "NAME")`, `<Command<F>>::new(N, "NAME")`), which
+  no header checks; nor may it take a wrapper's `new` as a function value, rename a wrapper in a `use` tree from
+  genl, or alias one with `type`. A file is production unless test-only.json lists its name or a directory it is in
+  (the Nix sources' testOnlyFiles and testOnlyDirs); comments, doc tests among them, are no code. A `Command::new` of
+  one argument is std's or tokio's, and so is `Command::new` as a value in a file that does not import genl's;
 - a configured header no constant cites;
 - a number that differs.
 
-Usage: header-numbers.py <root> <headers.json>, a list of {name, path, includes?, prelude?} (header-numbers.nix).
+Usage: header-numbers.py <root> <headers.json> <test-only.json>: the headers, a list of {name, path, includes?,
+prelude?} (default.nix), and the test-only names, {dirs, files}.
 """
 
 import argparse
@@ -84,12 +94,34 @@ INTEGER_CONST = re.compile(
     rf"^\s*{VISIBILITY}const\s+(?P<name>[A-Z][A-Z0-9_]*)\s*:\s*(?P<type>[iu](?:8|16|32|64|128|size))\s*"
     r"=\s*(?P<value>[^;]+);\s*(?://.*)?$"
 )
-# skein-netlink's typed numbers of a generic netlink family (`genl`): the type and its `new` name the same wrapper, and
-# the argument is the number.
+# skein-netlink's typed numbers of a generic netlink family (`genl`): the type and its `new` name the same wrapper, the
+# first argument is the number, the second the C name.
 TYPED = ("Command", "AttributeType")
+TYPED_DECLARATION = re.compile(rf"^\s*{VISIBILITY}const\s+(?P<name>\w+)\s*:\s*(?P<wrapper>{'|'.join(TYPED)})\s*<")
 TYPED_CONST = re.compile(
     rf"^\s*{VISIBILITY}const\s+(?P<name>[A-Z][A-Z0-9_]*)\s*:\s*(?P<type>(?P<wrapper>{'|'.join(TYPED)})<\w+>)\s*"
-    r"=\s*(?P=wrapper)::new\((?P<value>[^;]+)\);\s*(?://.*)?$"
+    r'=\s*(?P=wrapper)::new\(\s*(?P<value>[^,;]+?)\s*,\s*"(?P<c_name>[^"\\]*)"\s*,?\s*\);\s*(?://.*)?$'
+)
+# The wrapper's `new` in code: after a turbofish (`Command::<F>::new`) or as a qualified path's (`<Command<F>>::new`).
+TYPED_NEW = rf"\b(?P<wrapper>{'|'.join(TYPED)})\s*(?:::\s*<[^<>]*>|<[^<>]*>\s*>)?\s*::\s*new\b"
+# A typed number made in code, and the wrapper's `new` as a function value, which makes them where nothing reads it.
+TYPED_CALL = re.compile(rf"{TYPED_NEW}\s*\(")
+TYPED_VALUE = re.compile(rf"{TYPED_NEW}(?!\s*\()")
+# A `use` tree, and a wrapper it renames: from genl, it hides the wrapper's numbers, as a type alias does.
+USE_TREE = re.compile(r"\buse\b[^;]*;")
+RENAMED = re.compile(rf"\b(?P<wrapper>{'|'.join(TYPED)})\s+as\s+(?P<alias>\w+)")
+TYPE_ALIAS = re.compile(
+    rf"\btype\s+(?P<alias>\w+)\s*(?:<[^=;]*>)?\s*=\s*(?:\w+\s*::\s*)*(?P<wrapper>{'|'.join(TYPED)})\s*<"
+)
+# What of Rust is no code: comments (doc comments and their tests among them) and the text of literals, whose commas and
+# parentheses are no arguments. A lifetime is no character literal: it has no closing quote.
+NOT_CODE = re.compile(
+    r"//[^\n]*"
+    r"|/\*.*?\*/"
+    r'|(?<!\w)[bc]?r(?P<hashes>#*)".*?"(?P=hashes)'
+    r'|[bc]?"(?:\\.|[^"\\])*"'
+    r"|(?<!\w)b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^'\\\n])'",
+    re.DOTALL,
 )
 OPERATORS = {ast.LShift: operator.lshift, ast.BitOr: operator.or_, ast.Add: operator.add, ast.Mult: operator.mul}
 
@@ -205,7 +237,10 @@ class Header:
         """The C file of the numbers that cite this header."""
         return "\n".join(
             [
-                f"/* Generated by nix/checks/header-numbers.py: the numbers the crates cite from {self.name}. */",
+                (
+                    "/* Generated by nix/checks/header-numbers/header-numbers.py: the numbers the crates cite from"
+                    f" {self.name}. */"
+                ),
                 "#include <stddef.h>",
                 PRELUDES[self.prelude],
                 f'#include "{self.path}"',
@@ -314,13 +349,20 @@ def evaluate(node, constants, outer):
     raise ValueError(f"`{ast.unparse(node)}` is not a literal, a name, `<<`, `|`, `+` or `*`")
 
 
-def cited_numbers(path, where):
-    """The constants of a Rust file that cite a C name, size or offset, and the problems with those it cannot check."""
+def cited_numbers(path, where, production):
+    """The constants of a Rust file that cite a C name, size or offset, and the problems with those it cannot check; in
+    a production file, with its typed numbers no header checks too."""
     citing, constants, problems = [], {}, []
+    # The lines of its typed constants' statements, first and last, where a typed number is made as it must be.
+    typed_statements = []
     # The first line of the doc comment above the current line, if there is one, and the depth of the brackets of an
     # attribute between them that spans lines.
     doc, attribute = None, 0
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    index = 0
+    while index < len(lines):
+        lineno, line = index + 1, lines[index]
+        index += 1
         brackets = STRING.sub("", line)
         if attribute:
             attribute += brackets.count("[") - brackets.count("]")
@@ -332,11 +374,17 @@ def cited_numbers(path, where):
             attribute = brackets.count("[") - brackets.count("]")
             continue
         first, doc = doc or "", None
-        if integer := INTEGER_CONST.match(line):
-            constants.setdefault(integer["name"], []).append(integer["value"])
-        else:
+        typed = TYPED_DECLARATION.match(line)
+        if typed:
+            # rustfmt wraps a typed constant's value onto the next line when the statement is too long for one.
+            while not STRING.sub("", line).split("//")[0].rstrip().endswith(";") and index < len(lines):
+                line = f"{line} {lines[index].strip()}"
+                index += 1
+            typed_statements.append((lineno, index))
             # A typed number is no integer another constant can name, so it joins no `constants`.
             integer = TYPED_CONST.match(line)
+        elif integer := INTEGER_CONST.match(line):
+            constants.setdefault(integer["name"], []).append(integer["value"])
         if not ANY_CONST.match(line):
             continue
         try:
@@ -346,15 +394,31 @@ def cited_numbers(path, where):
             continue
         if citation:
             citing.append((citation, integer, f"{where}:{lineno}"))
+        elif typed and production:
+            problems.append(
+                f"{where}:{lineno}: {typed['name']} is a typed number ({typed['wrapper']}) whose doc comment cites no C"
+                " name, so no header checks it"
+            )
+    if production:
+        problems += unchecked_typed_numbers(path.read_text(encoding="utf-8"), where, typed_statements)
 
     numbers = []
     for citation, integer, at in citing:
         if not integer:
-            problems.append(f"{at}: cites {citation.cited}, but is not a one-line integer or typed constant")
+            problems.append(
+                f"{at}: cites {citation.cited}, but is not a one-line integer constant or a typed one"
+                ' (`AttributeType::new(N, "NAME")`)'
+            )
             continue
         if citation.is_layout and integer["type"] != "usize":
             problems.append(
                 f"{at}: cites {citation.cited}, a size or an offset, but is a {integer['type']}, not a usize"
+            )
+            continue
+        if "c_name" in integer.groupdict() and not integer["name"] == integer["c_name"] == citation.cited:
+            problems.append(
+                f'{at}: {integer["name"]} cites {citation.cited}, but its C name is "{integer["c_name"]}": a typed'
+                " constant's C name is its identifier and the name it cites"
             )
             continue
         try:
@@ -364,6 +428,72 @@ def cited_numbers(path, where):
             continue
         numbers.append(Number(citation, integer["name"], value, at))
     return numbers, problems
+
+
+def arguments(code, start):
+    """How many arguments the call whose `(` is at `start` in `code`, without comments and literals, has."""
+    depth, commas, last = 0, 0, ""
+    for char in code[start:]:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth == 0:
+                return 0 if last == "(" else commas + (last != ",")
+        elif char == "," and depth == 1:
+            commas += 1
+        if not char.isspace():
+            last = char
+    return commas + 1
+
+
+def as_code(match):
+    """A comment as blank lines, a literal as one token, `_`: each keeps the lines it spans."""
+    blank = re.sub(r"[^\n]", " ", match[0])
+    return blank if match[0].startswith("/") else f"_{blank[1:]}"
+
+
+def line_of(code, at):
+    """The line of `code`'s character `at`, from 1."""
+    return code.count("\n", 0, at) + 1
+
+
+def unchecked_typed_numbers(text, where, typed_statements):
+    """What of a production file makes typed numbers no header checks: outside its typed constants' statements, every
+    `AttributeType::new` and a `Command::new` of two arguments (std's and tokio's take one); the wrapper's `new` as a
+    function value (`Command`'s where the file imports genl's); a rename of a wrapper from genl; a type alias to one."""
+    code = NOT_CODE.sub(as_code, text)
+    uses = [(tree.start(), tree[0]) for tree in USE_TREE.finditer(code)]
+    imports_command = "genl" in where.with_suffix("").parts or any(
+        "genl" in tree and re.search(r"\bCommand\b", tree) for _, tree in uses
+    )
+    found = []
+    for call in TYPED_CALL.finditer(code):
+        lineno = line_of(code, call.start())
+        if any(first <= lineno <= last for first, last in typed_statements):
+            continue
+        if call["wrapper"] == "Command" and arguments(code, call.end() - 1) < 2:
+            continue
+        found.append((call.start(), f"{call['wrapper']}::new outside a typed constant, a number no header checks"))
+    for value in TYPED_VALUE.finditer(code):
+        if value["wrapper"] == "AttributeType" or imports_command:
+            found.append(
+                (value.start(), f"{value['wrapper']}::new as a function value, whose numbers no header checks")
+            )
+    for start, tree in uses:
+        if "genl" in tree:
+            found += [
+                (start + m.start(), f"genl's {m['wrapper']} renamed {m['alias']}, whose `new` the check cannot see")
+                for m in RENAMED.finditer(tree)
+            ]
+    found += [
+        (m.start(), f"{m['wrapper']} aliased as {m['alias']}, whose `new` the check cannot see")
+        for m in TYPE_ALIAS.finditer(code)
+    ]
+    return [
+        f"{where}:{line_of(code, at)}: {what}: make each typed number a constant whose doc comment cites its C name"
+        for at, what in sorted(found)
+    ]
 
 
 def keyword_hint(citation, headers):
@@ -387,7 +517,7 @@ def resolve(number, headers):
     if not defining:
         return None, (
             f"{number.where}: cites {citation.cited}, but no pinned header defines {citation.subject}"
-            f" (header-numbers.nix){keyword_hint(citation, headers)}"
+            f" (header-numbers/default.nix){keyword_hint(citation, headers)}"
         )
     if len(defining) > 1:
         names = ", ".join(h.name for h in defining)
@@ -407,7 +537,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("root", type=Path, help="the repository, whose crates/ is searched")
     parser.add_argument("headers", type=Path, help="the configured headers (JSON)")
+    parser.add_argument("test_only", type=Path, help="the names of test-only files and directories (JSON)")
     args = parser.parse_args()
+    test_only = json.loads(args.test_only.read_text(encoding="utf-8"))
     headers = [Header(**h) for h in json.loads(args.headers.read_text(encoding="utf-8"))]
     duplicates = [name for name, count in Counter(h.name for h in headers).items() if count > 1]
     if duplicates:
@@ -415,7 +547,9 @@ def main():
 
     numbers, problems = [], []
     for path in sorted(args.root.glob("crates/**/*.rs")):
-        found, wrong = cited_numbers(path, path.relative_to(args.root))
+        where = path.relative_to(args.root)
+        production = where.name not in test_only["files"] and not set(where.parent.parts) & set(test_only["dirs"])
+        found, wrong = cited_numbers(path, where, production)
         numbers += found
         problems += wrong
 
@@ -450,7 +584,8 @@ def main():
     if differing:
         print(
             f"FAIL: {', '.join(differing)}: the compiler's errors above name each constant that differs from the pinned"
-            " header. Fix the Rust constant: a bump of the kernel, batman-adv or wmediumd can change a header's numbers."
+            " header. Fix the Rust constant: a bump of the kernel, batman-adv or wmediumd can change a header's"
+            " numbers."
         )
         sys.exit(1)
     print(f"ok: all {len(numbers)} numbers equal the {len(headers)} pinned headers")

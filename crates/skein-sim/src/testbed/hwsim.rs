@@ -55,17 +55,18 @@ use skein_netlink::{Connection, GenericHandle, GenericNetlink, NetlinkError, Ope
 const HWSIM_FAMILY: &str = "MAC80211_HWSIM";
 const HWSIM_VERSION: u8 = 1;
 /// `HWSIM_CMD_NEW_RADIO`.
-const HWSIM_CMD_NEW_RADIO: Command<Hwsim> = Command::new(4);
+const HWSIM_CMD_NEW_RADIO: Command<Hwsim> = Command::new(4, "HWSIM_CMD_NEW_RADIO");
 /// `HWSIM_ATTR_CHANNELS` (u32).
-const HWSIM_ATTR_CHANNELS: AttributeType<Hwsim> = AttributeType::new(9);
+const HWSIM_ATTR_CHANNELS: AttributeType<Hwsim> = AttributeType::new(9, "HWSIM_ATTR_CHANNELS");
 /// `HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE` (flag).
-const HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE: AttributeType<Hwsim> = AttributeType::new(16);
+const HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE: AttributeType<Hwsim> =
+    AttributeType::new(16, "HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE");
 /// `HWSIM_ATTR_RADIO_NAME` (string).
-const HWSIM_ATTR_RADIO_NAME: AttributeType<Hwsim> = AttributeType::new(17);
+const HWSIM_ATTR_RADIO_NAME: AttributeType<Hwsim> = AttributeType::new(17, "HWSIM_ATTR_RADIO_NAME");
 /// `HWSIM_ATTR_NO_VIF` (flag).
-const HWSIM_ATTR_NO_VIF: AttributeType<Hwsim> = AttributeType::new(18);
+const HWSIM_ATTR_NO_VIF: AttributeType<Hwsim> = AttributeType::new(18, "HWSIM_ATTR_NO_VIF");
 /// `HWSIM_ATTR_PERM_ADDR` (6 bytes).
-const HWSIM_ATTR_PERM_ADDR: AttributeType<Hwsim> = AttributeType::new(22);
+const HWSIM_ATTR_PERM_ADDR: AttributeType<Hwsim> = AttributeType::new(22, "HWSIM_ATTR_PERM_ADDR");
 
 /// Channels of each radio: one, so no channel contexts, which hwsim's radar simulation needs
 /// (08 §2.2). Sent rather than left to the module's `channels` parameter.

@@ -34,20 +34,37 @@ pub trait Family: fmt::Debug {
     const VERSION: u8;
 }
 
-/// A command of the family `F`, by its number in the family's header: a constant whose doc comment
-/// cites its C name (`*_CMD_*`), so `checks.header-numbers` asserts the number `new` is given. A
-/// message of `F` takes only `F`'s commands.
+/// A command or an attribute type of a generic netlink family by its C name, as its header names
+/// it (`BATADV_ATTR_THROUGHPUT`), which a reply's error shows ([`ReplyError`]):
+/// `checks.header-numbers` asserts that a constant's is its identifier and its doc comment's, the
+/// name it checks the number of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CName(&'static str);
+
+impl fmt::Display for CName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// A command of the family `F`, by its number and its C name (`*_CMD_*`) in the family's header: a
+/// constant whose doc comment cites the name, so `checks.header-numbers` asserts the number `new`
+/// is given, and the name is the constant's identifier. The check refuses one anywhere else in
+/// production code, and a rename or an alias of the type. A message of `F` takes only `F`'s
+/// commands.
 pub struct Command<F> {
     number: u8,
+    name: CName,
     family: PhantomData<fn() -> F>,
 }
 
 impl<F> Command<F> {
-    /// The command numbered `number` in `F`'s header.
+    /// The command numbered `number` and named `name` in `F`'s header.
     #[must_use]
-    pub const fn new(number: u8) -> Self {
+    pub const fn new(number: u8, name: &'static str) -> Self {
         Self {
             number,
+            name: CName(name),
             family: PhantomData,
         }
     }
@@ -55,6 +72,11 @@ impl<F> Command<F> {
     /// Its number, as a message carries it.
     pub(crate) const fn number(self) -> u8 {
         self.number
+    }
+
+    /// Its C name.
+    pub(crate) const fn name(self) -> CName {
+        self.name
     }
 }
 
@@ -68,7 +90,7 @@ impl<F> Copy for Command<F> {}
 
 impl<F> PartialEq for Command<F> {
     fn eq(&self, other: &Self) -> bool {
-        self.number == other.number
+        (self.number, self.name) == (other.number, other.name)
     }
 }
 
@@ -79,24 +101,29 @@ impl<F> fmt::Debug for Command<F> {
         f.debug_struct("Command")
             .field("family", &any::type_name::<F>())
             .field("number", &self.number)
+            .field("name", &self.name.0)
             .finish()
     }
 }
 
-/// An attribute type of the family `F`, by its number in the family's header: a constant whose doc
-/// comment cites its C name (`*_ATTR_*`), so `checks.header-numbers` asserts the number `new` is
-/// given. An attribute of `F` takes only `F`'s types, and a reply of `F` is read by them.
+/// An attribute type of the family `F`, by its number and its C name (`*_ATTR_*`) in the family's
+/// header: a constant whose doc comment cites the name, so `checks.header-numbers` asserts the
+/// number `new` is given, and the name is the constant's identifier. The check refuses one anywhere
+/// else in production code, and a rename or an alias of the type. An attribute of `F` takes only
+/// `F`'s types, and a reply of `F` is read by them.
 pub struct AttributeType<F> {
     number: u16,
+    name: CName,
     family: PhantomData<fn() -> F>,
 }
 
 impl<F> AttributeType<F> {
-    /// The attribute type numbered `number` in `F`'s header.
+    /// The attribute type numbered `number` and named `name` in `F`'s header.
     #[must_use]
-    pub const fn new(number: u16) -> Self {
+    pub const fn new(number: u16, name: &'static str) -> Self {
         Self {
             number,
+            name: CName(name),
             family: PhantomData,
         }
     }
@@ -104,6 +131,11 @@ impl<F> AttributeType<F> {
     /// Its number, as an attribute carries it.
     pub(crate) const fn number(self) -> u16 {
         self.number
+    }
+
+    /// Its C name.
+    pub(crate) const fn name(self) -> CName {
+        self.name
     }
 }
 
@@ -117,7 +149,7 @@ impl<F> Copy for AttributeType<F> {}
 
 impl<F> PartialEq for AttributeType<F> {
     fn eq(&self, other: &Self) -> bool {
-        self.number == other.number
+        (self.number, self.name) == (other.number, other.name)
     }
 }
 
@@ -128,6 +160,7 @@ impl<F> fmt::Debug for AttributeType<F> {
         f.debug_struct("AttributeType")
             .field("family", &any::type_name::<F>())
             .field("number", &self.number)
+            .field("name", &self.name.0)
             .finish()
     }
 }
@@ -204,7 +237,7 @@ impl<F> Message<F> {
     /// #     const NAME: &'static str = "other";
     /// #     const VERSION: u8 = 1;
     /// # }
-    /// let other: Command<Other> = Command::new(8);
+    /// let other: Command<Other> = Command::new(8, "OTHER_CMD_GET");
     /// let request = Message::<Batadv>::new(other, Vec::new());
     /// ```
     ///
@@ -219,8 +252,10 @@ impl<F> Message<F> {
     /// #     const NAME: &'static str = "other";
     /// #     const VERSION: u8 = 1;
     /// # }
-    /// let other: Attribute<Other> = Attribute::u32(AttributeType::new(3), 7);
-    /// let request = Message::<Batadv>::new(Command::new(8), vec![other]);
+    /// let ifindex = AttributeType::new(3, "OTHER_ATTR_IFINDEX");
+    /// let other: Attribute<Other> = Attribute::u32(ifindex, 7);
+    /// let originators = Command::new(8, "BATADV_CMD_GET_ORIGINATORS");
+    /// let request = Message::<Batadv>::new(originators, vec![other]);
     /// ```
     #[must_use]
     pub fn new(command: Command<F>, attributes: Vec<Attribute<F>>) -> Self {
