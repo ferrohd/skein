@@ -1,0 +1,7 @@
+---
+source: crates/skein-runtime/src/retry/tests.rs
+expression: "logged.join(\"\\n\")"
+---
+WARN sending the request again kind=unavailable reason=unserved
+DEBUG sending the request again kind=unavailable reason=unserved retries=1
+INFO the peer answered after retries retries=2

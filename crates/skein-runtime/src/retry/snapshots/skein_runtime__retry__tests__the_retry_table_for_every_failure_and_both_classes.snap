@@ -1,0 +1,17 @@
+---
+source: crates/skein-runtime/src/retry/tests.rs
+expression: table
+---
+failure | idempotent | plain POST
+socket-missing | again (no-listener) | again (no-listener)
+connection-refused | again (no-listener) | again (no-listener)
+socket-busy | again (unserved) | never (plain-post)
+connect | never (final) | never (final)
+closed-before-reply | again (unserved) | never (plain-post)
+transport | never (final) | never (final)
+timeout | again (unserved) | never (plain-post)
+unavailable | again (unserved) | never (plain-post)
+precondition-failed | never (final) | never (final)
+status | never (final) | never (final)
+body-too-large | never (final) | never (final)
+entity-tag | never (final) | never (final)

@@ -62,5 +62,12 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   parsed when asked (`Reply::etag`, skein-http's `StrongETag::from_reply`). A `Body` is opaque (`EMPTY`,
   `json`, `toml`) and never prints its bytes. Each error has its own kind enum (`OpenErrorKind`,
   `ExchangeErrorKind`); `AttemptErrorKind` is both, flat, built by `From`.
+- Retries follow one pure table per phase, with ADR-184 item 4's backoff (1 s × 1.6 up to 15 s, exact `Duration`s,
+  no jitter). Opening (`Retry::after_open`): a missing socket or a refused connection (`ENOENT`, `ECONNREFUSED`) is
+  opened again for any request, a full listen queue for GET, PUT and the conditional POST only (ADR-207). Exchanging
+  (`Retry::after_exchange`, those three only): a 503, a connection closed before the reply or a timeout is sent again;
+  nothing else. A plain POST (`Request::Post`) is only opened again and exchanged once. `send_retrying` waits for a
+  peer as long as it is down: a supervised task runs it, selected against its stop, never the loop that pings the
+  watchdog (ADR-175 item 5).
 - Metrics: every name a `MetricName` (checked at compile time, registered once) prefixed `skein_<service>_`, every
   series labelled `kind` with an outcome's or an error's kind enum, each at zero from the start (ADR-206 item 6).
