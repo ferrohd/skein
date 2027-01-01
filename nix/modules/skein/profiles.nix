@@ -27,7 +27,7 @@ let
     allows = file: file == here;
     text = here;
   };
-  # The policy of checks.profile-data-sealed: this file, or a test under nix/tests/.
+  # This file, or a test under nix/tests/ that replaces the data module (ADR-122 item 3).
   hereOrTests = {
     allows = file: file == here || lib.hasPrefix tests file;
     text = "${here}, or in ${tests} by a test that replaces its data module";
@@ -104,7 +104,8 @@ let
   # other definition fails evaluation, `lib.mkForce` included: no host can change a profile. The
   # regulatory eval tests replace this module with `disabledModules = [ { key = "skein/profiles-data"; } ]`
   # and their own definition, from their file under nix/tests/ (`_file`), the only other place the
-  # seal accepts; checks.profile-data-sealed fails if the key appears in any other Nix file.
+  # seal accepts. A host that disables it by the key either defines the data from its own file,
+  # which the seal refuses, or leaves `skein.profiles` undefined, which fails evaluation (ADR-221).
   shipped = {
     key = "skein/profiles-data";
     config.skein.profiles.etsi = {

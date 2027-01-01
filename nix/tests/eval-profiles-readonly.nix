@@ -3,8 +3,9 @@
 # Eval test (S1.19, ADR-085 item 4, ADR-122, ADR-128): profile data is read-only and sealed. A
 # module that defines any field of skein.profiles fails evaluation, lib.mkForce included and even
 # with the shipped value; so does one that declares skein.profiles or skein.profile.data again,
-# whatever its submodule sets, or that replaces the keyed data module from outside nix/tests/. A
-# test that replaces the data module from its own file (`_file`) evaluates. /etc/skein/profiles.json
+# whatever its submodule sets, or that replaces or only disables the keyed data module from
+# outside nix/tests/ (ADR-221: the seal alone guards the key). A test that replaces the data module
+# from its own file (`_file`) evaluates. /etc/skein/profiles.json
 # is the file built from the sealed data: /etc fails evaluation for a host that replaces, disables,
 # copies or shadows it, and evaluates with the same value, files beside it or without Skein.
 {
@@ -102,6 +103,15 @@ let
         _file = ../../hosts/sim-node/default.nix;
         disabledModules = [ { key = "skein/profiles-data"; } ];
         skein.profiles.etsi = shipped;
+      };
+      want = false;
+    }
+    {
+      # ADR-221: no grep of the key guards this; the undefined option fails evaluation.
+      name = "a host disables the data module by its key without defining the data";
+      module = {
+        _file = ../../hosts/sim-node/default.nix;
+        disabledModules = [ { key = "skein/profiles-data"; } ];
       };
       want = false;
     }
