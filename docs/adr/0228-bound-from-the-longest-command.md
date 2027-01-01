@@ -33,10 +33,11 @@ Owner decision of 2027-01-01 on #827.
   `success`: right by the rule that systemd keeps failed units loaded (`CollectMode=inactive`), but inferred, and wrong
   for any unit that sets `CollectMode=inactive-or-failed`.
 - With the units' shipped timeouts, `JobTimeoutSec` and `TimeoutStopSec` at the bound (ADR-192 item 4), the stop that
-  makes systemd kill the service does not read the kill: the job's timer, counted from when systemd installs the job
-  (`src/core/job.c`), and radiod's deadline end that command as `command-timeout` before `TimeoutStopSec` fires. The
-  kill shows on radiod's next command, whose stop of the failed unit reads `timeout` (S3.04). The pinned read matters
-  there, and wherever a stop outlives the kill.
+  makes systemd kill the service does not read the kill: the job's timer, armed when systemd installs the job
+  (`job_start_timer`, `src/core/job.c`), and radiod's deadline end that command before `TimeoutStopSec` fires. The two
+  fire milliseconds apart, so the command ends as `command-timeout` or as `job-failed` with the job result `timeout`,
+  whichever the client sees first, and radiod treats both alike (S3.04): the kill shows on its next command, whose stop
+  of the failed unit reads `timeout`. The pinned read matters there, and wherever a stop outlives the kill.
 
 ## Rejected alternatives
 - **The job alone, as ADR-208 item 2 measured it:** the reads after it would run outside the measurement that bounds

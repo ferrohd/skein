@@ -68,28 +68,47 @@ fn a_bad_argument_is_refused_before_any_job(#[case] args: [&str; 3], #[case] kin
     assert_eq!(refused.kind(), kind, "{refused}");
 }
 
-#[test]
-fn a_failed_job_an_unclean_stop_and_a_job_out_of_time_have_exit_statuses_of_their_own() {
-    let unit = unit_name("wpa_supplicant@mesh5.service");
-    let failed = JobError::Systemd(SystemdError::NoJobResult {
+/// The unit the exit statuses' cases name.
+fn mesh5() -> UnitName {
+    unit_name("wpa_supplicant@mesh5.service")
+}
+
+/// A stop systemd ended with `result`.
+fn stop_ended(result: JobResult) -> JobError {
+    JobError::Systemd(SystemdError::Job {
         job: Job::Stop,
-        unit: unit.clone(),
-    });
-    let timed_out = JobError::Systemd(SystemdError::Timeout {
-        command: Command::Stop,
-        unit: unit.clone(),
-        bound: ms(200),
-    });
+        unit: mesh5(),
+        result,
+        unit_result: None,
+    })
+}
+
+/// A stop that left the service killed at its `TimeoutStopSec`.
+fn killed() -> JobError {
     let Stopped::Unclean(failure) = Stopped::from(ServiceResult::Timeout) else {
         panic!("a timeout leaves the service failed");
     };
-    let unclean = JobError::Unclean { unit, failure };
-    assert_eq!(
-        (
-            failed.exit_status(),
-            unclean.exit_status(),
-            timed_out.exit_status()
-        ),
-        (1, 3, 4)
-    );
+    JobError::Unclean {
+        unit: mesh5(),
+        failure,
+    }
+}
+
+#[rstest]
+#[case::no_result_from_systemd(
+    JobError::Systemd(SystemdError::NoJobResult { job: Job::Stop, unit: mesh5() }),
+    1
+)]
+#[case::a_job_systemd_failed(stop_ended(JobResult::Failed), 1)]
+#[case::a_stop_that_left_the_service_killed(killed(), 3)]
+#[case::a_command_past_its_deadline(
+    JobError::Systemd(SystemdError::Timeout { command: Command::Stop, unit: mesh5(), bound: ms(200) }),
+    4
+)]
+#[case::a_job_past_its_own_job_timeout(stop_ended(JobResult::Timeout), 4)]
+fn each_way_a_job_fails_has_its_documented_exit_status(
+    #[case] error: JobError,
+    #[case] status: u8,
+) {
+    assert_eq!(error.exit_status(), status);
 }

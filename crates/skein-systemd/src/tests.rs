@@ -1106,17 +1106,13 @@ async fn a_failed_stop_drops_its_reference_and_reports_its_own_error(
 #[rstest]
 #[case::a_stop_that_succeeded_and_an_unsent_unref(Ok(Stopped::Clean), Err(failed()))]
 #[case::a_stop_that_succeeded_and_a_sent_unref(Ok(Stopped::Clean), Ok(()))]
-#[case::a_failed_stop_and_an_unsent_unref(Err(failed()), Err(failed()))]
 #[tokio::test]
 async fn a_stop_keeps_its_outcome_whatever_its_unref(
     #[case] stop: Result<Stopped, SystemdError>,
     #[case] unref: Result<(), SystemdError>,
 ) {
     let calls = Calls::default();
-    let expected = stop
-        .as_ref()
-        .map(|&stopped| stopped)
-        .map_err(SystemdError::kind);
+    let expected = stop.as_ref().copied().map_err(SystemdError::kind);
     let outcome = pinned(
         step(&calls, "ref", Ok(())),
         step(&calls, "stop and read", stop),
@@ -1124,10 +1120,7 @@ async fn a_stop_keeps_its_outcome_whatever_its_unref(
     )
     .await;
     assert_eq!(
-        outcome
-            .as_ref()
-            .map(|&stopped| stopped)
-            .map_err(SystemdError::kind),
+        outcome.as_ref().copied().map_err(SystemdError::kind),
         expected
     );
     assert_eq!(*calls.borrow(), ["ref", "stop and read", "unref"]);

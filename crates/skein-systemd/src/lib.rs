@@ -298,10 +298,13 @@ impl Systemd {
     /// loaded until then, which costs nothing else.
     ///
     /// With the `wpa_supplicant@` units' timeouts, at most the bound (ADR-192 item 4), a stop that
-    /// systemd has to kill outlasts the bound: the job's own timeout (`JobTimeoutSec`, counted from
-    /// when systemd installs the job) and the command's deadline end it before `TimeoutStopSec`
-    /// kills the service, so the command fails with [`SystemdError::Timeout`], and the kill shows
-    /// on the next stop, whose result reads `timeout` ([`Stopped::Unclean`]).
+    /// systemd has to kill outlasts the bound: the job's own timeout (`JobTimeoutSec`, armed when
+    /// systemd installs the job, `job_start_timer` in `src/core/job.c`) and the command's deadline
+    /// end it before `TimeoutStopSec` kills the service. The two fire milliseconds apart, and the
+    /// command fails with whichever the client sees first: [`SystemdError::Timeout`]
+    /// (`command-timeout`), or [`SystemdError::Job`] with [`JobResult::Timeout`] (`job-failed`).
+    /// radiod treats both alike (S3.04): the kill shows on its next command, whose stop reads
+    /// `timeout` ([`Stopped::Unclean`]).
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
@@ -899,8 +902,8 @@ pub enum Stopped {
     /// it at its `TimeoutStopSec`, or what ended a run that had failed before the stop (the stop of
     /// a failed unit is `done` at once, its result kept), so not every one is a kill. With the
     /// `wpa_supplicant@` units' timeouts a kill outlasts the stop that caused it, which fails with
-    /// [`SystemdError::Timeout`], and shows here on the next stop, which radiod's next command
-    /// runs and reads (S3.04).
+    /// [`SystemdError::Timeout`] or with [`SystemdError::Job`] and [`JobResult::Timeout`], and
+    /// shows here on the next stop, which radiod's next command runs and reads (S3.04).
     Unclean(ServiceFailure),
     /// A unit other than a service, which has no service result to read: its job's `done` is all
     /// systemd says.

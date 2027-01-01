@@ -293,10 +293,12 @@ with subtest("a band's stop leaves the control socket of the other band's wpa_su
 
 MESH24 = "wpa_supplicant@mesh24.service"
 DROP_INS = f"/run/systemd/system/{MESH24}.d"
+# The runtime drop-ins the test installs on mesh24's unit, each a key of `params`.
+DropIn = Literal["slow_stop", "no_job_timeout", "collect_failed"]
 
 
-def drop_ins(*names: str) -> None:
-    """mesh24's unit with these runtime drop-ins alone, of slow_stop, no_job_timeout and collect_failed."""
+def drop_ins(*names: DropIn) -> None:
+    """mesh24's unit with these runtime drop-ins alone."""
     machine.succeed(f"rm -rf {DROP_INS}", f"mkdir -p {DROP_INS}")
     for name in names:
         machine.succeed(f"install -m 644 {params[name]} {DROP_INS}/{name}.conf")
@@ -330,7 +332,8 @@ with subtest("the stop pins the unit: a killed unit unloaded at once still reads
 
 with subtest("the shipped timeouts: a stop systemd kills outlasts radiod's bound, and the next stop reads the kill"):
     # Only ExecStop is slowed: JobTimeoutSec and the command's deadline, both the bound, end the stop before
-    # TimeoutStopSec kills the service. The reference unit-job held when it gave up goes with its connection.
+    # TimeoutStopSec kills the service, and unit-job exits with TIMED_OUT whichever the client sees first. The
+    # reference it held when it gave up goes with its connection.
     drop_ins("slow_stop")
     unit_job("start", "mesh24")
     status, output = machine.execute(f"unit-job stop {MESH24} 2>&1")
@@ -341,7 +344,6 @@ with subtest("the shipped timeouts: a stop systemd kills outlasts radiod's bound
     # radiod's next command is the next stop: the unit is failed, the job ends at once, and the result is the kill's.
     status, output = machine.execute(f"unit-job stop {MESH24} 2>&1")
     assert status == UNCLEAN, f"exit status {status}: {output}"
-    drop_ins()
     machine.succeed(f"rm -r {DROP_INS}", "systemctl daemon-reload", f"systemctl reset-failed {MESH24}")
 
 

@@ -51,6 +51,7 @@ with it (S3.04).
   reply, its failure never replacing the stop's outcome; systemd unloads no unit a client references, so the result is
   the run's own. A stop that outlasts its bound is dropped with its reference held, which lasts until the client leaves
   the bus. With the `wpa_supplicant@` units' shipped timeouts, at most the bound, a stop systemd has to kill outlasts
-  the bound (`command-timeout`), and the kill shows on radiod's next command, whose stop reads it (S3.04). An unclean
+  the bound: it ends as `command-timeout` or as `job-failed` with the job result `timeout`, whichever the client sees
+  first, and radiod treats both alike: the kill shows on its next command, whose stop reads it (S3.04). An unclean
   stop is no error: the unit is down, and a failed unit keeps its result, so a later stop would fail again; the consumer
   decides (radiod logs and counts it, S3.04; skein-sim ignores it, and a result this systemd added too).

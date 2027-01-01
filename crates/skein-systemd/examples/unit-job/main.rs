@@ -13,8 +13,9 @@
 //! - 2: clap refused an argument, after its usage;
 //! - 3 (`UNCLEAN`): a stop left a service that did not stop cleanly, killed at its
 //!   `TimeoutStopSec` or failed before;
-//! - 4 (`TIMED_OUT`): the job outlasted its bound. With the `wpa_supplicant@` units' timeouts, a
-//!   stop systemd has to kill ends so, and the next stop exits with `UNCLEAN`.
+//! - 4 (`TIMED_OUT`): the job outlasted its bound, or its unit's `JobTimeoutSec`. With the
+//!   `wpa_supplicant@` units' timeouts, a stop systemd has to kill ends so, either way, and the
+//!   next stop exits with `UNCLEAN`.
 //!
 //! `--within` bounds the job by another span, to measure where jobs take longer, as on the T27
 //! bench's reference cards, whose units' `TimeoutStopSec` and `JobTimeoutSec`, at most the bound,
@@ -27,8 +28,8 @@ use clap::{Parser, ValueEnum};
 use jiff::fmt::friendly::SpanParser;
 use skein_common::error::ErrorChain;
 use skein_systemd::{
-    Bound, COMMAND_BOUND, Job, Limit, ServiceFailure, Stopped, Systemd, SystemdError, UnitName,
-    UnitNameError, ZeroLimit,
+    Bound, COMMAND_BOUND, Job, JobResult, Limit, ServiceFailure, Stopped, Systemd, SystemdError,
+    UnitName, UnitNameError, ZeroLimit,
 };
 use thiserror::Error;
 use tokio::time::Instant;
@@ -126,10 +127,38 @@ impl JobError {
     /// The exit status it ends unit-job with.
     const fn exit_status(&self) -> u8 {
         match self {
-            Self::Systemd(SystemdError::Timeout { .. }) => TIMED_OUT,
+            // A job out of time ends at the command's deadline or at its own `JobTimeoutSec`,
+            // whichever the client sees first. systemd arms the job's timer when it installs the
+            // job (`job_start_timer`, `src/core/job.c`), after `RefUnit`, `AddMatch` and `StopUnit`
+            // have crossed the bus, so the two fire milliseconds apart and either can win: a
+            // client woken late reads the job's `JobRemoved` with `timeout` before its own timer.
+            // The units' `JobTimeoutSec` is at most the bound, so both are the job out of time,
+            // and radiod (S3.04) reads the kill on its next command after either.
+            Self::Systemd(
+                SystemdError::Timeout { .. }
+                | SystemdError::Job {
+                    result: JobResult::Timeout,
+                    ..
+                },
+            ) => TIMED_OUT,
             Self::Systemd(
                 SystemdError::Bus(_)
-                | SystemdError::Job { .. }
+                | SystemdError::Job {
+                    result:
+                        JobResult::Done
+                        | JobResult::Canceled
+                        | JobResult::Failed
+                        | JobResult::Dependency
+                        | JobResult::Skipped
+                        | JobResult::Invalid
+                        | JobResult::Assert
+                        | JobResult::Unsupported
+                        | JobResult::Collected
+                        | JobResult::Once
+                        | JobResult::Frozen
+                        | JobResult::Concurrency,
+                    ..
+                }
                 | SystemdError::UnknownJobResult { .. }
                 | SystemdError::NoJobResult { .. }
                 | SystemdError::UnknownServiceResult { .. }
