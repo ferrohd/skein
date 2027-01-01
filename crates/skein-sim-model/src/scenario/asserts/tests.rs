@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::testing::assert_text_forms;
 
@@ -12,6 +13,7 @@ use super::check::Selector;
 use super::*;
 use crate::scenario::events::EventKind;
 use crate::scenario::tests::{errors_by_table, parse, with_tables};
+use crate::scenario::values::testing::{broken_word_list, word_list};
 use crate::testing::{static_node, threshold};
 
 #[test]
@@ -653,4 +655,20 @@ fn the_longest_assert_names_plot_file_is_a_whole_path_component() {
     assert_eq!(file.len(), 255, "NAME_MAX");
     let dir = tempfile::tempdir().expect("a directory");
     std::fs::File::create_new(dir.path().join(&file)).expect("a file of the longest name");
+}
+
+proptest! {
+    #[test]
+    fn an_assert_name_of_words_is_taken_up_to_its_longest_and_written_as_it_reads(
+        name in word_list(),
+    ) {
+        let fits = name.len() <= ASSERT_NAME_MAX_BYTES;
+        let taken = AssertName::try_from(name.clone()).map(|n| n.to_string());
+        prop_assert_eq!(taken.ok(), fits.then_some(name));
+    }
+
+    #[test]
+    fn a_broken_word_list_is_no_assert_name(name in broken_word_list()) {
+        prop_assert!(AssertName::try_from(name.clone()).is_err(), "{}", name);
+    }
 }

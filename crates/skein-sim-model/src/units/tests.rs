@@ -3,6 +3,7 @@
 
 //! Tests of the quantities: ranges, units in text, interpolation, seconds and attenuations.
 
+use proptest::prelude::*;
 use rstest::rstest;
 use serde::de::DeserializeOwned;
 
@@ -303,5 +304,33 @@ impl Meters {
             Ok(value) => value,
             Err(error) => panic!("{}", error.quantity.into_str()),
         }
+    }
+}
+
+/// A finite `f64`, of either sign: normal, subnormal or zero.
+fn finite_f64() -> impl Strategy<Value = f64> {
+    prop::num::f64::NORMAL | prop::num::f64::SUBNORMAL | prop::num::f64::ZERO
+}
+
+proptest! {
+    #[test]
+    fn a_value_between_two_finite_ends_is_finite_and_between_them_for_any_fraction(
+        a in finite_f64(),
+        b in finite_f64(),
+        fraction in any::<f64>(),
+    ) {
+        let value = lerp(a, b, fraction);
+        prop_assert!(value.is_finite(), "{}", value);
+        prop_assert!(a.min(b) <= value && value <= a.max(b), "{} from {} to {}", value, a, b);
+    }
+
+    #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "the end itself: 0 of the way is a · 1 + b · 0, exactly a (a sign of 0 aside)"
+    )]
+    fn a_value_none_or_all_of_the_way_is_an_end(a in finite_f64(), b in finite_f64()) {
+        prop_assert_eq!(lerp(a, b, 0.0), a);
+        prop_assert_eq!(lerp(a, b, 1.0), b);
     }
 }

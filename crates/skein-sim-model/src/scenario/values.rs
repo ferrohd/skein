@@ -548,6 +548,6 @@ impl TryFrom<String> for Transport {
 }
 
 #[cfg(test)]
-mod testing;
+pub(super) mod testing;
 #[cfg(test)]
 mod tests;

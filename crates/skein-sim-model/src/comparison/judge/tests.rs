@@ -516,3 +516,46 @@ proptest! {
         prop_assert!(width(&twice) <= width(&once));
     }
 }
+
+/// A variant's runs: each seed, from a few, so two variants share some, with a value or none.
+fn runs_by_seed() -> impl Strategy<Value = BTreeMap<Seed, Option<f64>>> {
+    let seed = (0_u64..24).prop_map(Seed::from);
+    prop::collection::btree_map(seed, prop::option::of(-1e6_f64..1e6), 0..16)
+}
+
+proptest! {
+    #[test]
+    fn a_rounded_number_reads_back_within_its_four_significant_digits(
+        value in prop::num::f64::NORMAL,
+    ) {
+        let read: f64 = Rounded(value).to_string().parse().expect("a number");
+        // Half a unit of the fourth significant digit, at most 5e-4 of the value; and the
+        // parse's own rounding.
+        let within = 5e-4 * value.abs() * (1.0 + 1e-9);
+        prop_assert!((read - value).abs() <= within, "{} read as {}", value, read);
+    }
+
+    #[test]
+    fn pairing_splits_the_seeds_into_pairs_of_both_and_runs_of_one(
+        a in runs_by_seed(),
+        b in runs_by_seed(),
+    ) {
+        let (fast, slow) = (variant("fast"), variant("slow"));
+        let (pairs, unpaired) = pair((&fast, &a), (&slow, &b));
+        let paired: Vec<(Seed, Option<f64>, Option<f64>)> =
+            pairs.iter().map(|p| (p.seed, p.variant, p.baseline)).collect();
+        let expected: Vec<(Seed, Option<f64>, Option<f64>)> = a
+            .iter()
+            .filter_map(|(&seed, &value)| Some((seed, value, *b.get(&seed)?)))
+            .collect();
+        prop_assert_eq!(paired, expected, "each seed of both, with both values, in seed order");
+        let mut alone: Vec<(VariantName, Seed)> = a
+            .keys()
+            .filter(|seed| !b.contains_key(seed))
+            .map(|&seed| (fast.clone(), seed))
+            .chain(b.keys().filter(|seed| !a.contains_key(seed)).map(|&seed| (slow.clone(), seed)))
+            .collect();
+        alone.sort_by_key(|&(_, seed)| seed);
+        prop_assert_eq!(unpaired, alone, "each seed of one, with its variant, in seed order");
+    }
+}

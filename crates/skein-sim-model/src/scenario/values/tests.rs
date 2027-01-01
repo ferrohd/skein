@@ -3,8 +3,11 @@
 
 //! Tests of the scenario's own values, each checked as it is deserialized.
 
+use proptest::prelude::*;
+use proptest::sample::Index;
 use rstest::rstest;
 
+use super::testing::{broken_word_list, word_list};
 use super::*;
 
 #[rstest]
@@ -266,4 +269,58 @@ fn deserializing_a_value_runs_its_check(
     #[case] message: &str,
 ) {
     assert_eq!(result, Err(message.to_owned()));
+}
+
+/// A relative route file's components: names, some of them `.`.
+fn route_components() -> impl Strategy<Value = Vec<String>> {
+    let name = "[a-z0-9_][a-z0-9_.-]{0,8}".prop_filter("not `..`", |c| c != "..");
+    let component = prop_oneof![3 => name, 1 => Just(".".to_owned())];
+    prop::collection::vec(component, 1..6)
+}
+
+proptest! {
+    #[test]
+    fn a_scenario_name_of_words_is_taken_up_to_its_longest_and_written_as_it_reads(
+        name in word_list(),
+    ) {
+        let fits = name.len() <= NAME_MAX_BYTES;
+        let taken = ScenarioName::try_from(name.clone()).map(|n| n.to_string());
+        prop_assert_eq!(taken.ok(), fits.then_some(name));
+    }
+
+    #[test]
+    fn a_flow_name_of_words_is_taken_up_to_its_longest_and_written_as_it_reads(
+        name in word_list(),
+    ) {
+        let fits = name.len() <= FLOW_NAME_MAX_BYTES;
+        let taken = FlowName::try_from(name.clone()).map(|n| n.to_string());
+        prop_assert_eq!(taken.ok(), fits.then_some(name));
+    }
+
+    #[test]
+    fn a_broken_word_list_is_no_scenario_or_flow_name(name in broken_word_list()) {
+        prop_assert!(ScenarioName::try_from(name.clone()).is_err(), "{}", name);
+        prop_assert!(FlowName::try_from(name.clone()).is_err(), "{}", name);
+    }
+
+    #[test]
+    fn a_relative_route_file_is_its_path_without_its_dots(components in route_components()) {
+        let expected: PathBuf = components.iter().filter(|c| *c != ".").collect();
+        let route = RouteFile::try_from(components.join("/"));
+        let path = route.ok().map(|route| route.as_path().to_owned());
+        prop_assert_eq!(path, (!expected.as_os_str().is_empty()).then_some(expected));
+    }
+
+    #[test]
+    fn a_route_file_that_climbs_is_refused(components in route_components(), at in any::<Index>()) {
+        let mut components = components;
+        components.insert(at.index(components.len().saturating_add(1)), "..".to_owned());
+        prop_assert!(RouteFile::try_from(components.join("/")).is_err());
+    }
+
+    #[test]
+    fn an_absolute_route_file_is_refused(components in route_components()) {
+        let file = format!("/{}", components.join("/"));
+        prop_assert!(RouteFile::try_from(file).is_err());
+    }
 }

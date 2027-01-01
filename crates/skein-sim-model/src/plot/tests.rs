@@ -3,6 +3,7 @@
 
 //! Tests of the plots' data, from hand-made samples.
 
+use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::testing::{ms, node_id};
 
@@ -441,4 +442,29 @@ fn an_envelope_by_hand_keeps_its_median_between_its_ends() {
 #[should_panic(expected = "steps by value, their shares rising")]
 fn a_distribution_by_hand_keeps_its_steps_by_value() {
     let _distribution = Distribution::of(vec![step(2.0, 0.5), step(1.0, 0.6)], 0);
+}
+
+/// An axis of up to about 11 days, and two times on it.
+fn axis_and_two_times() -> impl Strategy<Value = (Duration, Duration, Duration, Duration)> {
+    (0_u64..1_000_000_000_000_000, 0_u64..1_000_000_000_000_000).prop_flat_map(|(from, span)| {
+        let at = move |offset: u64| Duration::from_nanos(from.saturating_add(offset));
+        (
+            Just(Duration::from_nanos(from)),
+            Just(at(span)),
+            (0..=span).prop_map(at),
+            (0..=span).prop_map(at),
+        )
+    })
+}
+
+proptest! {
+    #[test]
+    fn a_time_on_the_axis_is_in_one_of_the_buckets_and_a_later_one_never_in_an_earlier(
+        (from, to, t, u) in axis_and_two_times(),
+    ) {
+        let (early, late) = (t.min(u), t.max(u));
+        prop_assert!(bucket_of(early, from, to) < BUCKETS);
+        prop_assert!(bucket_of(late, from, to) < BUCKETS);
+        prop_assert!(bucket_of(early, from, to) <= bucket_of(late, from, to));
+    }
 }
