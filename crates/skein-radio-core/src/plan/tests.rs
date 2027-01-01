@@ -7,9 +7,9 @@
 
 use insta::assert_snapshot;
 use rstest::rstest;
-use std::num::NonZeroU32;
 
 use skein_common::radio::{Band, IfIndex, Mounting, TxLevel};
+use skein_common::testing::if_index;
 use skein_config::{DownReason, MissingItem};
 
 use super::*;
@@ -1180,10 +1180,7 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
 
 /// The index of the interface an IPv6 reading from before a driver reload names: not the one the
 /// band has now ([`testing::INTERFACE`]).
-const REPLACED: IfIndex = match NonZeroU32::new(4) {
-    Some(index) => IfIndex::new(index),
-    None => panic!("an interface index is never 0"),
-};
+const REPLACED: IfIndex = if_index(4);
 
 /// The reference node's coverage class with `GROUND`: its 5000 m `mesh24` distance (04 §4.2).
 const GROUND_COVERAGE: CoverageClass = CoverageClass::new(12);
