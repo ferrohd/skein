@@ -10,8 +10,10 @@ constructors of all of them (`testing`).
   skein-settings', the validator skein-config's, the mesh passphrase skein-passphrase's); no async runtime, HTTP,
   protobuf, netlink, GStreamer or systemd; no threads or clock reads. Code the daemons share (supervision, watchdog,
   Unix-socket HTTP, metrics) is skein-runtime's.
-- **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`): `serde`, `thiserror`, `strum`,
-  `vec1`, `hex`. It depends on no Skein crate; every other one may depend on it.
+- **Dependencies:** only those on its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`): `serde`,
+  `thiserror`, `strum`, `vec1`, `hex`; for `test-util` alone, optional and turned on by nothing else, `tracing` and
+  `tracing-subscriber` (`testing::logged`, `test-util-only-deps.nix`). It depends on no Skein crate; every other one may
+  depend on it.
 - **Modules:** `radio` builds on no module but `name`, `units` and the private `bounded`; the profiles, the TX power
   formula and the node configuration take its types, not it theirs. `identity` may use `radio` (the MACs' band).
 - **Numbers in a range:** every newtype of a number in a range that leaves out 0 (`Channel24`, `Channel5`,
@@ -20,4 +22,5 @@ constructors of all of them (`testing`).
 - **Constants:** every value from the plan or a standard is a named `const` whose doc comment cites its section (04 §9's
   groups and ports, 05 §4's 40 MHz raster (its conventions, ADR-072), IEEE 802.11-2020 Annex E's channel centres).
 - **Tests:** other crates build its values with `testing` (feature `test-util`, dev-dependencies only,
-  `checks.test-util-dev-only`); an API only tests use (`testing::freq_range`) lives there, not in the public one.
+  `checks.test-util-dev-only`) and capture what a test's work logs with `testing::logged`; an API only tests use
+  (`testing::freq_range`) lives there, not in the public one.

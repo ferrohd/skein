@@ -25,7 +25,11 @@ ADR-192, ADR-206). The Unix-socket HTTP server and client and the Prometheus hel
   item 3; a recorder, S3.02f).
 - Only the main loop pings the watchdog, every half of the unit's `WatchdogSec=` and before each command, and only
   with `Healthy`, the proof every task runs, which only `Supervisor::healthy` makes (ADR-192 item 1). Only the daemon
-  makes its supervisor, and only `run` makes an `SdNotify`: no other task can ping.
+  makes its supervisor, and only `run` makes an `SdNotify`: no other task can ping. A `WATCHDOG=1` that cannot be
+  sent is logged at warn level and is `Pinged::Unsent`, never the daemon's failure (owner decision of 2027-01-01,
+  #840; it refines ADR-206 item 1): a transient failure costs one of the two pings per `WatchdogSec=`, not a restart,
+  and a socket that stays broken is left to systemd's watchdog, which restarts the daemon at `WatchdogSec=` as an
+  exit would. A task's end stays fatal.
 - A `Task` keeps its end once seen, so a wait dropped before it loses nothing (#374).
 - At SIGTERM or SIGINT the daemon sends `STOPPING=1`, requests the stop and drains every task, however long its
   cleanup takes: the unit's `TimeoutStopSec` bounds it, no constant here (ADR-206). The exit status is a success only

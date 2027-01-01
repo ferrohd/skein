@@ -148,6 +148,81 @@ in
       ) manifests
     );
 
+  # checks.crate-deps (#842): the dependencies a crate takes for its feature `test-util` alone
+  # (test-util-only-deps.nix), which stay off its list (allowed-deps.nix), so a build without the
+  # feature never compiles them. Takes, beside the manifests, `testUtilOnlyDeps`: crate → names.
+  # Rules:
+  # - test-util-only-not-optional: the name is in no dependency table, is a build dependency, or is
+  #   a normal dependency that is not optional, in any table a target's included;
+  # - test-util-only-not-turned-on: `test-util` does not list `dep:NAME`;
+  # - test-util-only-other-feature: another feature turns it on (`dep:NAME`, `NAME/…`, `NAME?/…`).
+  testUtilOnlyFailures =
+    { manifests, testUtilOnlyDeps }:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        crate: names:
+        let
+          manifest = manifests.${crate};
+          features = manifest.features or { };
+          tables = tablesOf builtKinds manifest;
+          entries =
+            name:
+            lib.concatMap (
+              table:
+              lib.optional (table.deps ? ${name}) {
+                inherit (table) kind;
+                table = table.name;
+                spec = asTable table.deps.${name};
+              }
+            ) tables;
+          notOptional =
+            name:
+            let
+              found = entries name;
+              misplaced = lib.filter (
+                entry: entry.kind == "build-dependencies" || !(entry.spec.optional or false)
+              ) found;
+            in
+            if found == [ ] then
+              [
+                (failure crate "test-util-only-not-optional" "crates/${crate}: ${name} is in no dependency table")
+              ]
+            else
+              map (
+                entry:
+                failure crate "test-util-only-not-optional" (
+                  if entry.kind == "build-dependencies" then
+                    "crates/${crate}: [${entry.table}] ${name} is a build dependency"
+                  else
+                    "crates/${crate}: [${entry.table}] ${name} is not optional"
+                )
+              ) misplaced;
+          turnsOn =
+            name: enabled:
+            enabled == "dep:${name}" || lib.hasPrefix "${name}/" enabled || lib.hasPrefix "${name}?/" enabled;
+          notTurnedOn =
+            name:
+            lib.optional (!lib.elem "dep:${name}" (features.${testUtil} or [ ])) (
+              failure crate "test-util-only-not-turned-on" "crates/${crate}: ${testUtil} does not turn on ${name}"
+            );
+          otherFeatures =
+            name:
+            map
+              (
+                feature:
+                failure crate "test-util-only-other-feature"
+                  "crates/${crate}: feature ${feature} turns on ${name}, which is ${testUtil}'s alone"
+              )
+              (
+                lib.filter (feature: lib.any (turnsOn name) features.${feature}) (
+                  lib.attrNames (removeAttrs features [ testUtil ])
+                )
+              );
+        in
+        lib.concatMap (name: notOptional name ++ notTurnedOn name ++ otherFeatures name) names
+      ) testUtilOnlyDeps
+    );
+
   inherit closure passphrase;
 
   # checks.passphrase-binaries (ADR-190 item 9 as amended by ADR-198 item 5): the passphrase's code

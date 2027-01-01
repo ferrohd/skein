@@ -32,18 +32,14 @@ tokio = { workspace = true, features = ["rt"] }
 tokio-util.workspace = true
 tracing.workspace = true
 wl-nl80211.workspace = true
-# `test-util` alone (ADR-178 item 6): the recorded replies, the byte mutations, the logs (`testing`).
+# `test-util` alone (ADR-178 item 6): the recorded replies and the byte mutations (`testing`).
 hex = { workspace = true, features = ["alloc"], optional = true }
 proptest = { workspace = true, optional = true }
-tracing-subscriber = { workspace = true, features = [
-  "fmt",
-  "std",
-], optional = true }
 
 [features]
-# Test helpers for other crates' tests: the recorded replies, the byte mutations, the logs, an interface and a socket's
-# error (`testing`), and a connection's stand-in (`Connection::stand_in`).
-test-util = ["dep:hex", "dep:proptest", "dep:tracing-subscriber"]
+# Test helpers for other crates' tests: the recorded replies, the byte mutations, an interface and a socket's error
+# (`testing`), and a connection's stand-in (`Connection::stand_in`).
+test-util = ["dep:hex", "dep:proptest"]
 
 [dev-dependencies]
 # What `test-util` turns on, for this crate's own tests, which compile `testing` without the feature.
@@ -52,4 +48,3 @@ proptest.workspace = true
 rstest.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
-tracing-subscriber = { workspace = true, features = ["fmt", "std"] }

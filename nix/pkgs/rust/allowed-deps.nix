@@ -157,9 +157,5 @@
     "tokio-util"
     "tracing"
     "wl-nl80211"
-    # ADR-178 item 6: optional, turned on by `test-util` alone.
-    "hex"
-    "proptest"
-    "tracing-subscriber"
   ];
 }

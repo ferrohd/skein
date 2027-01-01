@@ -11,7 +11,6 @@ use std::pin::pin;
 use std::process::ExitCode;
 
 use skein_common::error::ErrorChain;
-use thiserror::Error;
 use tokio::runtime::Builder;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
@@ -77,14 +76,16 @@ impl<N: Notifier> Daemon<N> {
     }
 
     /// Pings the watchdog at `now` if every task still runs: from the main loop when the ping is
-    /// due and before each command it runs (ADR-192 item 1).
+    /// due and before each command it runs (ADR-192 item 1). A ping that cannot be sent is logged
+    /// and is [`Pinged::Unsent`], which the loop ignores: systemd's watchdog restarts the daemon
+    /// if the pings stay unsent.
     ///
     /// # Errors
-    /// [`Unhealthy::Task`] once a task has ended, as no ping is sent then; [`Unhealthy::Notify`]
-    /// if the ping could not be sent.
-    pub fn ping(&mut self, now: Instant) -> Result<Pinged, Unhealthy> {
+    /// The [`TaskEnd`] of the first task that ended, as no ping is sent then: the daemon's
+    /// failure.
+    pub fn ping(&mut self, now: Instant) -> Result<Pinged, TaskEnd> {
         let healthy = self.supervisor.healthy()?;
-        Ok(self.watchdog.ping(healthy, now)?)
+        Ok(self.watchdog.ping(healthy, now))
     }
 
     /// Tells the service manager the daemon has started (`READY=1`): once its configuration is
@@ -97,34 +98,6 @@ impl<N: Notifier> Daemon<N> {
             return Ok(());
         }
         self.watchdog.notifier().notify(Notice::Ready)
-    }
-}
-
-/// Why the watchdog was not pinged.
-#[derive(Debug, Error)]
-pub enum Unhealthy {
-    /// A task ended, failed or panicked.
-    #[error(transparent)]
-    Task(#[from] TaskEnd),
-    /// The ping could not be sent.
-    #[error(transparent)]
-    Notify(#[from] NotifyError),
-}
-
-impl Unhealthy {
-    /// Stable, low-cardinality label for logs, status and metrics: its cause's.
-    #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        match self {
-            Self::Task(end) => end.kind(),
-            Self::Notify(error) => error.kind(),
-        }
-    }
-}
-
-impl HasKind for Unhealthy {
-    fn kind(&self) -> &'static str {
-        Self::kind(self)
     }
 }
 
