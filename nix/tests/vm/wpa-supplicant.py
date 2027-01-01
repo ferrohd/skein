@@ -318,8 +318,8 @@ def held_stop(within: str, while_connected: Callable[[], None]) -> int:
         f"(unit-job stop {MESH24} {within} --hold < /tmp/held.stdin > /tmp/held.out 2>&1;"
         " echo $? > /tmp/held.status) >/dev/null 2>&1 &"
     )
-    # unit-job's stdin stays open as long as this writer lives.
-    machine.succeed("(sleep 600 > /tmp/held.stdin) >/dev/null 2>&1 & echo $! > /tmp/held.writer")
+    # unit-job's stdin stays open as long as this writer lives; `exec`, so the PID recorded is the writer's own.
+    machine.succeed("(exec sleep 600 > /tmp/held.stdin 2>/dev/null) & echo $! > /tmp/held.writer")
     machine.wait_until_succeeds("test -s /tmp/held.out", timeout=timedelta(seconds=10))
     while_connected()
     machine.succeed("kill $(cat /tmp/held.writer)")
