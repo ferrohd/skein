@@ -435,7 +435,7 @@ async fn a_subscription_to_the_viewers_own_node_plays_as_the_video_placeholder()
          [[traffic]]\nkind = \"video_subscribe\"\nnode = 4\nsource = 4\n";
     let played = play_for(traffic, &net, secs(5.0)).await;
     assert_eq!((played.rows, net.made()), (vec![], vec![]));
-    let jobs: Vec<Option<(TrafficKind, &str)>> = plans(traffic)
+    let jobs: Vec<Option<(TrafficKind, PendingTask)>> = plans(traffic)
         .iter()
         .map(|plan| match plan.job {
             Job::Placeholder { kind, until } => Some((kind, until)),
@@ -449,10 +449,15 @@ async fn a_subscription_to_the_viewers_own_node_plays_as_the_video_placeholder()
     assert_eq!(
         jobs,
         [
-            Some((TrafficKind::VideoSource, "A3")),
-            Some((TrafficKind::VideoSubscribe, "A3"))
+            Some((TrafficKind::VideoSource, PendingTask::Video)),
+            Some((TrafficKind::VideoSubscribe, PendingTask::Video))
         ]
     );
+}
+
+#[test]
+fn a_pending_tasks_text_form_is_its_id_in_the_backlog() {
+    skein_common::testing::assert_text_forms::<PendingTask>(&["S6.02", "A3"]);
 }
 
 #[rstest]

@@ -109,7 +109,17 @@ ifaces :
 fn a_single_node_has_a_medium_of_one_station_per_band_and_its_two_radios_cut() {
     // No link plan: both bands down, but a node's own pair is across bands first.
     let config = WmediumdConfig::of(&Plan::of_nodes([(node_id(9), None)]));
-    assert_eq!(config.media(), [vec![0], vec![1]]);
+    let media: Vec<(Band, Vec<StationIndex>)> = config
+        .media()
+        .map(|(band, stations)| (band, stations.collect()))
+        .collect();
+    assert_eq!(
+        media,
+        [
+            (Band::Mesh24, vec![StationIndex(0)]),
+            (Band::Mesh5, vec![StationIndex(1)])
+        ]
+    );
     let file = config.to_string();
     assert!(file.contains("    ( 0 ),\n    ( 1 )\n"), "{file}");
     assert_eq!(links_in(&file), [(0, 1, -10, Cut::AcrossBands)]);
@@ -182,8 +192,10 @@ proptest! {
         let addresses: Vec<MacAddress> = config.stations().collect();
         prop_assert_eq!(addresses.len(), ids.len().saturating_mul(2));
         let mut seen = vec![0_u8; addresses.len()];
-        for (&band, medium) in Band::VARIANTS.iter().zip(config.media()) {
-            for index in medium {
+        let bands: Vec<Band> = config.media().map(|(band, _)| band).collect();
+        prop_assert_eq!(bands, Band::VARIANTS, "a medium per band, in their order");
+        for (band, medium) in config.media() {
+            for index in medium.map(StationIndex::get) {
                 // The fork does not check the indexes (#211): each must name a station.
                 let address = addresses.get(index).copied();
                 prop_assert!(address.is_some(), "index {} of {}", index, addresses.len());

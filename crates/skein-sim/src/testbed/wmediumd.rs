@@ -49,6 +49,17 @@ pub(crate) struct WmediumdConfig {
     stations: Vec<Station>,
 }
 
+/// A station's place in wmediumd's order: its index in the file's `ids`, by which the media and
+/// the links name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct StationIndex(usize);
+
+impl fmt::Display for StationIndex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// A station: a node's radio, and whether its band runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Station {
@@ -140,40 +151,40 @@ impl WmediumdConfig {
         self.stations.iter().map(|station| station.radio.address())
     }
 
-    /// The media, one per band in [`Band::VARIANTS`]' order: the indexes of their stations. Every
-    /// station is in exactly one, by construction.
-    #[must_use]
-    pub(crate) fn media(&self) -> Vec<Vec<usize>> {
-        Band::VARIANTS
-            .iter()
-            .map(|&band| {
-                self.stations
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, station)| station.radio.band() == band)
-                    .map(|(index, _)| index)
-                    .collect()
-            })
-            .collect()
+    /// The media, one per band in [`Band::VARIANTS`]' order, each with its stations. Every station
+    /// is in exactly one, by construction.
+    pub(crate) fn media(
+        &self,
+    ) -> impl Iterator<Item = (Band, impl Iterator<Item = StationIndex> + '_)> + '_ {
+        Band::VARIANTS.iter().map(|&band| {
+            let stations = self
+                .indexed()
+                .filter(move |(_, station)| station.radio.band() == band)
+                .map(|(index, _)| index);
+            (band, stations)
+        })
     }
 
     /// The links the file cuts, each with its reason: every pair of stations skein-sim never sets,
     /// once, lower index first. wmediumd mirrors a link listed in one direction only
     /// (`load_config`).
-    pub(crate) fn cut_links(&self) -> impl Iterator<Item = (usize, usize, Cut)> + '_ {
+    pub(crate) fn cut_links(&self) -> impl Iterator<Item = (StationIndex, StationIndex, Cut)> + '_ {
+        self.indexed().flat_map(move |(from, station)| {
+            self.indexed()
+                .skip(from.0.saturating_add(1))
+                .filter_map(move |(to, other)| match station.pair(other) {
+                    Pair::Cut(cut) => Some((from, to, cut)),
+                    Pair::Planned => None,
+                })
+        })
+    }
+
+    /// Each station, with its index.
+    fn indexed(&self) -> impl Iterator<Item = (StationIndex, Station)> + '_ {
         self.stations
             .iter()
             .enumerate()
-            .flat_map(move |(from, &station)| {
-                self.stations
-                    .iter()
-                    .enumerate()
-                    .skip(from.saturating_add(1))
-                    .filter_map(move |(to, &other)| match station.pair(other) {
-                        Pair::Cut(cut) => Some((from, to, cut)),
-                        Pair::Planned => None,
-                    })
-            })
+            .map(|(index, &station)| (StationIndex(index), station))
     }
 }
 
@@ -191,9 +202,9 @@ impl fmt::Display for WmediumdConfig {
             write!(f, "{separator}    \"{mac}\"")?;
         }
         f.write_str("\n  ];\n  medium_array = (\n")?;
-        for (m, medium) in self.media().iter().enumerate() {
+        for (m, (_, medium)) in self.media().enumerate() {
             f.write_str(if m == 0 { "    (" } else { ",\n    (" })?;
-            for (i, index) in medium.iter().enumerate() {
+            for (i, index) in medium.enumerate() {
                 let separator = if i == 0 { " " } else { ", " };
                 write!(f, "{separator}{index}")?;
             }
@@ -210,5 +221,7 @@ impl fmt::Display for WmediumdConfig {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

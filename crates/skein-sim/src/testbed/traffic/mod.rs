@@ -46,6 +46,7 @@
 //! The flows' sockets are a port of their own, [`Sockets`], with its error, [`SocketError`]: the
 //! flows are its one consumer, and `sockets` its adapter on simhost (`NetnsSockets`).
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::{self, Future};
@@ -62,6 +63,7 @@ use futures::future::{try_join, try_join_all};
 use futures::stream::FuturesUnordered;
 use skein_common::identity::{MESH_BROADCAST, NodeId};
 use skein_common::mtu::BAT0_MTU;
+use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::groups::{CHAT_GROUP, SA_GROUP, Talkgroup};
 use skein_sim_model::ids::{FlowIndex, Seed};
@@ -72,6 +74,7 @@ use skein_sim_model::scenario::{
     Traffic as Kind, TrafficKind, report_phase, rtp_start,
 };
 use skein_sim_model::units::{PositiveSeconds, Rate};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::time::{Instant, sleep_until, timeout};
@@ -360,8 +363,8 @@ pub(crate) struct Setting {
     duration: Duration,
     /// The run's seed.
     seed: Seed,
-    /// Every node, in ID order, with its EUD's IGMP if it has an EUD.
-    nodes: Vec<(NodeId, Option<Igmp>)>,
+    /// Every node, with its EUD's IGMP if it has an EUD.
+    nodes: BTreeMap<NodeId, Option<Igmp>>,
 }
 
 impl Setting {
@@ -372,31 +375,28 @@ impl Setting {
         seed: Seed,
         nodes: impl IntoIterator<Item = (NodeId, Option<Igmp>)>,
     ) -> Self {
-        let mut nodes: Vec<_> = nodes.into_iter().collect();
-        nodes.sort_by_key(|&(node, _)| node);
         Self {
             duration,
             seed,
-            nodes,
+            nodes: nodes.into_iter().collect(),
         }
     }
 
-    /// Every EUD of the run, and how it receives a group's datagrams.
-    fn euds(&self) -> Vec<(NodeId, Membership)> {
+    /// Every EUD of the run, in ID order, and how it receives a group's datagrams.
+    fn euds(&self) -> impl Iterator<Item = (NodeId, Membership)> + '_ {
         self.nodes
             .iter()
-            .filter_map(|&(node, igmp)| Some((node, membership(igmp?))))
-            .collect()
+            .filter_map(|(&node, &igmp)| Some((node, membership(igmp?))))
     }
 
-    /// Every node of the run with an EUD.
-    fn eud_nodes(&self) -> Vec<NodeId> {
-        self.euds().into_iter().map(|(node, _)| node).collect()
+    /// Every node of the run with an EUD, in ID order.
+    fn eud_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.euds().map(|(node, _)| node)
     }
 
-    /// Every node of the run.
-    fn nodes(&self) -> Vec<NodeId> {
-        self.nodes.iter().map(|&(node, _)| node).collect()
+    /// Every node of the run, in ID order.
+    fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.nodes.keys().copied()
     }
 }
 
@@ -441,8 +441,25 @@ enum Job {
     /// Not generated yet: the task that adds it.
     Placeholder {
         kind: TrafficKind,
-        until: &'static str,
+        until: PendingTask,
     },
+}
+
+/// The work of 12 that adds a kind of traffic skein-sim does not generate yet. The text form is
+/// its ID in 12, which the placeholder's log line names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+enum PendingTask {
+    /// The gateway node, for `internet` flows and `tcp_tls` to the internet.
+    #[strum(to_string = "S6.02")]
+    Gateway,
+    /// videod, for `video_source` and `video_subscribe`.
+    #[strum(to_string = "A3")]
+    Video,
+}
+
+impl TextForm for PendingTask {
+    const WHAT: &'static str = "pending task";
 }
 
 /// What the EUDs of a `cot`, `geochat` or `broadcast` flow send (ADR-121, ADR-140): each sender's
@@ -529,14 +546,14 @@ impl Job {
         };
         let group = |group| Reach::Group {
             group,
-            receivers: setting.euds(),
+            receivers: setting.euds().collect(),
         };
         match *traffic {
             Kind::Cot(ref reports) => Self::reports(group(SA_GROUP), reports, index, setting),
             Kind::Geochat(ref reports) => Self::reports(group(CHAT_GROUP), reports, index, setting),
             Kind::Broadcast(ref reports) => {
                 let reach = Reach::Broadcast {
-                    receivers: setting.eud_nodes(),
+                    receivers: setting.eud_nodes().collect(),
                 };
                 Self::reports(reach, reports, index, setting)
             }
@@ -550,7 +567,7 @@ impl Job {
                     .nodes()
                     .mapped_ref(|&node| (node, rtp_start(setting.seed, index, node))),
                 timing,
-                listeners: setting.nodes(),
+                listeners: setting.nodes().collect(),
             }),
             Kind::Probe(directed) => Self::Datagrams {
                 directed,
@@ -570,10 +587,12 @@ impl Job {
                 load: BulkLoad::Tcp { cap },
             } => Self::Stream { directed, cap },
             Kind::TcpTls(sessions) => {
-                Self::sessions(sessions).unwrap_or_else(|| placeholder("S6.02"))
+                Self::sessions(sessions).unwrap_or_else(|| placeholder(PendingTask::Gateway))
             }
-            Kind::Internet { .. } => placeholder("S6.02"),
-            Kind::VideoSource { .. } | Kind::VideoSubscribe { .. } => placeholder("A3"),
+            Kind::Internet { .. } => placeholder(PendingTask::Gateway),
+            Kind::VideoSource { .. } | Kind::VideoSubscribe { .. } => {
+                placeholder(PendingTask::Video)
+            }
         }
     }
 

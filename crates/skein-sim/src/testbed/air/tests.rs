@@ -283,7 +283,7 @@ fn no_update_sets_a_pair_the_configuration_cuts_so_its_cuts_hold() {
     let stations: Vec<MacAddress> = config.stations().collect();
     let cut: BTreeSet<(MacAddress, MacAddress)> = config
         .cut_links()
-        .map(|(from, to, _)| (stations[from], stations[to]))
+        .map(|(from, to, _)| (stations[from.get()], stations[to.get()]))
         .collect();
     let is_cut = |update: &LinkUpdate| {
         let (from, to) = update.direction();
