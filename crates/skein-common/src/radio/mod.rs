@@ -331,17 +331,12 @@ impl fmt::Display for IfIndex {
 }
 
 /// A link distance beyond coverage class 255 (114 750 m), which no card can be set to.
+///
+/// No kind: it reaches no log or metric, as skein-radio-core's plan takes it as no action
+/// (ADR-216 item 1); #867 decides whether that discard stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("a distance of {0} m is beyond coverage class 255 (114750 m)")]
 pub struct DistanceTooLong(u64);
-
-impl DistanceTooLong {
-    /// Stable, low-cardinality label for logs, status and metrics.
-    #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        "distance-too-long"
-    }
-}
 
 /// A channel's width: one of nl80211's (`enum nl80211_chan_width`, in its order). The text form is
 /// the `width` column's: the MHz, `20-noht` or `80+80` (ADR-111).

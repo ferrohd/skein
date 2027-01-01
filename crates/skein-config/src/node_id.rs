@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use sha2::{Digest, Sha256};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use skein_common::identity::NodeId;
+use skein_common::name::{TextForm, UnknownName};
 
 /// Domain separation of the suggestion hash (ADR-079).
 const DOMAIN: &[u8] = b"skein-node-id-v1";
@@ -41,10 +43,17 @@ pub const MACHINE_ID_PATH: &str = "/etc/machine-id";
 pub struct MachineId([u8; 16]);
 
 /// Why a machine ID cannot be used.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(MachineIdErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`MachineIdError`]: its label in logs, status and metrics (ADR-216)."
+)]
 pub enum MachineIdError {
     /// The file could not be read.
     #[error("cannot read {}", path.display())]
+    #[strum_discriminants(strum(to_string = "machine-id-io"))]
     Io {
         /// The file.
         path: PathBuf,
@@ -54,26 +63,28 @@ pub enum MachineIdError {
     },
     /// systemd has not initialised the machine ID yet.
     #[error("machine ID not initialised yet")]
+    #[strum_discriminants(strum(to_string = "machine-id-uninitialized"))]
     Uninitialized,
     /// Not 32 lowercase hex digits.
     #[error("machine ID must be 32 lowercase hex digits")]
+    #[strum_discriminants(strum(to_string = "machine-id-malformed"))]
     Malformed,
     /// All zero, which machine-id(5) forbids.
     #[error("machine ID is all zero")]
+    #[strum_discriminants(strum(to_string = "machine-id-zero"))]
     AllZero,
 }
 
 impl MachineIdError {
-    /// Stable, low-cardinality label for logs, status and metrics.
+    /// Its kind, its label in logs, status and metrics: its discriminant.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        match self {
-            Self::Io { .. } => "machine-id-io",
-            Self::Uninitialized => "machine-id-uninitialized",
-            Self::Malformed => "machine-id-malformed",
-            Self::AllZero => "machine-id-zero",
-        }
+    pub fn kind(&self) -> MachineIdErrorKind {
+        self.into()
     }
+}
+
+impl TextForm for MachineIdErrorKind {
+    const WHAT: &'static str = "machine ID error kind";
 }
 
 impl MachineId {

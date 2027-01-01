@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::Value as Json;
+use skein_common::testing::assert_text_forms;
 
 use super::*;
 use crate::fixtures::NODE_ID_V1_JSON;
@@ -20,26 +21,48 @@ const MACHINE_ID: &str = "0123456789abcdef0123456789abcdef";
 #[rstest]
 #[case::the_digits(MACHINE_ID.to_owned(), Ok(()))]
 #[case::a_newline(format!("{MACHINE_ID}\n"), Ok(()))]
-#[case::two_newlines(format!("{MACHINE_ID}\n\n"), Err("machine-id-malformed"))]
-#[case::a_crlf(format!("{MACHINE_ID}\r\n"), Err("machine-id-malformed"))]
-#[case::a_leading_space(format!(" {MACHINE_ID}"), Err("machine-id-malformed"))]
-#[case::uppercase(MACHINE_ID.to_uppercase(), Err("machine-id-malformed"))]
-#[case::a_digit_short(MACHINE_ID[..31].to_owned(), Err("machine-id-malformed"))]
-#[case::a_digit_too_many(format!("{MACHINE_ID}0"), Err("machine-id-malformed"))]
-#[case::a_uuid("01234567-89ab-cdef-0123-456789abcdef".to_owned(), Err("machine-id-malformed"))]
-#[case::a_letter_past_f(format!("{}g", &MACHINE_ID[..31]), Err("machine-id-malformed"))]
-#[case::empty(String::new(), Err("machine-id-malformed"))]
-#[case::uninitialized_with_a_newline("uninitialized\n".to_owned(), Err("machine-id-uninitialized"))]
-#[case::uninitialized("uninitialized".to_owned(), Err("machine-id-uninitialized"))]
-#[case::all_zeros("0".repeat(32), Err("machine-id-zero"))]
+#[case::two_newlines(format!("{MACHINE_ID}\n\n"), Err(MachineIdErrorKind::Malformed))]
+#[case::a_crlf(format!("{MACHINE_ID}\r\n"), Err(MachineIdErrorKind::Malformed))]
+#[case::a_leading_space(format!(" {MACHINE_ID}"), Err(MachineIdErrorKind::Malformed))]
+#[case::uppercase(MACHINE_ID.to_uppercase(), Err(MachineIdErrorKind::Malformed))]
+#[case::a_digit_short(MACHINE_ID[..31].to_owned(), Err(MachineIdErrorKind::Malformed))]
+#[case::a_digit_too_many(format!("{MACHINE_ID}0"), Err(MachineIdErrorKind::Malformed))]
+#[case::a_uuid(
+    "01234567-89ab-cdef-0123-456789abcdef".to_owned(),
+    Err(MachineIdErrorKind::Malformed)
+)]
+#[case::a_letter_past_f(format!("{}g", &MACHINE_ID[..31]), Err(MachineIdErrorKind::Malformed))]
+#[case::empty(String::new(), Err(MachineIdErrorKind::Malformed))]
+#[case::uninitialized_with_a_newline(
+    "uninitialized\n".to_owned(),
+    Err(MachineIdErrorKind::Uninitialized)
+)]
+#[case::uninitialized("uninitialized".to_owned(), Err(MachineIdErrorKind::Uninitialized))]
+#[case::all_zeros("0".repeat(32), Err(MachineIdErrorKind::AllZero))]
 fn machine_ids_are_32_lowercase_hex_digits(
     #[case] content: String,
-    #[case] expected: Result<(), &str>,
+    #[case] expected: Result<(), MachineIdErrorKind>,
 ) {
     let parsed = MachineId::from_file_content(content.as_bytes());
     assert_eq!(
         parsed.as_ref().map(|_| ()).map_err(MachineIdError::kind),
         expected
+    );
+}
+
+#[test]
+fn a_machine_id_errors_kinds_keep_their_labels() {
+    assert_text_forms::<MachineIdErrorKind>(&[
+        "machine-id-io",
+        "machine-id-uninitialized",
+        "machine-id-malformed",
+        "machine-id-zero",
+    ]);
+    assert_eq!(
+        "machine-id-nope"
+            .parse::<MachineIdErrorKind>()
+            .map_err(|e| e.to_string()),
+        Err(r#"unknown machine ID error kind "machine-id-nope""#.to_owned())
     );
 }
 
@@ -58,7 +81,7 @@ fn read_machine_id_reads_the_file_and_keeps_io_errors() {
     let id = read_machine_id(&path).expect("valid file");
     assert_eq!(hex::encode(id.bytes()), "4c4c4544003910808054b4c04f4b3232");
     let missing = read_machine_id(&dir.join("absent")).expect_err("no file");
-    assert_eq!(missing.kind(), "machine-id-io");
+    assert_eq!(missing.kind(), MachineIdErrorKind::Io);
     assert!(std::error::Error::source(&missing).is_some());
 }
 
