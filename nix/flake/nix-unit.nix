@@ -42,7 +42,11 @@
             ;
         };
         tests = lib.optionalAttrs (system == "x86_64-linux") {
+          eval-crates = suite ../tests/eval/crates.nix;
+          eval-disabled = suite ../tests/eval/disabled.nix;
           eval-options = suite ../tests/eval/options.nix;
+          eval-pending = suite ../tests/eval/pending.nix;
+          eval-platforms = suite ../tests/eval/platforms.nix;
         };
       };
     };
