@@ -28,9 +28,9 @@ and plots. The root `AGENTS.md` applies; this file adds to it.
   size of the run or the order of draws. `random` is its one implementation, and the golden vectors of
   `tools/link-budget-reference` pin it, so the same seed draws the same run on every build.
 - **Text forms and kinds:** an enum with a text form (a scenario key, a CSV column) derives it with strum and
-  round-trips in a test (`assert_text_forms`). A text form that carries a value (`Aggregation`'s `p(N)`, `Percentile`,
-  `Threshold`, `Bound`) writes `Display` and `FromStr` by hand, with a round-trip test; `Verdict`'s, `CompareVerdict`'s
-  and `Method`'s labels are still written by hand until #890 derives them. An error that reaches logs or metrics has a
-  `…Kind` enum (ADR-216).
+  round-trips in a test (`assert_text_forms`). A text form that carries a value or joins others (e.g. `Aggregation`'s
+  `p(N)`, `Percentile`, `Threshold`, `Bound`, `MetricKind`) writes `Display` and `FromStr` by hand, with a round-trip
+  test; some labels are still written by hand until #890 derives them (e.g. `Verdict`'s, `CompareVerdict`'s,
+  `Method`'s and the sessions' `outcome`). An error that reaches logs or metrics has a `…Kind` enum (ADR-216).
 - **Tests:** other crates' tests build this crate's values with `testing` and take the example scenarios from
   `examples`, both behind `test-util`.

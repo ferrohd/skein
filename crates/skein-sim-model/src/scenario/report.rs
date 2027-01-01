@@ -56,7 +56,7 @@ impl LoadError {
 }
 
 /// The kinds of [`LoadError`]; the text form is the label. Not its discriminants (ADR-216 item 1):
-/// an invalid file is told apart by its inner error, not TOML or values that do not fit, so the
+/// an invalid file is told apart by its inner error (not TOML, or values that do not fit), so the
 /// crate-private `ScenarioError`'s two kinds are variants here and no label is written twice.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
