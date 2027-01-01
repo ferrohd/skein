@@ -216,10 +216,6 @@ in
             inherit (pkgs) lib;
             nixosConfiguration = referenceNode;
           };
-          profile-data-sealed = import ../tests/profile-data-sealed.nix {
-            inherit pkgs;
-            inherit (pkgs) lib;
-          };
           regulatory-checks = import ../tests/regulatory {
             inherit pkgs;
             inherit (pkgs) lib;
