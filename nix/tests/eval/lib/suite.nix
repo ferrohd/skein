@@ -7,8 +7,10 @@
 # for another reason, or does not fail, fails.
 { lib }:
 let
+  # Fragments in order, across lines: a failed assertions' list has one line each.
   pattern =
-    error: lib.concatMapStringsSep ".*" lib.escapeRegex (if lib.isList error then error else [ error ]);
+    error:
+    lib.concatMapStringsSep "[\\s\\S]*" lib.escapeRegex (if lib.isList error then error else [ error ]);
 in
 cases:
 lib.listToAttrs (
