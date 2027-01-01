@@ -96,7 +96,7 @@ fn every_reasons_kind_has_a_text_form() {
         "recorded-differs",
     ]);
     assert_text_forms::<RegdomainReasonKind>(&["read-back-differs"]);
-    assert_text_forms::<SettledKind>(&["runs", "down"]);
+    assert_text_forms::<SettledKind>(&["runs", "down", "link-unread"]);
 }
 
 #[test]

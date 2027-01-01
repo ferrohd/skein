@@ -23,13 +23,14 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   off, TX power, start, and `mesh_nolearn` after the join, so a band never joins at the driver's default power and its
   level is set on an interface that exists and never came up with IPv6; one function, `plan::in_order`, sets that order
   (ADR-193, ADR-196, ADR-210), and `BandAction`'s variants, so `BandActionKind::VARIANTS`, follow it (a test pins them;
-  skein-api checks a body's actions against them). The interface is created where it does not exist, for every card; an
-  interface radiod created and has not started the band on (`Applied::InterfaceCreated`) is its own, so the next start
-  uses it, and no interface is created under a unit that may run a supplicant (read running, or unread): it is stopped
-  first (ADR-196 item 4). The TX power is set before every start, except where the formula's only term is the unread
-  card maximum (05 §6.2, L5; no shipped profile reaches it), and a level on a band radiod has not started is never
-  recorded. A read-back is compared only after the join: before it mac80211 reports none, and a missing reading changes
-  nothing.
+  skein-api checks a body's actions against them). The interface is created where it is read not to exist, for every
+  card; an interface radiod created and has not started the band on (`Applied::InterfaceCreated`) is its own, so the
+  next start uses it, and no interface is created under a unit that may run a supplicant (read running, or unread): it
+  is stopped first (ADR-196 item 4). A band that should run, its link unread, waits with no action, its reason
+  `link-unread` (ADR-217): unread is not absent, and a creation over an interface that exists fails at every trigger.
+  The TX power is set before every start, except where the formula's only term is the unread card maximum (05 §6.2,
+  L5; no shipped profile reaches it), and a level on a band radiod has not started is never recorded. A read-back is
+  compared only after the join: before it mac80211 reports none, and a missing reading changes nothing.
 - IPv6 is turned off on every new interface, on one a band starts on that is not read with it off, and on a band that
   runs whenever it is read on (ADR-180 item 3, ADR-210). A start takes an `Ipv6Off`, which only `observed` mints, from
   IPv6 read off on the interface the link reading names by its index (ADR-180 item 9; a reading of another index, as
@@ -48,9 +49,9 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   `#[non_exhaustive]`), and a band has one action of each kind at most (`plan::in_order`).
 - A `Step` has at most one command, the one its outcome asks for; only the core's constructors make one.
 - The core acts on each band's unit (ADR-196 item 5): a band that should run never settles with its unit read
-  `inactive` or `failed` (it is started again, `unit-stopped`, retried per trigger, ADR-189), and a band whose verdict
-  is down never ends a plan with its unit possibly running (read running, or unread): it is stopped, an unread one at
-  every trigger. A failed unit of a down band runs nothing and is not stopped.
+  `inactive` or `failed` but while its link is unread (it is started again, `unit-stopped`, retried per trigger,
+  ADR-189), and a band whose verdict is down never ends a plan with its unit possibly running (read running, or
+  unread): it is stopped, an unread one at every trigger. A failed unit of a down band runs nothing and is not stopped.
 - A band radiod has no record of starting is recorded as started only when the shell adopted it (`Adopted`, ADR-191):
   with the plan the shell's check passed for and no TX power, so the TX power reconciles. Otherwise an interface it did
   not create is `unrecorded` and starts again. An adoption replaces no record of a start, and one whose own readings

@@ -145,8 +145,9 @@ impl fmt::Display for StopReason {
     doc = "The kind of a [`CreateInterfaceReason`]. The text form is its label."
 )]
 pub enum CreateInterfaceReason {
-    /// The band has no interface, as far as the shell read it, and radiod has no record of making
-    /// one: since radiod started, or since it stopped the band.
+    /// The shell read the band's link with no interface, and radiod has no record of making one:
+    /// since radiod started, or since it stopped the band. An unread link is no reason: the band
+    /// waits for its reading ([`Settled::LinkUnread`], ADR-217).
     #[strum_discriminants(strum(to_string = "not-present"))]
     NotPresent,
     /// radiod made the band's interface, or started the band, and the interface is gone (a
@@ -435,6 +436,11 @@ pub enum Settled {
     /// Its verdict keeps it down, and it is down.
     #[strum_discriminants(strum(to_string = "down"))]
     Down(DownReason),
+    /// It should run, and its link is unread, so the core cannot tell whether its interface
+    /// exists: it waits for the next observation that reads the link (ADR-217), as a creation
+    /// over an interface that exists would fail at every trigger.
+    #[strum_discriminants(strum(to_string = "link-unread"))]
+    LinkUnread,
 }
 
 impl Settled {
@@ -454,7 +460,7 @@ impl fmt::Display for Settled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = self.kind();
         match self {
-            Self::Runs => write!(f, "{kind}"),
+            Self::Runs | Self::LinkUnread => write!(f, "{kind}"),
             Self::Down(reason) => write!(f, "{kind} ({})", reason.kind()),
         }
     }

@@ -13,8 +13,8 @@ use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{self as config, Assessment, BandVerdict, Inputs, Mesh5Plan, Mesh24Plan};
 
 use crate::{
-    BandResult, BandSteps, Coverage, Desired, Ipv6, MeshLink, MeshNolearn, Observed, Plan, Ran,
-    Reading, Readings, UnitState, plan,
+    Applied, BandResult, BandSteps, Coverage, Desired, Ipv6, MeshLink, MeshNolearn, Observed, Plan,
+    Ran, Reading, Readings, UnitState, plan,
 };
 
 /// The index of a band's interface in the tests.
@@ -28,6 +28,16 @@ pub const IPV6_OFF: Reading<Ipv6> = Reading::Known(Ipv6::Off(INTERFACE));
 
 /// IPv6 read on on [`INTERFACE`].
 pub const IPV6_ON: Reading<Ipv6> = Reading::Known(Ipv6::On(INTERFACE));
+
+/// What the shell reads of a band on a fresh node: its link, with no interface, and nothing else.
+/// Its unit unread, it may run (ADR-196 item 4).
+pub const FRESH: Readings = link_and_unit(Reading::Known(MeshLink::NoInterface), Reading::Unknown);
+
+/// What the shell reads of a band that joined: its link, [`INTERFACE`] joined, and nothing else.
+pub const JOINED: Readings = link_and_unit(
+    Reading::Known(MeshLink::Joined(INTERFACE)),
+    Reading::Unknown,
+);
 
 /// What the shell reads of a band's new interface before the band starts: [`INTERFACE`], not
 /// joined, with IPv6 read off on it, and nothing else; a start takes the proof it mints (ADR-180
@@ -69,15 +79,38 @@ pub fn desired(node_toml: &str) -> Desired {
     Desired::from(&assessment(node_toml, PASSPHRASE))
 }
 
-/// What the core knows once radiod has applied `desired` from its start, every action done and
-/// nothing read: its first plan, which gives each band that runs a new interface with IPv6 off,
-/// and its second, which starts the band once IPv6 is read off (ADR-180 item 9).
+/// What the core knows once radiod has applied `desired` from its start, every action done: its
+/// first plan, on each band read [`FRESH`], which gives each band that runs a new interface with
+/// IPv6 off, and its second, which starts the band once IPv6 is read off (ADR-180 item 9). Then
+/// the shell read each band it started [`JOINED`] and each other [`FRESH`], and nothing else.
 #[must_use]
 pub fn applied(desired: &Desired) -> Observed {
-    let mut observed = Observed::at_start();
+    let mut observed = read_at_start(fresh());
     ran_all(plan(desired, &observed, start())).record(&mut observed);
     observed.read(PerBand::new(READY_TO_START, READY_TO_START));
     ran_all(plan(desired, &observed, start())).record(&mut observed);
+    let read = PerBand::new(
+        read_as_left(observed.mesh24().applied()),
+        read_as_left(observed.mesh5().applied()),
+    );
+    observed.read(read);
+    observed
+}
+
+/// What the shell reads of a band radiod left as `applied` says: [`JOINED`] if it started it,
+/// [`FRESH`] otherwise.
+const fn read_as_left<P>(applied: &Applied<P>) -> Readings {
+    match applied {
+        Applied::Started { .. } => JOINED,
+        Applied::Stopped | Applied::InterfaceCreated => FRESH,
+    }
+}
+
+/// What the core knows at radiod's start once the shell read `readings` of each band.
+#[must_use]
+pub fn read_at_start(readings: PerBand<Readings>) -> Observed {
+    let mut observed = Observed::at_start();
+    observed.read(readings);
     observed
 }
 
@@ -147,6 +180,12 @@ pub fn joined_at(level: u8) -> Readings {
 #[must_use]
 pub const fn unread() -> PerBand<Readings> {
     PerBand::new(Readings::UNKNOWN, Readings::UNKNOWN)
+}
+
+/// The shell read each band [`FRESH`]: no interface, and nothing else.
+#[must_use]
+pub const fn fresh() -> PerBand<Readings> {
+    PerBand::new(FRESH, FRESH)
 }
 
 /// The report of `plan`'s run with each band's `mesh24` and `mesh5` result, after which the shell

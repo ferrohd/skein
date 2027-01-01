@@ -396,6 +396,11 @@ fn actions(actions: &[Action]) -> Actions {
 
 #[rstest]
 #[case::settled(BandSteps::Settled(SettledKind::Down), json!({"settled": "down"}))]
+// ADR-217: a band that waits for its link's reading.
+#[case::link_unread(
+    BandSteps::Settled(SettledKind::LinkUnread),
+    json!({"settled": "link-unread"})
+)]
 #[case::actions(
     BandSteps::Act(actions(&[
         Action::SetTxPower(TxPowerReasonKind::BeforeStart),
@@ -545,12 +550,12 @@ fn every_kind_of_action_runs_after_those_before_it_alone() {
     }
 }
 
-/// What radiod's core plans first for a `ground` node of which the shell read nothing: every band
-/// acts. Its status, after that step.
+/// What radiod's core plans first for a `ground` node of which the shell read each band's link,
+/// with no interface, and nothing else: every band acts. Its status, after that step.
 fn a_ground_nodes_first_plan() -> (Step, skein_radio_core::Status) {
     let t0 = core_testing::start();
     let (mut core, _observe) = RadioCore::start(core_testing::desired(core_testing::GROUND), t0);
-    let step = core.handle(Input::Observed(core_testing::unread().into()), t0);
+    let step = core.handle(Input::Observed(core_testing::fresh().into()), t0);
     (step, core.status())
 }
 

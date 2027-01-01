@@ -17,7 +17,9 @@
 //! ([`Ipv6Off`], ADR-180 item 9), so it comes a trigger after the write, never in
 //! its plan, and the interface never comes up with IPv6. No interface is created under a
 //! `wpa_supplicant@` unit that may run, which would bring it up and join first: the unit is
-//! stopped before unless it is read stopped, `inactive` or `failed` (ADR-196 item 4). One
+//! stopped before unless it is read stopped, `inactive` or `failed` (ADR-196 item 4). Nor is one
+//! created while the band's link is unread, which says nothing of whether it exists: a band that
+//! should run waits for the reading with no action, its reason `link-unread` (ADR-217). One
 //! function, `in_order`, sets that order. A failed TX power leaves its band unstarted: the shell
 //! runs none of a band's actions after one that fails.
 //!
@@ -380,19 +382,26 @@ impl fmt::Display for Plan {
 /// decision reads before DFS (S3.06). Each band is planned alone (B16).
 ///
 /// # Examples
-/// A provisioned `ground` node that radiod has applied nothing to, and of which nothing is read,
-/// stops each band's unit, which may run (ADR-196 item 4), creates its interface and turns IPv6
-/// off on it (ADR-180 item 3, ADR-210). Its TX power and its start come a trigger later, once
-/// IPv6 is read off on the interface (item 9, ADR-193); its cards' coverage class is unread, so
-/// it is not set.
+/// A provisioned `ground` node that radiod has applied nothing to waits while its bands' links are
+/// unread (ADR-217). Once the shell read each link with no interface, and nothing else, it stops
+/// each band's unit, which may run (ADR-196 item 4), creates its interface and turns IPv6 off on
+/// it (ADR-180 item 3, ADR-210). Its TX power and its start come a trigger later, once IPv6 is
+/// read off on the interface (item 9, ADR-193); its cards' coverage class is unread, so it is not
+/// set.
 ///
 /// ```
 /// use skein_radio_core::testing::{self, GROUND};
 /// use skein_radio_core::{Observed, plan};
 ///
-/// let plan = plan(&testing::desired(GROUND), &Observed::at_start(), testing::start());
+/// let desired = testing::desired(GROUND);
+/// let plan_of = |observed: &Observed| plan(&desired, observed, testing::start()).to_string();
 /// assert_eq!(
-///     plan.to_string(),
+///     plan_of(&Observed::at_start()),
+///     "mesh24: nothing to do: link-unread\n\
+///      mesh5: nothing to do: link-unread\n",
+/// );
+/// assert_eq!(
+///     plan_of(&testing::read_at_start(testing::fresh())),
 ///     "mesh24: stop: unit-may-run (unread)\n\
 ///      mesh24: create-interface: not-present\n\
 ///      mesh24: ipv6-off: new-interface\n\
@@ -463,13 +472,19 @@ enum Lifecycle {
     },
 }
 
-/// A band that should run with `plan`.
+/// A band that should run with `plan`; while its link is unread, it waits (ADR-217).
 fn run_steps<R: BandRules>(
     plan: &config::Plan<R>,
     observed: &ObservedBand<config::Plan<R>>,
 ) -> BandSteps<config::Plan<R>> {
     let readings = *observed.readings();
-    let interface_gone = readings.link == Reading::Known(MeshLink::NoInterface);
+    // ADR-217: unread is unknown, not absent. The band waits for its link's reading, with no
+    // action: a creation over an interface that exists fails at every trigger (ADR-189), and the
+    // stop of a unit that may run comes only before a creation (ADR-196 item 4).
+    let Reading::Known(link) = readings.link else {
+        return BandSteps::Settled(Settled::LinkUnread);
+    };
+    let interface_gone = link == MeshLink::NoInterface;
     // ADR-196 item 4: no interface is created under a unit that may run a supplicant, whatever
     // the record says. Its unit survives a driver reload and radiod's restarts, and would bring
     // the new interface up and join at the driver's default power before its TX power is set.
@@ -478,11 +493,13 @@ fn run_steps<R: BandRules>(
         create,
     };
     let lifecycle = match observed.applied() {
-        Applied::Stopped if readings.has_interface() => Lifecycle::NewInterface {
-            stop: Some(StopReason::Unrecorded),
-            create: CreateInterfaceReason::AfterStop,
+        Applied::Stopped => match link {
+            MeshLink::NoInterface => on_new_interface(CreateInterfaceReason::NotPresent),
+            MeshLink::NotJoined(_) | MeshLink::Joined(_) => Lifecycle::NewInterface {
+                stop: Some(StopReason::Unrecorded),
+                create: CreateInterfaceReason::AfterStop,
+            },
         },
-        Applied::Stopped => on_new_interface(CreateInterfaceReason::NotPresent),
         Applied::InterfaceCreated if interface_gone => {
             on_new_interface(CreateInterfaceReason::Gone)
         }
