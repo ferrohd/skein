@@ -5,7 +5,7 @@
 
 use std::os::fd::BorrowedFd;
 
-use skein_common::radio::Band;
+use skein_common::radio::{Band, IfName};
 use skein_common::testing::if_index;
 
 use super::*;
@@ -41,7 +41,7 @@ fn every_public_future_is_send(
     is_send(&nl80211::station_dump(handle, mesh24));
     is_send(&nl80211::wiphy_dump(handle, wiphy));
     is_send(&nl80211::move_wiphy(handle, wiphy, netns));
-    is_send(&route::link_index(route, "bat0"));
+    is_send(&route::link_index(route, IfName::new("bat0")));
     is_send(&generic.close());
     is_send(&rtnl.close());
 }

@@ -57,7 +57,7 @@ pub use lock::LockError;
 pub use memory::{AccountError, MemoryError, MemoryFileError};
 pub use metrics::{MetricsError, OpenError};
 pub use node_system::{NodeSystem, NodeSystemError};
-pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
+pub use plan::{EudVeth, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
 pub use ports::{
     ContainerError, EnterError, FileAction, FileError, LinkError, MediumError, MediumLeftover,
     Misplaced, NetnsError, NotHeld, PortError, RadarError, RadioError, ThreadError,

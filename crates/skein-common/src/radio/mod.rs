@@ -5,13 +5,14 @@
 //! ADR-190 item 1): the bands ([`Band`], [`PerBand`]) and the mounting ([`Mounting`]); the
 //! profile names and regulatory domains ([`ProfileName`], [`Regdomain`]); the TX power levels
 //! mac80211 sets ([`TxLevel`]); the coverage class of a card ([`CoverageClass`]); a network
-//! interface's index ([`IfIndex`]); frequencies and channels ([`Khz`], [`FreqRange`], [`Channel24`],
-//! [`Channel5`], [`Pair40`]); what the kernel reports of a mesh interface and its peers
-//! ([`Width`], [`Signal`], [`PeerLink`], [`Throughput`], [`Bitrate`]); and the multicast groups
-//! and ports of 04 §9 ([`groups`]).
+//! interface's index and name ([`IfIndex`], [`IfName`]); frequencies and channels ([`Khz`],
+//! [`FreqRange`], [`Channel24`], [`Channel5`], [`Pair40`]); what the kernel reports of a mesh
+//! interface and its peers ([`Width`], [`Signal`], [`PeerLink`], [`Throughput`], [`Bitrate`]); and
+//! the multicast groups and ports of 04 §9 ([`groups`]).
 //!
-//! It builds on no module of skein-common but `name` and `units`: the regulatory profiles, the TX
-//! power formula and the node configuration take its types, not it theirs.
+//! It builds on no module of skein-common but `name`, `units` and `error`'s `HasKind`: the
+//! regulatory profiles, the TX power formula and the node configuration take its types, not it
+//! theirs.
 
 use std::fmt;
 use std::num::{NonZeroU32, TryFromIntError};
@@ -26,9 +27,11 @@ use crate::units::{Dbm, Metres};
 
 mod freq;
 pub mod groups;
+mod ifname;
 mod rate;
 
 pub use freq::{Channel5, Channel24, ChannelError, FreqRange, Khz, Pair40, PairError};
+pub use ifname::{IfName, IfNameError, IfNameErrorKind};
 pub use rate::{Bitrate, Mbps, Throughput};
 
 /// Hundredths of a dBm (mBm) per dBm.
