@@ -191,7 +191,12 @@ fn shown<M: PlanMesh>(a: &Assessment<M>) -> Shown {
                 mesh_name: config.mesh_name().cloned(),
                 sections: Section::VARIANTS
                     .iter()
-                    .map(|&section| config.node_settings().section(section).cloned())
+                    .map(|&section| {
+                        config
+                            .node_settings()
+                            .section::<Table>(section)
+                            .expect("a table")
+                    })
                     .collect(),
             })
             .map_err(ConfigError::kind),
@@ -1043,12 +1048,15 @@ fn service_sections_merge_deeply_and_overrides_win() {
     );
     let a = assess_all(&defaults, Some(&node), Some(PASSPHRASE), PROFILES_JSON);
     let config = a.config().expect("readable");
-    let cot = config.node_settings().section(Section::Cot).expect("cot");
+    let section = |section| {
+        config
+            .node_settings()
+            .section::<Table>(section)
+            .expect("a table")
+    };
+    let cot = section(Section::Cot).expect("cot");
     assert_eq!(cot["format"].as_str(), Some("xml"));
-    let gateway = config
-        .node_settings()
-        .section(Section::Gateway)
-        .expect("gateway");
+    let gateway = section(Section::Gateway).expect("gateway");
     assert_eq!(
         gateway["bandwidth"].as_str(),
         Some("10mbit/10mbit"),
@@ -1061,10 +1069,7 @@ fn service_sections_merge_deeply_and_overrides_win() {
     );
     assert_eq!(gateway["nested"]["keep"].as_integer(), Some(1));
     assert_eq!(gateway["nested"]["change"].as_integer(), Some(2));
-    assert!(
-        config.node_settings().section(Section::Ptt).is_none(),
-        "in neither file"
-    );
+    assert!(section(Section::Ptt).is_none(), "in neither file");
 }
 
 #[rstest]

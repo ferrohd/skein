@@ -73,12 +73,18 @@ fn a_node_toml_tells_its_mounting_and_sections() {
     )
     .expect("valid");
     assert_eq!(toml.mounting(), Some(Mounting::Uas));
-    let gateway = toml.section(Section::Gateway).expect("gateway section");
+    let gateway: toml::Table = toml
+        .section(Section::Gateway)
+        .expect("a table")
+        .expect("gateway section");
     assert_eq!(
         gateway.get("uplink_enabled"),
         Some(&toml::Value::Boolean(true))
     );
-    assert_eq!(toml.section(Section::Cot), None);
+    assert_eq!(
+        toml.section::<toml::Table>(Section::Cot).expect("a table"),
+        None
+    );
     let empty = NodeToml::parse(String::new()).expect("valid");
     assert_eq!(empty.mounting(), None);
     assert_eq!(

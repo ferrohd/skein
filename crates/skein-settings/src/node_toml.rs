@@ -6,10 +6,11 @@
 
 use std::ops::Range;
 
+use serde::de::DeserializeOwned;
 use skein_common::radio::Mounting;
 use thiserror::Error;
-use toml::Table;
 
+use super::SectionError;
 use super::files::{NodeFile, Section, ServiceSections};
 
 /// A `node.toml` that the node's parser accepts: known sections and keys, values of the right type
@@ -51,10 +52,16 @@ impl NodeToml {
         self.mounting
     }
 
-    /// A service section as the file has it, if it has one; typed by the service that owns it.
-    #[must_use]
-    pub const fn section(&self, section: Section) -> Option<&Table> {
-        self.sections.get(section)
+    /// A service section as the file has it, if it has one, as `T`: as
+    /// [`NodeSettings::section`](super::NodeSettings::section) reads the merged one.
+    ///
+    /// # Errors
+    /// [`SectionError`] if the section is not a `T`.
+    pub fn section<T: DeserializeOwned>(
+        &self,
+        section: Section,
+    ) -> Result<Option<T>, SectionError> {
+        self.sections.typed(section)
     }
 }
 

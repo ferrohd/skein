@@ -130,13 +130,22 @@ impl NodeSettings {
 const GATEWAY: &str = "gateway";
 const UPLINK_ENABLED: &str = "uplink_enabled";
 
-/// Whether `node_toml` sets `gateway.uplink_enabled = true`.
+/// `[gateway]`'s switch, the one key of it the scenario reads (07 §9); the rest is the gateway
+/// task's (S6.02).
+#[derive(serde::Deserialize)]
+struct GatewaySwitch {
+    #[serde(default)]
+    uplink_enabled: bool,
+}
+
+/// Whether `node_toml` sets `gateway.uplink_enabled = true`: a scenario's settings are checked to
+/// set it `true` or `false` when they load ([`Settings`]'s `TryFrom`), so any other value is none.
 pub(super) fn uplink_enabled(node_toml: &NodeToml) -> bool {
     node_toml
-        .section(Section::Gateway)
-        .and_then(|gateway| gateway.get(UPLINK_ENABLED))
-        .and_then(Value::as_bool)
-        == Some(true)
+        .section::<GatewaySwitch>(Section::Gateway)
+        .ok()
+        .flatten()
+        .is_some_and(|gateway| gateway.uplink_enabled)
 }
 
 fn node_section(table: &Table) -> Option<&Table> {

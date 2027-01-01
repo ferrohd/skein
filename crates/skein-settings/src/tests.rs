@@ -8,9 +8,12 @@
 use std::path::Path;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use skein_common::error::HasKind;
+use skein_common::radio::PerBand;
 use skein_common::testing::assert_text_forms;
 use strum::VariantArray;
+use toml::Table;
 
 use super::*;
 
@@ -204,4 +207,126 @@ fn settings_error_kinds_print_as_their_labels_and_parse_back() {
         "config-value-missing",
         "config-io",
     ]);
+}
+
+/// `DEFAULTS_TOML` with `[radio.<band>] enabled` set to `enabled` on each band, edited as a table
+/// and written back, so every value is parsed whatever the fixture's own.
+fn defaults_with_switches(enabled: PerBand<bool>) -> String {
+    let mut defaults: Table = crate::fixtures::DEFAULTS_TOML
+        .parse()
+        .expect("the fixture is TOML");
+    for band in Band::VARIANTS {
+        let section = defaults
+            .get_mut("radio")
+            .and_then(toml::Value::as_table_mut)
+            .and_then(|radio| radio.get_mut(&band.to_string()))
+            .and_then(toml::Value::as_table_mut)
+            .expect("the fixture sets each band");
+        section.insert("enabled".to_owned(), toml::Value::Boolean(enabled[*band]));
+    }
+    toml::to_string(&defaults).expect("a table writes as TOML")
+}
+
+/// ADR-077: `defaults.toml`'s `enabled` is the band's switch, each band's its own: the band under
+/// test takes one value and the other band the other one.
+#[rstest]
+fn a_bands_enabled_is_its_switch(
+    #[values(Band::Mesh24, Band::Mesh5)] band: Band,
+    #[values((true, BandSwitch::Enabled), (false, BandSwitch::Disabled))] entry: (bool, BandSwitch),
+) {
+    let (enabled, switch) = entry;
+    let other = match switch {
+        BandSwitch::Enabled => BandSwitch::Disabled,
+        BandSwitch::Disabled => BandSwitch::Enabled,
+    };
+    let values = PerBand::from_fn(|b| if b == band { enabled } else { !enabled });
+    let settings = parse(&defaults_with_switches(values), None).expect("the settings parse");
+    let switches = PerBand::from_fn(|b| settings.radio(b).expect("every value set").switch());
+    let expected = PerBand::from_fn(|b| if b == band { switch } else { other });
+    assert_eq!(switches, expected);
+}
+
+/// `[cot]` as a service types it (S4): its own keys, no other crate's.
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct Cot {
+    format: String,
+}
+
+/// The reference node's settings, `node.toml` setting `[cot] format`.
+fn settings_with_cot() -> NodeSettings {
+    parse(
+        crate::fixtures::DEFAULTS_TOML,
+        Some("[cot]\nformat = \"xml\"\n"),
+    )
+    .expect("the settings parse")
+}
+
+/// ADR-076 item 7: a service reads its section as its own type, the two files merged.
+#[test]
+fn a_service_reads_its_section_as_its_type() {
+    assert_eq!(
+        settings_with_cot()
+            .section::<Cot>(Section::Cot)
+            .expect("a cot section"),
+        Some(Cot {
+            format: "xml".to_owned()
+        })
+    );
+}
+
+/// ADR-076 item 7: a section stays a raw table until its service types it, so a service with no
+/// type yet reads it as one.
+#[test]
+fn a_service_reads_its_section_as_a_table_while_untyped() {
+    let gateway: Option<Table> = settings_with_cot()
+        .section(Section::Gateway)
+        .expect("a table");
+    assert_eq!(
+        gateway.and_then(|gateway| gateway.get("uplink_enabled").cloned()),
+        Some(toml::Value::Boolean(false))
+    );
+}
+
+#[test]
+fn a_section_in_neither_file_is_none() {
+    assert_eq!(
+        settings_with_cot()
+            .section::<Cot>(Section::Ptt)
+            .expect("none"),
+        None
+    );
+}
+
+#[test]
+fn a_section_of_another_shape_names_itself() {
+    let error = settings_with_cot()
+        .section::<Cot>(Section::Video)
+        .expect_err("[video] has no format");
+    assert_eq!(
+        (error.section(), error.to_string()),
+        (Section::Video, "[video] is not valid".to_owned())
+    );
+    assert!(error.message().contains("format"), "{}", error.message());
+}
+
+/// The parser's error behind `SettingsError::Defaults` reads as it did when the variant held it:
+/// the same message, position and text, and a chain of the same depth (ADR-190 item 8).
+#[test]
+fn defaults_tomls_error_keeps_the_parsers_message_and_position() {
+    let text = "[node]\nprofile = 7\n";
+    let parser = files::DefaultsFile::parse(text).expect_err("not a profile name");
+    let Err(SettingsError::Defaults(cause)) = parse(text, None) else {
+        panic!("defaults.toml is not valid");
+    };
+    assert_eq!(
+        (cause.message(), cause.span(), cause.to_string()),
+        (parser.message(), parser.span(), parser.to_string())
+    );
+    let error = SettingsError::Defaults(cause);
+    let cause = std::error::Error::source(&error);
+    assert_eq!(cause.map(ToString::to_string), Some(parser.to_string()));
+    assert!(
+        cause.and_then(std::error::Error::source).is_none(),
+        "the wrapper adds no link"
+    );
 }

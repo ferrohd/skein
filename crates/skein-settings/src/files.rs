@@ -20,6 +20,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use toml::{Table, Value};
 
 use super::table;
+use super::{BandSwitch, SectionError};
 
 /// `[node]` in either file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -147,6 +148,20 @@ impl ServiceSections {
         }
     }
 
+    /// `section` as its service's type `T`, if either file has it.
+    pub(super) fn typed<T: DeserializeOwned>(
+        &self,
+        section: Section,
+    ) -> Result<Option<T>, SectionError> {
+        self.get(section)
+            .map(|table| {
+                Value::Table(table.clone())
+                    .try_into()
+                    .map_err(|source| SectionError::new(section, source))
+            })
+            .transpose()
+    }
+
     fn merge(defaults: Self, overrides: Self) -> Self {
         Self {
             cot: merge_section(defaults.cot, overrides.cot),
@@ -170,7 +185,8 @@ fn merge_section(defaults: Option<Table>, overrides: Option<Table>) -> Option<Ta
 
 /// `base` with `overrides` merged in, key by key, as `node.toml` overrides `defaults.toml`: where
 /// both have a table, the two merge the same way; any other value of `overrides`, an array
-/// included, replaces `base`'s as a whole.
+/// included, replaces `base`'s as a whole. Public, on toml's tables, for the simulator, whose
+/// scenario settings merge the same way (ADR-091 item 2): one definition of the merge.
 #[must_use]
 pub fn merge_tables(mut base: Table, overrides: Table) -> Table {
     for (key, value) in overrides {
@@ -255,7 +271,7 @@ impl<B, M> File<B, M> {
 /// One band after the merge; every value may still be missing.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct MergedBand {
-    pub(super) enabled: Option<bool>,
+    pub(super) switch: Option<BandSwitch>,
     pub(super) antenna_gain_dbi: Option<Dbi>,
     pub(super) feed_loss_db: Option<Db>,
     pub(super) tx_power_dbm: Option<Dbm>,
@@ -280,7 +296,7 @@ impl Merged {
         let radio = PerBand::from_fn(|band| {
             let (d, o) = (d_radio[band], o_radio[band]);
             MergedBand {
-                enabled: d.enabled,
+                switch: d.enabled.map(BandSwitch::of_enabled),
                 antenna_gain_dbi: o.antenna_gain_dbi.or(d.antenna_gain_dbi),
                 feed_loss_db: o.feed_loss_db.or(d.feed_loss_db),
                 tx_power_dbm: o.tx_power_dbm.or(d.tx_power_dbm),
