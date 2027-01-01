@@ -67,7 +67,7 @@ pub struct State {
     /// radiod read, whatever they hold. `None` while there is no `node.toml` (a fresh node, or after
     /// a factory reset, ADR-079), when `POST /apply` sends `If-None-Match: *` instead (RFC 9110
     /// §13.1.2), or while it cannot be read, as `desired` then says; S3.01w decides what `/apply`
-    /// accepts then.
+    /// accepts then, telling the two apart by skein-config's `NodeFile` (#950).
     #[serde(deserialize_with = "crate::nullable::deserialize")]
     pub revision: Option<Revision>,
     /// The desired state: the configuration radiod plans from, and what it lets each band do.
