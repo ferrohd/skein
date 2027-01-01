@@ -9,10 +9,12 @@
 //! - each route file the scenario names, as it was read, at its path within the scenario's
 //!   directory, so the scenario runs again from this one;
 //! - `run.toml`: the run's scenario, seed, size and duration, skein-sim's version, what it ran on
-//!   ([`provenance`](crate::provenance), ADR-135), when its t = 0 was (UTC), and how it ended (and
-//!   when, if it was stopped); the last three are added when they happen;
+//!   ([`provenance`](crate::provenance), ADR-135), when its t = 0 was (UTC) with how long its
+//!   testbed and each container took to come up (ADR-223), and how it ended (and when, if it was
+//!   stopped); the last three are added when they happen;
 //! - `flows/<name>.csv`: each flow's rows (ADR-110);
-//! - `metrics/*.csv`: every node's state each second (ADR-111);
+//! - `metrics/*.csv`: every node's state each second (ADR-111), its container's memory and
+//!   simhost's (ADR-223);
 //! - `events.csv`: the events as played (ADR-111);
 //! - `report/`: the run's report (ADR-127, ADR-135), once it ended: `asserts.csv`, each assert's
 //!   verdicts, and `report.md` with each assert's plot in `plots/`.
@@ -30,7 +32,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use skein_common::identity::NodeId;
 use skein_sim_model::comparison::CompareName;
 use skein_sim_model::scenario::{
     AssertName, NodeCount, NodeCountError, RouteFile, Run, Scenario, ScenarioName,
@@ -93,6 +96,9 @@ struct RunRecord {
     /// The run's t = 0 (ADR-105), RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start: Option<Timestamp>,
+    /// How long its testbed and each container took to come up (ADR-223), recorded with its t = 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    setup: Option<SetupRecord>,
     /// How it ended: `elapsed`, `stopped` or its failure's kind ([`RunDir::record_end`]). Text,
     /// as it is read back: a failure's kind is any error's label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +145,64 @@ impl ProvenanceRecord {
         })
         .ok()?;
         (self.known.is_empty() && self.unknown.is_empty()).then_some(provenance)
+    }
+}
+
+/// How long a run's testbed took to come up, and each node's container (ADR-223), which `run.toml`
+/// records with its t = 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Setup {
+    /// From the setup's start, the medium's, until the testbed was up.
+    pub(crate) took: Duration,
+    /// Each node's container, from the start of the boots, which start together (ADR-098), until
+    /// its start job ended: what the template's start timeout bounds.
+    pub(crate) boots: BTreeMap<NodeId, Duration>,
+}
+
+/// What `run.toml` holds of a run's [`Setup`], in whole milliseconds, those below each time, as
+/// `events.csv`'s `took_ms` (ADR-111): a table, and each node's boot in a table of its own, by node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupRecord {
+    took_ms: u64,
+    boot_ms: BTreeMap<NodeKey, u64>,
+}
+
+impl SetupRecord {
+    fn of(setup: &Setup) -> Self {
+        Self {
+            took_ms: millis(setup.took),
+            boot_ms: setup
+                .boots
+                .iter()
+                .map(|(&node, &boot)| (NodeKey(node), millis(boot)))
+                .collect(),
+        }
+    }
+}
+
+/// `duration` in whole milliseconds, those below it; `u64::MAX` beyond.
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A node as a key of `run.toml`: its ID's text, as a TOML key is, in the nodes' order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct NodeKey(NodeId);
+
+impl Serialize for NodeKey {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for NodeKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse::<i64>()
+            .map_err(serde::de::Error::custom)
+            .and_then(|n| NodeId::try_from(n).map_err(serde::de::Error::custom))
+            .map(Self)
     }
 }
 
@@ -247,6 +311,7 @@ impl RunDir {
             skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
             provenance: None,
             start: None,
+            setup: None,
             ending: None,
             stopped_s: None,
         })?;
@@ -349,13 +414,15 @@ impl RunDir {
         self.write(&record)
     }
 
-    /// Records the run's t = 0, `start`, in `run.toml`.
+    /// Records the run's t = 0, `start`, in `run.toml`, with how long its testbed and each
+    /// container took to come up, `setup`.
     ///
     /// # Errors
     /// [`OutputError`] if `run.toml` cannot be read or written.
-    pub(crate) fn record_start(&self, start: Timestamp) -> Result<(), OutputError> {
+    pub(crate) fn record_start(&self, start: Timestamp, setup: &Setup) -> Result<(), OutputError> {
         let mut record = self.read()?;
         record.start = Some(start);
+        record.setup = Some(SetupRecord::of(setup));
         self.write(&record)
     }
 

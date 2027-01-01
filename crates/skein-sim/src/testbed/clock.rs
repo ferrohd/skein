@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The run's clock as the recorders read it: tokio's, from the run's t = 0 each is given, and the
-//! ticks of their periodic work.
+//! ticks of their periodic work; the setup times its steps by it too (ADR-223).
 
 use std::time::Duration;
 
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
-/// The run's time now: the time since its t = 0, `start`.
+/// The run's time now: the time since its t = 0, `start`; or since any other instant, as a step's
+/// start.
 pub(super) fn since(start: Instant) -> Duration {
     Instant::now().saturating_duration_since(start)
 }

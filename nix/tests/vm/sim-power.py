@@ -14,7 +14,9 @@ logged it:
 A node on again has new radios, so its mesh5 joins only after a CAC of its own: nodes share no DFS state (ADR-109), and
 the new wiphy inherits nothing from its neighbours, which hold the channel available.
 The run's events.csv gives each power event the times its journal line gives (ADR-111), and the metrics have no
-interfaces of node 7 while it is off.
+interfaces of node 7 while it is off. Its memory.csv holds every node's container from t = 0, read from its cgroup, and
+none of node 7's while its container is stopped; simhost.csv holds simhost's memory each second; run.toml holds the
+setup's time and each container's boot as the `testbed up` line gives them (ADR-223).
 No mesh interface leaves its channel or stops beaconing while its node is on the air (#388): a node's own interface
 taken out of its mesh by another node's released netlink socket (ADR-160) was deaf to its peers, which kept it as a
 peer, and the test passed. A mesh5 interface is judged from its join, not through its CAC (#752). The same check runs
@@ -27,11 +29,13 @@ out), guest_files (guest_files.py, which reads a file or a long output whole), p
 kind, node).
 """
 
+import itertools
 import math
 import re
 import runpy
 import shlex
-from collections import Counter
+import tomllib
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
@@ -389,6 +393,43 @@ with subtest("events.csv: each power event's row has its journal line's times; n
     sampled = [float(r["t_s"]) for r in rows(f"{run}/metrics/interfaces.csv") if r["node"] == "7"]
     assert not [t for t in sampled if off + 5 <= t < 90], sampled
     assert [t for t in sampled if t >= on], sampled
+
+with subtest("memory.csv: each node's container from t = 0, node 7's not while stopped; simhost.csv each second"):
+    run = run_dir()
+    played = {(r["kind"], r["node"]): r for r in rows(f"{run}/events.csv")}
+    sampled: dict[int, list[float]] = defaultdict(list)
+    for row in rows(f"{run}/metrics/memory.csv"):
+        sampled[int(row["node"])].append(float(row["t_s"]))
+        # What the kernel says of each file (cgroup-v2.rst): shmem is part of file, and the peak, read after current,
+        # is at least what current was.
+        assert int(row["shmem_bytes"]) <= int(row["file_bytes"]), row
+        assert 0 < int(row["current_bytes"]) <= int(row["peak_bytes"]), row
+        assert int(row["anon_bytes"]) > 0 and int(row["kernel_bytes"]) > 0, row
+    assert sorted(sampled) == list(NODES), sorted(sampled)
+    assert all(times[0] < 1.0 for times in sampled.values()), {node: times[:2] for node, times in sampled.items()}
+    # The crash is done once node 7's container is killed and stopped, which removes its cgroup; the node_up at 90 s
+    # makes its radios before it boots it again.
+    crash = played[("crash", "7")]
+    stopped = float(crash["t_s"]) + int(crash["took_ms"]) / 1000
+    assert not [t for t in sampled[7] if stopped + 1 <= t < 90], sampled[7]
+    assert [t for t in sampled[7] if t >= float(played[("node_up", "7")]["on_s"])], sampled[7]
+    host = rows(f"{run}/metrics/simhost.csv")
+    total_kib = machine.succeed("awk '$1 == \"MemTotal:\" { print $2 }' /proc/meminfo")
+    assert {int(r["mem_total_bytes"]) for r in host} == {int(total_kib) * 1024}, (host[0], total_kib)
+    assert all(0 < int(r["mem_available_bytes"]) < int(r["mem_total_bytes"]) for r in host), host[0]
+    times = [float(r["t_s"]) for r in host]
+    # A read each second from t = 0: none missed, none twice (a late one puts the next off, never brings it on).
+    assert times[0] < 1.0 and all(0.9 < b - a < 2.0 for a, b in itertools.pairwise(times)), times
+
+with subtest("run.toml: the setup's time and each container's boot, as the 'testbed up' line gives them"):
+    setup = tomllib.loads(guest_files["text"](machine, f"{run_dir()}/run.toml"))["setup"]
+    boots = {int(node): ms for node, ms in setup["boot_ms"].items()}
+    assert sorted(boots) == list(NODES), setup
+    line = logged(r"testbed up ")
+    took, slowest = (re.search(rf"\b{field}=(\d+)", line) for field in ("took_ms", "slowest_boot_ms"))
+    assert took and int(took.group(1)) == setup["took_ms"], (line, setup)
+    assert slowest and int(slowest.group(1)) == max(boots.values()), (line, setup)
+    assert 0 < max(boots.values()) <= setup["took_ms"], setup
 
 with subtest("no mesh interface left its channel or stopped beaconing while its node was on the air (#388)"):
     # A mesh5 interface is judged from its join (#752), so each join must have been read: every node's mesh5 joined in

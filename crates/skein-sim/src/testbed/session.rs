@@ -10,7 +10,7 @@
 //! its metrics fail (ADR-111). Then it stops the announcements, the traffic and the metrics, whose
 //! sockets are in the testbed's namespaces, closes the run's `events.csv`, and removes the
 //! testbed. The hold's start is the run's t = 0 (ADR-105), which the session records in the run's
-//! `run.toml`, in UTC.
+//! `run.toml`, in UTC, with how long the testbed and each container took to come up (ADR-223).
 //! `skein-sim clean` removes the leftovers alone.
 //!
 //! Each phase of a run runs in a span of its own: `clean`, `up`, then `hold` from t = 0 until the
@@ -42,6 +42,7 @@ use super::lifecycle::{self, CleanFailed, Leftovers, Ports, SetupFailed, Teardow
 use super::links::Rtnl;
 use super::lock::{LOCK_FILE, LockError, RunLock};
 use super::medium::{WMEDIUMD_CONFIG, WMEDIUMD_SOCKET, Wmediumd};
+use super::memory::{Cgroups, MACHINE_SLICE, MEMINFO, ThreadedMemory};
 use super::metrics::ThreadedMetrics;
 use super::netns::{NETNS_DIR, NetnsFiles};
 use super::node_system::{NODE_SYSTEM, NodeSystem, NodeSystemError};
@@ -74,11 +75,15 @@ pub struct Paths {
     pub debugfs: PathBuf,
     /// The socket wmediumd sends its frame records to.
     pub wmediumd_frames: PathBuf,
+    /// The slice of the containers' cgroups, which hold their memory.
+    pub machine_slice: PathBuf,
+    /// simhost's memory.
+    pub meminfo: PathBuf,
 }
 
 impl Paths {
     /// simhost's: `LOCK_FILE`, `NETNS_DIR`, `WMEDIUMD_CONFIG`, `WMEDIUMD_SOCKET`, `NODE_SYSTEM`,
-    /// `ContainerPaths::simhost`, `DEBUGFS` and `WMEDIUMD_FRAMES`.
+    /// `ContainerPaths::simhost`, `DEBUGFS`, `WMEDIUMD_FRAMES`, `MACHINE_SLICE` and `MEMINFO`.
     #[must_use]
     pub fn simhost() -> Self {
         Self {
@@ -90,6 +95,8 @@ impl Paths {
             containers: ContainerPaths::simhost(),
             debugfs: PathBuf::from(DEBUGFS),
             wmediumd_frames: PathBuf::from(WMEDIUMD_FRAMES),
+            machine_slice: PathBuf::from(MACHINE_SLICE),
+            meminfo: PathBuf::from(MEMINFO),
         }
     }
 }
@@ -232,7 +239,8 @@ pub(crate) async fn drive<P: PortSet, T: Recorder>(
     let holding = info_span!("hold");
     // Started in the hold's span, the recorders' threads too, which a start may spawn at once.
     let started = async {
-        dir.record_start(start_utc).map_err(PlayError::Start)?;
+        dir.record_start(start_utc, up.setup())
+            .map_err(PlayError::Start)?;
         recorder.start(start, &up.entrances()).await
     }
     .instrument(holding.clone())
@@ -322,10 +330,11 @@ fn stopped_and_closed(
 const ALSO_FAILED: &str = "the recorder or the event log failed too when stopped";
 
 /// Runs `plan` on simhost for `duration`: the lock, the leftovers of an earlier run, then `drive`
-/// with the kernel's and systemd's ports, the plan's flows (`ThreadedTraffic`) and its nodes'
-/// metrics (`ThreadedMetrics`) each on a thread of their own, which write what they measure into
-/// `dir`, as the run's t = 0 goes into its `run.toml` and the events into its `events.csv`, while
-/// its EUDs announce themselves (`Announcer`, ADR-132).
+/// with the kernel's and systemd's ports, the plan's flows (`ThreadedTraffic`), its nodes' metrics
+/// (`ThreadedMetrics`) and its containers' and simhost's memory (`ThreadedMemory`) each on a
+/// thread of their own, which write what they measure into `dir`, as the run's t = 0 goes into its
+/// `run.toml` and the events into its `events.csv`, while its EUDs announce themselves
+/// (`Announcer`, ADR-132).
 ///
 /// # Errors
 /// [`RunError`]: the lock is held, leftovers cannot be removed, a connection cannot be opened, or
@@ -357,7 +366,12 @@ pub async fn run(
         radar: HwsimDebugfs::new(&paths.debugfs),
     };
     let log = EventLog::start(&dir.events()).map_err(RunError::EventLog)?;
-    let nodes = plan.nodes().iter().map(NodeBed::id).collect();
+    let nodes: Vec<NodeId> = plan.nodes().iter().map(NodeBed::id).collect();
+    let memory = ThreadedMemory::new(
+        nodes.clone(),
+        dir.clone(),
+        Cgroups::new(&paths.machine_slice, &paths.meminfo),
+    );
     let metrics = ThreadedMetrics::new(nodes, dir.clone());
     let setting = Setting::new(
         duration,
@@ -378,7 +392,7 @@ pub async fn run(
         &mut lock,
         plan,
         ports,
-        (announcer, ((traffic, metrics), airtime)),
+        (announcer, (((traffic, metrics), memory), airtime)),
         files,
         duration,
         stop,

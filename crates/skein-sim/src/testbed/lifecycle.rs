@@ -32,6 +32,10 @@
 //! A setup, a removal and `clean` each run in a span of their own (`up`, `down` or `rollback`,
 //! `clean`), each node's part of a setup in one with the node (`node`), and each step in one with
 //! what it does and what it acts on (`step`), so what a port logs names them.
+//!
+//! A setup measures itself (ADR-223): how long it took until the testbed was up, and each node's
+//! boot from the start of the boots until its container's start job ended, which its testbed keeps
+//! ([`Up::setup`]) for the run's `run.toml`.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -49,6 +53,7 @@ use tokio::time::Instant;
 use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, warn};
 
 use super::air::{LinkUpdates, directions};
+use super::clock::since;
 use super::events::{EventLog, PlayError, Targets, Unplaced, UpNode, UpNodes, play};
 use super::lock::RunLock;
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
@@ -59,6 +64,7 @@ use super::ports::{
 };
 use super::wmediumd::WmediumdConfig;
 use crate::as_dyn_error;
+use crate::output::Setup;
 
 /// The systems the testbed drives, of the port set `P`.
 #[derive(Debug)]
@@ -95,6 +101,8 @@ pub(crate) struct Up<'l, P: PortSet> {
     nodes: UpNodes<Prepared<P>>,
     /// Completes if the medium stops.
     medium: MediumWatch,
+    /// How long it took to come up, and each node's boot.
+    setup: Setup,
     not_down: NotDown,
 }
 
@@ -175,8 +183,8 @@ impl Drop for NotDown {
 /// Builds `plan` under the run's `lock`: the medium with the plan's [`WmediumdConfig`], then for
 /// each node, in ID order, its namespaces, then its radios, each with its `card_max` read and moved
 /// into its namespace, then its EUD link; then every link's SNR at t = 0 (ADR-105); then every
-/// node's container's files, then every container's boot at once. Returns the testbed, and the
-/// script its hold plays.
+/// node's container's files, then every container's boot at once. Returns the testbed, with how
+/// long it took and each boot (ADR-223), and the script its hold plays.
 ///
 /// # Errors
 /// [`SetupFailed`] at the first step that fails, after removing everything built before it; a
@@ -193,6 +201,7 @@ pub(crate) async fn up<'l, P: PortSet>(
     plan: &Plan,
     mut ports: Ports<P>,
 ) -> Result<(Up<'l, P>, Script), SetupFailed> {
+    let began = Instant::now();
     let config = WmediumdConfig::of(plan);
     let started = ports
         .medium
@@ -243,8 +252,8 @@ pub(crate) async fn up<'l, P: PortSet>(
         return Err(undo(Step::SetLinks, source, ports, built).await);
     }
     info!(links = directions(&initial), "links set");
-    let nodes = match prepare_and_boot(plan, &ports.containers, nodes).await {
-        Ok(nodes) => nodes,
+    let (nodes, boots) = match prepare_and_boot(plan, &ports.containers, nodes).await {
+        Ok(booted) => booted,
         Err((step, source, nodes)) => {
             return Err(undo(step, source.into(), ports, Built { medium, nodes }).await);
         }
@@ -257,13 +266,23 @@ pub(crate) async fn up<'l, P: PortSet>(
             return Err(undo(Step::PlaceEvents, source.into(), ports, built).await);
         }
     };
-    info!(nodes = plan.nodes().len(), "testbed up");
+    let setup = Setup {
+        took: since(began),
+        boots,
+    };
+    info!(
+        nodes = plan.nodes().len(),
+        took_ms = setup.took.as_millis(),
+        slowest_boot_ms = setup.boots.values().max().map(Duration::as_millis),
+        "testbed up"
+    );
     let up = Up {
         _lock: lock,
         ports,
         air: medium,
         nodes,
         medium: watch,
+        setup,
         not_down: NotDown,
     };
     Ok((up, Script { links }))
@@ -403,15 +422,19 @@ async fn fill_node<P: PortSet>(
     Ok(())
 }
 
+/// The nodes of a testbed whose containers booted, each whole, and each one's boot.
+type Booted<C> = (Vec<UpNode<C>>, BTreeMap<NodeId, Duration>);
+
 /// Writes the files of every node's container in `nodes`, each in full or not at all and none given
-/// up half way, then boots them all at once. Returns the nodes, each whole ([`UpNode`]); or the
+/// up half way, then boots them all at once. Returns the nodes, each whole ([`UpNode`]), and how
+/// long each boot took, from the start of the boots until its container's start job ended; or the
 /// first step that failed, with every node's entry, its container in it once prepared, for the
 /// removal. A boot that is given up when another fails is undone with the prepared container.
 async fn prepare_and_boot<C: Containers + Sync>(
     plan: &Plan,
     port: &C,
     nodes: Vec<NodeBuilt>,
-) -> Result<Vec<UpNode<C::Prepared>>, (Step, PortError, Vec<NodeLedger<C::Prepared>>)> {
+) -> Result<Booted<C::Prepared>, (Step, PortError, Vec<NodeLedger<C::Prepared>>)> {
     let preparing = nodes.into_iter().map(|built| async move {
         let span = Step::PrepareContainer(built.bed.id()).span();
         let prepared = port
@@ -476,15 +499,18 @@ async fn prepare_and_boot<C: Containers + Sync>(
     }
     // None failed: every entry is a whole node.
     let nodes: Vec<UpNode<C::Prepared>> = entries.into_iter().filter_map(Result::ok).collect();
+    let booting = Instant::now();
     let boots = nodes.iter().map(|up| async move {
-        let step = Step::BootContainer(up.id());
+        let node = up.id();
+        let step = Step::BootContainer(node);
         port.boot(up.container())
             .instrument(step.span())
             .await
-            .map_err(|e| (step, PortError::from(e)))
+            .map_err(|e| (step, PortError::from(e)))?;
+        Ok((node, since(booting)))
     });
     match try_join_all(boots).await {
-        Ok(_) => Ok(nodes),
+        Ok(boots) => Ok((nodes, boots.into_iter().collect())),
         Err((step, source)) => {
             let nodes = nodes.into_iter().map(NodeLedger::of_up).collect();
             Err((step, source, nodes))
@@ -496,6 +522,11 @@ impl<P: PortSet> Up<'_, P> {
     /// The entrances of its namespaces, for the run's recorders.
     pub(crate) fn entrances(&self) -> Entrances {
         Entrances::of(self.nodes.namespaces())
+    }
+
+    /// How long it took to come up, and each node's boot (ADR-223).
+    pub(crate) const fn setup(&self) -> &Setup {
+        &self.setup
     }
 
     /// What completes if the medium stops while the testbed is up, and the play of `script` from
@@ -543,6 +574,7 @@ impl<P: PortSet> Up<'_, P> {
             air,
             nodes,
             medium: _,
+            setup: _,
             not_down,
         } = self;
         // Removed: nothing to log when the guard goes.

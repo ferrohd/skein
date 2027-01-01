@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use rstest::rstest;
-use skein_common::testing::ms;
+use skein_common::testing::{ms, node_id};
 use skein_sim_model::examples;
 use skein_sim_model::scenario::Scenario;
 use skein_sim_model::testing::node_count;
@@ -100,11 +100,27 @@ fn a_run_directory_holds_the_scenario_its_record_and_an_empty_flows_directory() 
             skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
             provenance: None,
             start: None,
+            setup: None,
             ending: None,
             stopped_s: None,
         }
     );
 }
+
+/// A setup of 41.2345 s, nodes 2, 9 and 10 booted in 2.3456, 2.41 and 30.5 s.
+fn setup() -> Setup {
+    Setup {
+        took: Duration::from_micros(41_234_500),
+        boots: [(10, 30_500_000), (2, 2_345_600), (9, 2_410_000)]
+            .into_iter()
+            .map(|(node, boot)| (node_id(node), Duration::from_micros(boot)))
+            .collect(),
+    }
+}
+
+/// [`setup`] as `run.toml` holds it: whole milliseconds, those below each time, the nodes in order.
+const SETUP_TOML: &str =
+    "\n[setup]\ntook_ms = 41234\n\n[setup.boot_ms]\n2 = 2345\n9 = 2410\n10 = 30500\n";
 
 #[test]
 fn the_scenario_as_run_is_the_text_loaded_even_if_its_file_changed_since() {
@@ -219,7 +235,7 @@ fn the_start_and_the_ending_are_added_to_the_record_and_nothing_is_left_aside() 
     let (scenario, run) = scenario(tmp.path());
     let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
     let start: Timestamp = "2026-12-22T18:30:05.25Z".parse().expect("a time");
-    dir.record_start(start).expect("recorded");
+    dir.record_start(start, &setup()).expect("recorded");
     dir.record_end(Ok(RunEnding::Elapsed)).expect("recorded");
     let written = record(&dir);
     assert_eq!(
@@ -227,10 +243,16 @@ fn the_start_and_the_ending_are_added_to_the_record_and_nothing_is_left_aside() 
         (Some(start), Some("elapsed"))
     );
     assert_eq!(
+        written.setup,
+        Some(SetupRecord::of(&setup())),
+        "the setup kept as the ending was added"
+    );
+    assert_eq!(
         fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml"),
         format!(
             "scenario = \"two-nodes\"\nseed = 7\nnodes = 2\nduration_s = 90.0\n\
-             skein_sim = \"{}\"\nstart = \"2026-12-22T18:30:05.25Z\"\nending = \"elapsed\"\n",
+             skein_sim = \"{}\"\nstart = \"2026-12-22T18:30:05.25Z\"\nending = \"elapsed\"\n\
+             {SETUP_TOML}",
             env!("CARGO_PKG_VERSION")
         )
     );
@@ -369,6 +391,24 @@ fn a_record_of_an_ending_no_run_has_is_refused(#[case] ending: &str) {
 }
 
 #[rstest]
+#[case::no_node("0")]
+#[case::beyond_the_node_ids("255")]
+#[case::not_a_number("one")]
+fn a_record_of_a_boot_of_no_node_is_refused(#[case] node: &str) {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let (scenario, run) = scenario(tmp.path());
+    let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
+    let original = fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml");
+    let setup = format!("\n[setup]\ntook_ms = 1\n\n[setup.boot_ms]\n{node} = 1\n");
+    fs::write(dir.path().join(RUN_TOML), format!("{original}{setup}")).expect("written");
+    let refused = dir.recorded();
+    assert!(
+        matches!(&refused, Err(OutputError::Record { .. })),
+        "{refused:?}"
+    );
+}
+
+#[rstest]
 #[case::no_node(0)]
 #[case::more_than_there_are_node_ids(255)]
 fn a_record_of_a_size_no_run_has_is_refused_as_it_is_read(#[case] nodes: u8) {
@@ -408,7 +448,7 @@ fn the_provenance_is_recorded_as_each_fact_known_or_why_not_and_read_back() {
     let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
     dir.record_provenance(&provenance()).expect("recorded");
     let start: Timestamp = "2026-12-22T18:30:05.25Z".parse().expect("a time");
-    dir.record_start(start).expect("recorded");
+    dir.record_start(start, &setup()).expect("recorded");
     assert_eq!(
         fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml"),
         format!(
@@ -416,7 +456,8 @@ fn the_provenance_is_recorded_as_each_fact_known_or_why_not_and_read_back() {
              skein_sim = \"{}\"\nstart = \"2026-12-22T18:30:05.25Z\"\n\n\
              [provenance.known]\nbatman_adv = \"2025.4\"\nkernel = \"6.18.66\"\n\
              nixos = \"26.11.20261203.dd3cfca\"\n\n\
-             [provenance.unknown]\nfast_repair = \"no parameter\"\nrevision = \"no revision\"\n",
+             [provenance.unknown]\nfast_repair = \"no parameter\"\nrevision = \"no revision\"\n\
+             {SETUP_TOML}",
             env!("CARGO_PKG_VERSION")
         )
     );
