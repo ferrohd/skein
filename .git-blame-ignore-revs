@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: CC0-1.0
-# Commits that git blame skips: the squash commits of code moved between crates, so blame shows who wrote each line.
+# Commits that git blame skips: the squash commits of code moved between crates or files, so blame shows who wrote each
+# line.
 # GitHub reads this file by its name; locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 # #686 (S3.04b): skein-sim's systemd client moved into skein-systemd.
@@ -24,3 +25,7 @@ ac238b45647d5fbac4a381d2b9af4e7109dc286c
 
 # #821 (S3.02c): skein-sim's netlink code moved into skein-netlink.
 4c6475382364ee891cc05c2b79f840caaaf61e4d
+
+# #930 (S0.32): the Nix layout of ADR-221, files moved with git mv into nix/pkgs/rust, nix/checks, nix/reports and
+# nix/tests/{eval,vm/lib,vm/experiments}, their paths edited to follow.
+cd986f06e3e923329abd2a616e66761f050e4eb6
