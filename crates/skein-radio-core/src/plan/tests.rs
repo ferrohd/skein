@@ -13,8 +13,8 @@ use skein_config::{DownReason, MissingItem};
 
 use super::*;
 use crate::observed::{
-    Adopted, Adoption, Coverage, Ipv6, KnownLevel, LevelBoundReading, MeshNolearn, Observation,
-    StartedLevel, UnitState,
+    Adopted, Adoption, Coverage, Ipv6, KnownLevel, LevelBoundReading, LevelUnknown, MeshNolearn,
+    Observation, StartedLevel, UnitState,
 };
 use crate::testing::{
     self, FRESH, GROUND, IPV6_OFF, IPV6_ON, JOINED, OTHER_PASSPHRASE, PASSPHRASE, REPLACED, UAS,
@@ -486,10 +486,17 @@ enum Before {
     AdoptedWithBound,
     /// The same, with no bound kept for either band (ADR-226 item 6): the level in force unknown.
     AdoptedWithNoBound,
+    /// It started each band with `GROUND`'s plan, and a set of `mesh5`'s TX power at the level of
+    /// a 3 dBi antenna, after an `/apply` that lowered its gain, did not report done (ADR-227):
+    /// `mesh5` at most that level, above `GROUND`'s 22 dBm.
+    SetFailed,
+    /// The shell adopted each band running with `GROUND`'s plan, handing no bounds, and
+    /// `mesh5`'s one set did not report done (ADR-227): its level unknown, `set-failed`.
+    SetFailedOnAnEstimate,
 }
 
 impl Before {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Nothing,
         Self::InterfaceCreated,
         Self::Started,
@@ -498,15 +505,20 @@ impl Before {
         Self::StartTimedOut,
         Self::AdoptedWithBound,
         Self::AdoptedWithNoBound,
+        Self::SetFailed,
+        Self::SetFailedOnAnEstimate,
     ];
 
     /// Whether radiod's record has the band started, or adopted, with no plan change from the
     /// desired plan.
     const fn runs_with_the_desired_plan(self) -> bool {
         match self {
-            Self::Started | Self::Adopted | Self::AdoptedWithBound | Self::AdoptedWithNoBound => {
-                true
-            }
+            Self::Started
+            | Self::Adopted
+            | Self::AdoptedWithBound
+            | Self::AdoptedWithNoBound
+            | Self::SetFailed
+            | Self::SetFailedOnAnEstimate => true,
             Self::Nothing
             | Self::InterfaceCreated
             | Self::StartedWithAnotherPassphrase
@@ -523,7 +535,7 @@ impl Before {
             Self::StartedWithAnotherPassphrase => testing::applied(&Desired::from(
                 &testing::assessment(GROUND, OTHER_PASSPHRASE),
             )),
-            Self::Adopted => adopted(&ground_with("[radio.mesh5]\nantenna_gain_dbi = 3.0\n")),
+            Self::Adopted => adopted(&ground_with(MESH5_LOWER_GAIN)),
             Self::StartTimedOut => start_timed_out(GROUND),
             Self::AdoptedWithBound => adopted_with(
                 GROUND,
@@ -532,12 +544,45 @@ impl Before {
                     testing::level_bound(testing::INTERFACE, 23),
                 ),
             ),
+            Self::SetFailed => mesh5_set_failed(applied(GROUND), &ground_with(MESH5_LOWER_GAIN)),
+            Self::SetFailedOnAnEstimate => mesh5_set_failed(adopted(GROUND), GROUND),
             Self::AdoptedWithNoBound => adopted_with(
                 GROUND,
                 PerBand::new(LevelBoundReading::Read(None), LevelBoundReading::Read(None)),
             ),
         }
     }
+}
+
+/// The antenna gain that brings `mesh5`'s 22 dBm up to 24 dBm (05 §2.3).
+const MESH5_LOWER_GAIN: &str = "[radio.mesh5]\nantenna_gain_dbi = 3.0\n";
+
+/// A TX power set that did not report done: it timed out (ADR-192).
+const SET_TIMED_OUT: BandResult = BandResult::Failed {
+    at: BandActionKind::SetTxPower,
+    error: "command-timeout",
+};
+
+/// What the core knows once, after `observed`, each band was read running and joined, and
+/// `node_toml`'s plan set `mesh5`'s TX power, which did not report done (ADR-227), with nothing
+/// read after it.
+#[track_caller]
+fn mesh5_set_failed(mut observed: Observed, node_toml: &str) -> Observed {
+    let running = Readings {
+        unit: RUNNING,
+        ..JOINED
+    };
+    observed.read(PerBand::new(running, running));
+    let plan = plan_of(&testing::desired(node_toml), &observed);
+    assert!(
+        plan.mesh5()
+            .actions()
+            .iter()
+            .any(|action| action.kind() == BandActionKind::SetTxPower),
+        "{plan}"
+    );
+    testing::ran(plan, BandResult::Done, SET_TIMED_OUT).record(&mut observed);
+    observed
 }
 
 const NO_INTERFACE: Reading<MeshLink> = Reading::Known(MeshLink::NoInterface);
@@ -843,16 +888,19 @@ fn after_a_restart_an_adopted_band_is_stopped_for_a_level_below_its_bound_or_an_
 }
 
 /// ADR-226 item 5, within a run: a start timed out after its set of 15 dBm, and the next
-/// attempt's set of 17 dBm, after an `/apply` that raised the level, timed out too. radiod's record
-/// keeps 15 dBm, while its shell's bound is 17 dBm, as that set may have applied. An adoption of the
-/// band takes the higher, so an `/apply` back to 15 dBm stops it while its link is unread. With no
-/// bounds handed, the record's 15 dBm stands, and nothing stops.
+/// attempt's set of 17 dBm, after an `/apply` that raised the level, timed out too, so it may have
+/// applied. An adoption of the band takes the higher of radiod's record and its shell's bound, so
+/// an `/apply` back to 15 dBm stops it while its link is unread. With no bounds handed, radiod's
+/// record alone bounds it at 17 dBm (ADR-227), and it stops too.
 #[rstest]
 #[case::with_the_bound(
     testing::level_bound(testing::INTERFACE, 17),
     &["stop: tx-power-lowered (17 dBm to 15 dBm)"]
 )]
-#[case::with_no_bounds_handed(LevelBoundReading::Unread, LINK_UNREAD)]
+#[case::with_no_bounds_handed(
+    LevelBoundReading::Unread,
+    &["stop: tx-power-lowered (17 dBm to 15 dBm)"]
+)]
 fn an_adoption_within_a_run_takes_the_bound_of_a_set_that_timed_out(
     #[case] kept: LevelBoundReading,
     #[case] expected: &[&str],
@@ -1006,6 +1054,89 @@ fn an_unknown_level_set_once_stops_the_band_no_more_at_an_unread_link() {
     assert_eq!(
         lines(plan_of(&desired, &observed).mesh24()),
         to_strings(LINK_UNREAD)
+    );
+}
+
+/// The antenna gain that brings `mesh24`'s 15 dBm down to 14 dBm (05 §2.3).
+const GAIN_FOR_14_DBM: &str = "[radio.mesh24]\nantenna_gain_dbi = 6.0\n";
+
+/// ADR-227 (owner decision of 2027-01-01), #987: a running band at 13 dBm is set 15 dBm after an
+/// `/apply` that lowered its antenna gain, and the set does not report done. Timed out or refused,
+/// it may have applied, as no failure tells one from the other (ADR-192), so the record is at most
+/// 15 dBm, and an `/apply` to 14 dBm stops the band while its link is unread. A set that reported
+/// done stops it the same, at 15 dBm exactly.
+#[rstest]
+#[case::its_set_timed_out(SET_TIMED_OUT)]
+#[case::its_set_refused(BandResult::Failed {
+    at: BandActionKind::SetTxPower,
+    error: "tx-power-path-unverified",
+})]
+#[case::its_set_reported_done(BandResult::Done)]
+fn a_running_band_whose_tx_power_set_did_not_report_done_is_stopped_for_a_level_below_it(
+    #[case] result: BandResult,
+) {
+    let mut observed = applied(&ground_with(HIGHER_GAIN));
+    let running = Readings {
+        unit: RUNNING,
+        ..JOINED
+    };
+    observed.read(PerBand::new(running, running));
+    let plan = plan_of(&testing::desired(GROUND), &observed);
+    assert_eq!(
+        lines(plan.mesh24()),
+        to_strings(&["set-tx-power 15 dBm: recorded-differs (13 dBm)"])
+    );
+    testing::ran(plan, result, BandResult::Done).record(&mut observed);
+    observed.read(PerBand::new(unread_with(RUNNING), JOINED));
+    let plan = plan_of(&testing::desired(&ground_with(GAIN_FOR_14_DBM)), &observed);
+    assert_eq!(
+        lines(plan.mesh24()),
+        to_strings(&["stop: tx-power-lowered (15 dBm to 14 dBm)"])
+    );
+}
+
+/// ADR-227 (owner decision of 2027-01-01): an adopted band whose level radiod only estimates, as
+/// the shell hands no bounds, is set the formula's level once its link is read (ADR-226 item 4).
+/// Where that set does not report done, its level is unknown: while its link is unread, the band
+/// is stopped (`tx-power-unknown (set-failed)`); once it is read, the set comes again, and the
+/// record is exact when it reports done.
+#[test]
+fn an_estimated_band_whose_set_did_not_report_done_is_stopped_while_its_level_is_unknown() {
+    let desired = testing::desired(GROUND);
+    let mut observed = adopted(GROUND);
+    let running = joined_reading_back(Reading::Unknown);
+    observed.read(PerBand::new(running, JOINED));
+    let plan = plan_of(&desired, &observed);
+    assert_eq!(
+        lines(plan.mesh24()),
+        to_strings(&["set-tx-power 15 dBm: not-set"])
+    );
+    testing::ran(plan, SET_TIMED_OUT, BandResult::Done).record(&mut observed);
+    assert_eq!(
+        observed.mesh24().applied().as_ref().map(|_| ()),
+        Applied::Started {
+            plan: (),
+            tx_power: StartedLevel::Unknown(LevelUnknown::SetFailed)
+        }
+    );
+    observed.read(PerBand::new(unread_with(RUNNING), JOINED));
+    assert_eq!(
+        lines(plan_of(&desired, &observed).mesh24()),
+        to_strings(&["stop: tx-power-unknown (set-failed)"])
+    );
+    observed.read(PerBand::new(running, JOINED));
+    let plan = plan_of(&desired, &observed);
+    assert_eq!(
+        lines(plan.mesh24()),
+        to_strings(&["set-tx-power 15 dBm: not-set"])
+    );
+    testing::ran_all(plan).record(&mut observed);
+    assert_eq!(
+        observed.mesh24().applied().as_ref().map(|_| ()),
+        Applied::Started {
+            plan: (),
+            tx_power: StartedLevel::Known(KnownLevel::Set(TxLevel::from_dbm(15)))
+        }
     );
 }
 
@@ -1171,11 +1302,11 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
             }
         }
     }
-    // Every combination: 8 records × 12 links (unread, none, not joined, and joined with each of 3
+    // Every combination: 10 records × 12 links (unread, none, not joined, and joined with each of 3
     // TX power and 3 `mesh_nolearn` readings, which only a joined link holds) × 4 unit states × 3
     // card maxima × 5 IPv6 readings (of the band's interface, or of the one a driver reload
     // replaced) × 5 coverage-class readings × 2 verdicts.
-    assert_eq!(cases, 57_600);
+    assert_eq!(cases, 72_000);
 }
 
 /// The reference node's coverage class with `GROUND`: its 5000 m `mesh24` distance (04 §4.2).

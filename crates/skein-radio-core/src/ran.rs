@@ -67,12 +67,20 @@ pub struct Failure {
     pub error: &'static str,
 }
 
+/// An action of the plan that failed, without its plan, which no record takes from a failed
+/// action, and how it failed.
+#[derive(Debug)]
+struct Failed {
+    action: BandAction<()>,
+    failure: Failure,
+}
+
 /// How a run of one band's actions went: the actions that ran, in the plan's order, and the one
 /// that failed after them, if one did.
 #[derive(Debug)]
 struct BandRan<P> {
     done: Vec<BandAction<P>>,
-    failure: Option<Failure>,
+    failed: Option<Failed>,
 }
 
 impl<P> BandRan<P> {
@@ -80,21 +88,30 @@ impl<P> BandRan<P> {
     fn of(band: Band, steps: BandSteps<P>, result: BandResult) -> Result<Self, NoSuchAction> {
         let mut done = steps.into_actions();
         match result {
-            BandResult::Done => Ok(Self {
-                done,
-                failure: None,
-            }),
+            BandResult::Done => Ok(Self { done, failed: None }),
             BandResult::Failed { at, error } => {
                 let failed = done
                     .iter()
                     .position(|action| action.kind() == at)
                     .ok_or(NoSuchAction { band, action: at })?;
+                let action = done.remove(failed).without_plan();
                 done.truncate(failed);
                 Ok(Self {
                     done,
-                    failure: Some(Failure { action: at, error }),
+                    failed: Some(Failed {
+                        action,
+                        failure: Failure { action: at, error },
+                    }),
                 })
             }
+        }
+    }
+
+    /// The actions that ran, the one that failed, and how it failed.
+    fn into_parts(self) -> (Vec<BandAction<P>>, Option<BandAction<()>>, Option<Failure>) {
+        match self.failed {
+            Some(Failed { action, failure }) => (self.done, Some(action), Some(failure)),
+            None => (self.done, None, None),
         }
     }
 }
@@ -135,16 +152,23 @@ impl Ran {
         })
     }
 
-    /// Records the actions that ran and the readings after them in `observed`, and gives each
-    /// band's failed action, if one failed.
+    /// Records the actions that ran, each band's failed one (ADR-227), and the readings after them
+    /// in `observed`, and gives each band's failed action, if one failed.
     pub(crate) fn record(self, observed: &mut Observed) -> PerBand<Option<Failure>> {
         let Self {
             mesh24,
             mesh5,
             readings,
         } = self;
-        observed.record(mesh24.done, mesh5.done);
+        let (mesh24_done, mesh24_failed, mesh24_failure) = mesh24.into_parts();
+        let (mesh5_done, mesh5_failed, mesh5_failure) = mesh5.into_parts();
+        observed.record(
+            mesh24_done,
+            mesh24_failed.as_ref(),
+            mesh5_done,
+            mesh5_failed.as_ref(),
+        );
         observed.read(readings);
-        PerBand::new(mesh24.failure, mesh5.failure)
+        PerBand::new(mesh24_failure, mesh5_failure)
     }
 }

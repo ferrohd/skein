@@ -23,6 +23,11 @@ enum Act {
     PowerBeforeStart(u8),
     /// The TX power of a running band at this level, which radiod has no record of setting.
     PowerNotSet(u8),
+    /// The TX power of a running band at `set`, whose driver reads back `read`.
+    PowerReadBack {
+        set: u8,
+        read: u8,
+    },
     /// The start with this plan.
     Start(&'static str),
 }
@@ -60,6 +65,11 @@ fn action(act: Act) -> BandAction<&'static str> {
             power: power(dbm),
             interface: testing::INTERFACE,
             reason: TxPowerReason::NotSet,
+        },
+        Act::PowerReadBack { set, read } => BandAction::SetTxPower {
+            power: power(set),
+            interface: testing::INTERFACE,
+            reason: TxPowerReason::ReadBack(TxLevel::from_dbm(read)),
         },
         Act::Start(plan) => BandAction::Start {
             plan,
@@ -194,7 +204,106 @@ fn a_runs_actions_change_the_record_in_their_order(
         readings: Readings::UNKNOWN,
         applied: before,
     };
-    band.record(done.iter().copied().map(action));
+    band.record(done.iter().copied().map(action), None);
+    assert_eq!(band.applied, after);
+}
+
+/// A band started with `plan`, at most at `dbm`.
+const fn started_at_most(plan: &'static str, dbm: u8) -> Applied<&'static str> {
+    started_at(
+        plan,
+        StartedLevel::Known(KnownLevel::AtMost(TxLevel::from_dbm(dbm))),
+    )
+}
+
+/// radiod's own interface, at most at `dbm`.
+const fn interface_at_most(dbm: u8) -> Applied<&'static str> {
+    Applied::InterfaceCreated {
+        tx_power: Some(KnownLevel::AtMost(TxLevel::from_dbm(dbm))),
+    }
+}
+
+/// ADR-227 (owner decision of 2027-01-01): a TX power set that did not report done may have
+/// applied, as no failure tells a timeout from a refusal (ADR-192). An exact level or a bound
+/// becomes a bound at the highest of it, the level read back before the set and the set's level;
+/// an estimate becomes unknown, `set-failed`; an unknown level stays unknown; radiod's own
+/// interface with no level yet is bounded at the set's level. Any other failed action leaves the
+/// record as the actions before it did.
+#[rstest]
+#[case::an_exact_level_below_the_sets(started("old", Some(13)), &[], Act::PowerNotSet(15), started_at_most("old", 15))]
+#[case::an_exact_level_above_the_sets(started("old", Some(15)), &[], Act::PowerNotSet(13), started_at_most("old", 15))]
+#[case::a_bound_above_the_sets(adopted_at_most(15), &[], Act::PowerNotSet(13), adopted_at_most(15))]
+#[case::a_read_back_above_both(
+    started("old", Some(12)),
+    &[],
+    Act::PowerReadBack { set: 13, read: 15 },
+    started_at_most("old", 15)
+)]
+#[case::an_estimate(
+    started("old", None),
+    &[],
+    Act::PowerNotSet(15),
+    started_at("old", StartedLevel::Unknown(LevelUnknown::SetFailed))
+)]
+#[case::an_estimate_read_back(
+    started("old", None),
+    &[],
+    Act::PowerReadBack { set: 13, read: 15 },
+    started_at("old", StartedLevel::Unknown(LevelUnknown::SetFailed))
+)]
+#[case::an_unknown_level_stays_unknown(
+    started_at("old", StartedLevel::Unknown(LevelUnknown::NotKept)),
+    &[],
+    Act::PowerNotSet(15),
+    started_at("old", StartedLevel::Unknown(LevelUnknown::NotKept))
+)]
+#[case::a_first_set_on_radiods_interface(
+    interface_created(None),
+    &[],
+    Act::PowerBeforeStart(15),
+    interface_at_most(15)
+)]
+#[case::a_set_above_the_level_on_radiods_interface(
+    interface_created(Some(13)),
+    &[],
+    Act::PowerBeforeStart(15),
+    interface_at_most(15)
+)]
+// A running band whose supplicant ended is set its level again before its start.
+#[case::a_set_before_a_restart_on_its_interface(
+    started("old", Some(15)),
+    &[],
+    Act::PowerBeforeStart(13),
+    started_at_most("old", 15)
+)]
+#[case::after_the_actions_that_ran(
+    Applied::Stopped,
+    &[Act::CreateInterface],
+    Act::PowerBeforeStart(15),
+    interface_at_most(15)
+)]
+// ADR-225 item 3: the set reported done, so its level is the interface's, exactly.
+#[case::a_failed_start_leaves_the_level_set_before_it(
+    interface_created(Some(14)),
+    &[Act::PowerBeforeStart(15)],
+    Act::Start("new"),
+    interface_created(Some(15))
+)]
+#[case::another_failed_action(started("old", Some(15)), &[], Act::Stop, started("old", Some(15)))]
+fn a_failed_tx_power_set_leaves_a_bound_or_an_unknown_level(
+    #[case] before: Applied<&'static str>,
+    #[case] done: &[Act],
+    #[case] failed: Act,
+    #[case] after: Applied<&'static str>,
+) {
+    let mut band = ObservedBand {
+        readings: Readings::UNKNOWN,
+        applied: before,
+    };
+    band.record(
+        done.iter().copied().map(action),
+        Some(&action(failed).without_plan()),
+    );
     assert_eq!(band.applied, after);
 }
 
