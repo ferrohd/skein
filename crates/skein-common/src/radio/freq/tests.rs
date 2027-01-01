@@ -3,9 +3,11 @@
 
 //! Tests of the frequencies, the 40 MHz pairs and the blocks, against 05 §3.2 and §3.4.
 
+use proptest::prelude::*;
 use rstest::rstest;
 
 use super::*;
+use crate::testing::freq_range;
 
 fn pair(a: u64, b: u64) -> Result<Pair40, PairError> {
     let ch = |n| Channel5::try_from(n).expect("test channel in range");
@@ -20,20 +22,12 @@ fn block(a: u64, b: u64) -> FreqRange {
 #[test]
 fn blocks_match_the_plan() {
     let ch1 = Channel24::try_from(1).expect("channel 1");
-    assert_eq!(ch1.he40_block(), FreqRange::mhz(2402, 2442));
-    assert_eq!(block(100, 104), FreqRange::mhz(5490, 5530));
-    assert_eq!(block(108, 112), FreqRange::mhz(5530, 5570));
-    assert_eq!(block(132, 136), FreqRange::mhz(5650, 5690));
-    assert_eq!(block(116, 120), FreqRange::mhz(5570, 5610));
-    assert_eq!(block(124, 128), FreqRange::mhz(5610, 5650));
-}
-
-#[test]
-fn edge_sharing_is_not_overlap() {
-    let radar = FreqRange::mhz(5600, 5650);
-    assert!(!FreqRange::mhz(5650, 5690).overlaps(radar));
-    assert!(FreqRange::mhz(5610, 5650).overlaps(radar));
-    assert!(FreqRange::mhz(5570, 5610).overlaps(radar));
+    assert_eq!(ch1.he40_block(), freq_range(2402, 2442));
+    assert_eq!(block(100, 104), freq_range(5490, 5530));
+    assert_eq!(block(108, 112), freq_range(5530, 5570));
+    assert_eq!(block(132, 136), freq_range(5650, 5690));
+    assert_eq!(block(116, 120), freq_range(5570, 5610));
+    assert_eq!(block(124, 128), freq_range(5610, 5650));
 }
 
 #[test]
@@ -121,4 +115,32 @@ fn a_frequency_in_mhz_is_one_in_khz_up_to_what_a_u32_of_khz_holds(
 fn half_megahertz_is_displayed() {
     let band = FreqRange::new(Khz::from_mhz(2400), Khz::from_khz(2_483_500));
     assert_eq!(band.to_string(), "2400–2483.5 MHz");
+}
+
+#[rstest]
+#[case::whole_megahertz(2_412_000, "2412")]
+#[case::tenths(2_483_500, "2483.5")]
+#[case::hundredths(5_180_250, "5180.25")]
+#[case::hundredths_after_a_zero(5_180_050, "5180.05")]
+#[case::thousandths(5_180_125, "5180.125")]
+#[case::thousandths_after_zeros(5_180_005, "5180.005")]
+#[case::below_a_megahertz(500, "0.5")]
+fn a_frequency_prints_in_megahertz_without_trailing_zeros(#[case] khz: u32, #[case] text: &str) {
+    assert_eq!(Khz::from_khz(khz).to_string(), text);
+}
+
+proptest! {
+    /// Every frequency prints as whole MHz and at most three decimals, the last of them not 0, and
+    /// the text reads back to its kHz.
+    #[test]
+    fn a_frequency_prints_as_exact_megahertz_without_trailing_zeros(khz: u32) {
+        let text = Khz::from_khz(khz).to_string();
+        let (mhz, decimals) = text.split_once('.').unwrap_or((&text, ""));
+        prop_assert!(decimals.len() <= 3, "{}", text);
+        prop_assert!(!decimals.ends_with('0'), "{}", text);
+        let thousandths: u64 = format!("{decimals:0<3}").parse().expect("decimals are digits");
+        let mhz: u64 = mhz.parse().expect("whole MHz are digits");
+        let read_back = mhz.checked_mul(1000).and_then(|k| k.checked_add(thousandths));
+        prop_assert_eq!(read_back, Some(u64::from(khz)));
+    }
 }

@@ -547,60 +547,6 @@ impl TryFrom<String> for Transport {
     }
 }
 
-/// A PTT talkgroup, 1–16 (04 §9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "i64")]
-pub struct Talkgroup(NonZeroU8);
-
-impl Talkgroup {
-    /// The talkgroups, 1–16: talkgroup n is RTP 239.73.16.n (04 §9), and there are 16 (04 §9,
-    /// 07 §7.1).
-    pub(crate) const RANGE: RangeInclusive<u8> = 1..=16;
-
-    /// The value `n`, if it is in range.
-    #[must_use]
-    pub(crate) const fn new(n: u8) -> Option<Self> {
-        match NonZeroU8::new(n) {
-            Some(talkgroup) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
-                Some(Self(talkgroup))
-            }
-            _ => None,
-        }
-    }
-
-    /// The talkgroup's number.
-    #[must_use]
-    pub const fn get(self) -> u8 {
-        self.0.get()
-    }
-}
-
-impl TryFrom<i64> for Talkgroup {
-    type Error = TalkgroupError;
-
-    fn try_from(value: i64) -> Result<Self, Self::Error> {
-        u8::try_from(value)
-            .ok()
-            .and_then(Self::new)
-            .ok_or(TalkgroupError(value))
-    }
-}
-
-impl fmt::Display for Talkgroup {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "TG{}", self.0)
-    }
-}
-
-/// A talkgroup outside 1–16.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error(
-    "a talkgroup is {min}–{max}, got {0}",
-    min = Talkgroup::RANGE.start(),
-    max = Talkgroup::RANGE.end()
-)]
-pub struct TalkgroupError(i64);
-
 #[cfg(test)]
 mod testing;
 #[cfg(test)]

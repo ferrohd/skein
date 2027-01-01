@@ -8,13 +8,12 @@ use std::net::Ipv4Addr;
 
 use rstest::rstest;
 use skein_common::radio::groups::{CHAT_GROUP, SA_GROUP};
-use skein_common::testing::{node_id, secs};
+use skein_common::testing::{node_id, secs, talkgroup as tg};
 use skein_sim_model::ids::Seed;
-use skein_sim_model::testing;
 use skein_sim_model::units::PositiveSeconds;
 
 use super::super::fake_net::{FakeGroup, Made};
-use super::super::multicast::{PttDatagram, Report, talkgroup};
+use super::super::multicast::{PttDatagram, Report};
 use super::*;
 
 /// The seed of the fakes' runs.
@@ -192,7 +191,7 @@ async fn joined_at_node_4(net: &FakeNet, group: SocketAddrV4) -> FakeGroup {
 #[tokio::test(start_paused = true)]
 async fn ptt_talkers_take_turns_in_their_order_from_their_nodes_with_rtp_and_reports() {
     let net = FakeNet::new(NET_RATE);
-    let (media, control) = talkgroup(testing::talkgroup(3));
+    let (media, control) = (tg(3).rtp(), tg(3).rtcp());
     // A receiver of the test's own at node 4's address gets what node 4 gets.
     let heard_media = joined_at_node_4(&net, media).await;
     let heard_control = joined_at_node_4(&net, control).await;

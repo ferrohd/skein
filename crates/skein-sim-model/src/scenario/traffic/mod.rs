@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
+use skein_common::radio::groups::Talkgroup;
 
-use super::values::{DatagramSize, FlowName, PROBE_SIZE, ResponseSize, Talkgroup, TrafficKind};
+use super::values::{DatagramSize, FlowName, PROBE_SIZE, ResponseSize, TrafficKind};
 use crate::units::{PositiveSeconds, Rate};
 
 pub(super) mod check;

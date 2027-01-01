@@ -30,6 +30,8 @@ pub mod radio;
 pub mod testing;
 pub mod units;
 
+mod bounded;
+
 /// Version of the Skein software, shared by all crates (07 §10).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

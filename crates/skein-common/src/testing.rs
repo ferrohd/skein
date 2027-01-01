@@ -12,6 +12,8 @@ use std::time::Duration;
 
 use crate::identity::{MacAddress, NodeId};
 use crate::name::UnknownName;
+use crate::radio::groups::Talkgroup;
+use crate::radio::{FreqRange, Khz};
 
 /// Node ID `n`.
 ///
@@ -24,6 +26,34 @@ pub const fn node_id(n: u8) -> NodeId {
     match NodeId::new(n) {
         Some(id) => id,
         None => panic!("NodeId must be in NodeId::RANGE"),
+    }
+}
+
+/// Talkgroup `n`.
+///
+/// # Panics
+/// If `n` is not a talkgroup, 1–16 (04 §9): at the caller's line, or as the build evaluates a
+/// `const`.
+#[track_caller]
+#[must_use]
+pub const fn talkgroup(n: u8) -> Talkgroup {
+    match Talkgroup::new(n) {
+        Some(talkgroup) => talkgroup,
+        None => panic!("Talkgroup must be in Talkgroup::RANGE"),
+    }
+}
+
+/// The frequency range `lo_mhz`–`hi_mhz` MHz, as the plan writes a block (05 §3.2).
+///
+/// # Panics
+/// If `lo_mhz` is above `hi_mhz`, or either is above what `u32` kHz holds (4.29 THz): at the
+/// caller's line, or as the build evaluates a `const`.
+#[track_caller]
+#[must_use]
+pub const fn freq_range(lo_mhz: u32, hi_mhz: u32) -> FreqRange {
+    match (Khz::checked_from_mhz(lo_mhz), Khz::checked_from_mhz(hi_mhz)) {
+        (Some(lo), Some(hi)) if lo_mhz <= hi_mhz => FreqRange::new(lo, hi),
+        _ => panic!("a range's bounds must be in order, in MHz below 4.29 THz"),
     }
 }
 

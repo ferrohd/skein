@@ -13,6 +13,8 @@ use std::ops::RangeInclusive;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::bounded::nonzero_in;
+
 /// A frequency in kHz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Khz(u32);
@@ -57,12 +59,14 @@ impl fmt::Display for Khz {
     /// Formats in MHz without trailing zeros, e.g. `2483.5`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (mhz, khz) = (self.0 / 1000, self.0 % 1000);
-        if khz == 0 {
-            write!(f, "{mhz}")
-        } else {
-            let frac = format!("{khz:03}");
-            write!(f, "{mhz}.{}", frac.trim_end_matches('0'))
-        }
+        // The kHz as decimals of the MHz, without their trailing zeros: 500 is `.5`, 250 `.25`.
+        let (decimals, width) = match khz {
+            0 => return write!(f, "{mhz}"),
+            _ if khz % 100 == 0 => (khz / 100, 1),
+            _ if khz % 10 == 0 => (khz / 10, 2),
+            _ => (khz, 3),
+        };
+        write!(f, "{mhz}.{decimals:0width$}")
     }
 }
 
@@ -84,12 +88,6 @@ impl FreqRange {
         Self { lo, hi }
     }
 
-    /// The range `lo_mhz`–`hi_mhz` MHz.
-    #[must_use]
-    pub const fn mhz(lo_mhz: u32, hi_mhz: u32) -> Self {
-        Self::new(Khz::from_mhz(lo_mhz), Khz::from_mhz(hi_mhz))
-    }
-
     /// Lower bound.
     #[must_use]
     pub const fn lo(self) -> Khz {
@@ -101,19 +99,6 @@ impl FreqRange {
     pub const fn hi(self) -> Khz {
         self.hi
     }
-
-    /// Overlap with positive width: ranges that only share an edge do not overlap, e.g. 132+136
-    /// (5650–5690 MHz) does not touch the weather-radar range 5600–5650 MHz (05 §4 A3).
-    #[must_use]
-    pub const fn overlaps(self, other: Self) -> bool {
-        self.lo.0 < other.hi.0 && other.lo.0 < self.hi.0
-    }
-
-    /// Whether `self` lies completely inside `outer`.
-    #[must_use]
-    pub const fn is_inside(self, outer: Self) -> bool {
-        self.lo.0 >= outer.lo.0 && self.hi.0 <= outer.hi.0
-    }
 }
 
 impl fmt::Display for FreqRange {
@@ -124,12 +109,38 @@ impl fmt::Display for FreqRange {
 
 /// A channel number outside the range the profile types allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("{band} channel {value} is outside {min}–{max}")]
+#[error("{band} channel {value} is outside {}–{}", .band.range().start(), .band.range().end())]
 pub struct ChannelError {
-    band: &'static str,
+    band: ChannelBand,
     value: u64,
-    min: u8,
-    max: u8,
+}
+
+/// The band of a channel number, as its error names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChannelBand {
+    /// 2.4 GHz: [`Channel24`].
+    Ghz24,
+    /// 5 GHz: [`Channel5`].
+    Ghz5,
+}
+
+impl ChannelBand {
+    /// Its channel numbers.
+    const fn range(self) -> RangeInclusive<u8> {
+        match self {
+            Self::Ghz24 => Channel24::RANGE,
+            Self::Ghz5 => Channel5::RANGE,
+        }
+    }
+}
+
+impl fmt::Display for ChannelBand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Ghz24 => "2.4 GHz",
+            Self::Ghz5 => "5 GHz",
+        })
+    }
 }
 
 /// IEEE 802.11-2020 Annex E: 2.4 GHz channel n is centred at 2407 + 5n MHz.
@@ -173,11 +184,9 @@ impl Channel24 {
     /// The value `n`, if it is in range.
     #[must_use]
     pub const fn new(n: u8) -> Option<Self> {
-        match NonZeroU8::new(n) {
-            Some(number) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
-                Some(Self(number))
-            }
-            _ => None,
+        match nonzero_in(n, &Self::RANGE) {
+            Some(number) => Some(Self(number)),
+            None => None,
         }
     }
 
@@ -209,14 +218,10 @@ impl TryFrom<u64> for Channel24 {
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         u8::try_from(value)
             .ok()
-            .filter(|n| Self::RANGE.contains(n))
-            .and_then(NonZeroU8::new)
-            .map(Self)
+            .and_then(Self::new)
             .ok_or(ChannelError {
-                band: "2.4 GHz",
+                band: ChannelBand::Ghz24,
                 value,
-                min: *Self::RANGE.start(),
-                max: *Self::RANGE.end(),
             })
     }
 }
@@ -239,11 +244,9 @@ impl Channel5 {
     /// The value `n`, if it is in range.
     #[must_use]
     pub const fn new(n: u8) -> Option<Self> {
-        match NonZeroU8::new(n) {
-            Some(number) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
-                Some(Self(number))
-            }
-            _ => None,
+        match nonzero_in(n, &Self::RANGE) {
+            Some(number) => Some(Self(number)),
+            None => None,
         }
     }
 
@@ -266,14 +269,10 @@ impl TryFrom<u64> for Channel5 {
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         u8::try_from(value)
             .ok()
-            .filter(|n| Self::RANGE.contains(n))
-            .and_then(NonZeroU8::new)
-            .map(Self)
+            .and_then(Self::new)
             .ok_or(ChannelError {
-                band: "5 GHz",
+                band: ChannelBand::Ghz5,
                 value,
-                min: *Self::RANGE.start(),
-                max: *Self::RANGE.end(),
             })
     }
 }
@@ -284,10 +283,23 @@ impl fmt::Display for Channel5 {
     }
 }
 
-/// Lower channel of a 5 GHz 40 MHz channel: 36 + 8k (36–140) or 149 + 8k (149–173).
+/// The lower channels of the 5 GHz 40 MHz raster's first run: 36 + 8k up to 140 (05 §4
+/// conventions, ADR-072), as the profile type's `onRaster40` (`nix/lib/profile-types.nix`).
+const RASTER_40_LOW: RangeInclusive<u8> = 36..=140;
+/// The lower channels of the raster's second run: 149 + 8k up to 173 (the same sources).
+const RASTER_40_HIGH: RangeInclusive<u8> = 149..=173;
+/// The step of the raster's runs, the 8 of 36 + 8k and 149 + 8k (the same sources): a 40 MHz
+/// channel spans eight channel numbers of 5 MHz (IEEE 802.11-2020 Annex E).
+const RASTER_40_STEP: u8 = 8;
+
+/// Whether `n` is the lower channel of a 5 GHz 40 MHz channel on the 802.11 raster.
 const fn is_on_raster_40(n: u8) -> bool {
-    (n >= 36 && n <= 140 && n.abs_diff(36).is_multiple_of(8))
-        || (n >= 149 && n <= 173 && n.abs_diff(149).is_multiple_of(8))
+    const fn on(n: u8, run: &RangeInclusive<u8>) -> bool {
+        n >= *run.start()
+            && n <= *run.end()
+            && n.abs_diff(*run.start()).is_multiple_of(RASTER_40_STEP)
+    }
+    on(n, &RASTER_40_LOW) || on(n, &RASTER_40_HIGH)
 }
 
 /// A 5 GHz 40 MHz pair `[n, n + 4]` on the 802.11 raster, primary below secondary (`ht40=1`,

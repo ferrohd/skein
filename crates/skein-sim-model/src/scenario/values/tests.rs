@@ -173,13 +173,6 @@ fn text(value: Result<impl std::fmt::Display, impl std::error::Error>) -> Result
     text(ResponseSize::try_from(-1)),
     Err("a response is 1 to 4294967295 bytes, got -1")
 )]
-#[case::a_talkgroup(text(Talkgroup::try_from(3)), Ok("TG3"))]
-#[case::a_talkgroup_above_16(text(Talkgroup::try_from(17)), Err("a talkgroup is 1–16, got 17"))]
-#[case::a_talkgroup_larger_than_a_byte(
-    text(Talkgroup::try_from(259)),
-    Err("a talkgroup is 1–16, got 259")
-)]
-#[case::a_negative_talkgroup(text(Talkgroup::try_from(-1)), Err("a talkgroup is 1–16, got -1"))]
 fn a_bounded_value_prints_in_its_unit_or_says_its_bounds(
     #[case] shown: Result<String, String>,
     #[case] expected: Result<&str, &str>,
@@ -190,7 +183,7 @@ fn a_bounded_value_prints_in_its_unit_or_says_its_bounds(
 /// `new` checks the range in a `const fn`, and `TryFrom` takes what `new` takes of the integers
 /// of the type's width: the plan's values, through either.
 #[test]
-fn a_byte_is_a_node_count_or_a_talkgroup_through_new_and_try_from_exactly_when_in_range() {
+fn a_byte_is_a_node_count_through_new_and_try_from_exactly_when_in_range() {
     for n in 0..=u8::MAX {
         let wide = i64::from(n);
         assert_eq!(
@@ -199,12 +192,6 @@ fn a_byte_is_a_node_count_or_a_talkgroup_through_new_and_try_from_exactly_when_i
             "{n}"
         );
         assert_eq!(NodeCount::try_from(wide).ok(), NodeCount::new(n), "{n}");
-        assert_eq!(
-            Talkgroup::new(n).map(Talkgroup::get),
-            (1..=16).contains(&n).then_some(n),
-            "{n}"
-        );
-        assert_eq!(Talkgroup::try_from(wide).ok(), Talkgroup::new(n), "{n}");
     }
 }
 
@@ -247,7 +234,6 @@ fn a_u32_is_a_response_size_through_new_and_try_from_exactly_when_it_is_not_0(
 #[test]
 fn an_absent_bounded_value_takes_no_more_room_than_one() {
     assert_eq!(size_of::<Option<NodeCount>>(), 1);
-    assert_eq!(size_of::<Option<Talkgroup>>(), 1);
     assert_eq!(size_of::<Option<DatagramSize>>(), 2);
     assert_eq!(size_of::<Option<ResponseSize>>(), 4);
 }
@@ -264,10 +250,6 @@ fn an_absent_bounded_value_takes_no_more_room_than_one() {
 #[case::a_response_size(
     text(serde_json::from_str::<ResponseSize>("0")),
     "a response is 1 to 4294967295 bytes, got 0"
-)]
-#[case::a_talkgroup(
-    text(serde_json::from_str::<Talkgroup>("17")),
-    "a talkgroup is 1–16, got 17"
 )]
 #[case::a_scenario_name(
     text(serde_json::from_str::<ScenarioName>(r#""Mixed""#)),

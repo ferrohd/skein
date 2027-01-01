@@ -4,7 +4,8 @@
 //! The multicast flows' groups, markings and packets (ADR-121), and the broadcasts' (ADR-140).
 //!
 //! - **Groups** (04 §9): ATAK's SA [`SA_GROUP`] and `GeoChat` [`CHAT_GROUP`]; talkgroup n's RTP on
-//!   `239.73.16.n:40000+2n` and its RTCP on the port after ([`talkgroup`]).
+//!   `239.73.16.n:40000+2n` and its RTCP on the port after ([`Talkgroup::rtp`],
+//!   [`Talkgroup::rtcp`]).
 //! - **Sending** ([`Marking`]): from the sender's address, which is also its `IP_MULTICAST_IF`
 //!   (the bound address alone already picks its interface; the option says so, as pttd's
 //!   `multicast-iface` does), with TTL [`MULTICAST_TTL`] and no loopback. PTT is marked CS6
@@ -31,6 +32,8 @@
 //!
 //! [`SA_GROUP`]: skein_common::radio::groups::SA_GROUP
 //! [`CHAT_GROUP`]: skein_common::radio::groups::CHAT_GROUP
+//! [`Talkgroup::rtp`]: skein_common::radio::groups::Talkgroup::rtp
+//! [`Talkgroup::rtcp`]: skein_common::radio::groups::Talkgroup::rtcp
 
 use std::mem::{offset_of, size_of};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -38,8 +41,6 @@ use std::ops::Range;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
-use skein_common::radio::groups::{TALKGROUP_BASE_PORT, TALKGROUP_NETWORK};
-use skein_sim_model::scenario::Talkgroup;
 use zerocopy::byteorder::network_endian::{U16, U32};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -186,18 +187,6 @@ const _: () = {
     assert!(size_of::<PttDatagram>() == RTP_DATAGRAM as usize);
     assert!(offset_of!(PttDatagram, header) == RTP_HEADER);
 };
-
-/// The RTP and RTCP groups and ports of `talkgroup` (04 §9).
-pub(super) fn talkgroup(talkgroup: Talkgroup) -> (SocketAddrV4, SocketAddrV4) {
-    let number = talkgroup.get();
-    let [a, b, c] = TALKGROUP_NETWORK;
-    let group = Ipv4Addr::new(a, b, c, number);
-    let rtp = TALKGROUP_BASE_PORT.saturating_add(u16::from(number).saturating_mul(2));
-    (
-        SocketAddrV4::new(group, rtp),
-        SocketAddrV4::new(group, rtp.saturating_add(1)),
-    )
-}
 
 /// How a flow's packets are marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

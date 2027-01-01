@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use rstest::rstest;
 use serde_json::{Value, json};
-use skein_common::radio::{Band, FreqRange, Khz, Mounting, ProfileName};
-use skein_common::testing::assert_text_forms;
+use skein_common::radio::{Band, Khz, Mounting, ProfileName};
+use skein_common::testing::{assert_text_forms, freq_range};
 use skein_common::units::Dbm;
 use strum::VariantArray;
 
@@ -75,7 +75,7 @@ fn shipped_etsi_has_the_values_of_the_plan() {
     assert_eq!(p.gateway(), Gateway::Allowed);
 
     assert_eq!(p.mesh24().channel().number(), 1);
-    assert_eq!(p.mesh24().block(), FreqRange::mhz(2402, 2442));
+    assert_eq!(p.mesh24().block(), freq_range(2402, 2442));
     assert_eq!(p.mesh24().channel().centre(), Khz::from_mhz(2412));
     assert_eq!(p.mesh24().limits().max_eirp(), Some(Dbm::from_whole(20)));
     assert_eq!(p.mesh24().limits().max_conducted(), None);

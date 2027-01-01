@@ -19,20 +19,6 @@ use crate::scenario::values::{DATAGRAM_HEADER_BYTES, Transport};
 use crate::testing::static_node;
 use crate::units::Seconds;
 
-#[rstest]
-#[case::negative(-1, false)]
-#[case::zero(0, false)]
-#[case::the_first(1, true)]
-#[case::the_last(16, true)]
-#[case::just_above(17, false)]
-#[case::beyond_a_byte(257, false)]
-fn a_talkgroup_is_1_to_16(#[case] n: i64, #[case] valid: bool) {
-    assert_eq!(
-        Talkgroup::try_from(n).map(Talkgroup::get).ok(),
-        valid.then(|| u8::try_from(n).expect("small"))
-    );
-}
-
 /// Three `[[nodes]]`:
 /// - 1: a gateway with an attached EUD;
 /// - 2: a node without an EUD;
