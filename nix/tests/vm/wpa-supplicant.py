@@ -17,24 +17,28 @@ namespace (ADR-160). So a socket released in B's namespace with the port IDs of 
 it was, where stock cfg80211 takes A's mesh24 out of its mesh.
 
 The skein module's `wpa_supplicant@` units run each band's wpa_supplicant as skein-radiod will (ADR-186), from the
-configurations in /run/skein/radiod (ADR-209): started and stopped over D-Bus through skein-systemd, each job within
-radiod's command bound (`unit-job`, skein-systemd's example), so a job that outlasts it fails the test, and each stop a
-clean exit, not one systemd killed at TimeoutStopSec, which unit-job reads: a stop systemd kills ends unit-job with its
-own exit status, as a slow ExecStop shows. Their start and stop jobs are timed here, RUNS times in each case: a start, a
-stop while the band is joined to its peer, and on mesh5 a stop during its CAC. The longest set the bound (ADR-192 item
-2, ADR-208): twice it, rounded up to the next 100 ms. Their control sockets share /run/wpa_supplicant, which a band's
-stop leaves to the other band (ADR-209).
+configurations in /run/skein/radiod (ADR-209): started and stopped over D-Bus through skein-systemd, each command within
+radiod's command bound (`unit-job`, skein-systemd's example), so one that outlasts it fails the test, and each stop a
+clean exit. Their start and stop commands are timed here, RUNS times in each case: a start, a stop while the band is
+joined to its peer, and on mesh5 a stop during its CAC. The longest set the bound (ADR-192 item 2, ADR-208, ADR-223):
+twice it, rounded up to the next 100 ms. Their control sockets share /run/wpa_supplicant, which a band's stop leaves to
+the other band (ADR-209). A slow ExecStop makes systemd kill a stop at TimeoutStopSec: with the units' timeouts as
+shipped the stop outlasts the bound and the next stop reads the kill; with the job timeout lifted and a longer bound
+unit-job reads it itself, a unit unloaded at once included, as its stop pins the unit; the references it holds are read
+while it keeps its connection (`--hold`).
 
 params: version (the pinned wpa_supplicant release); the configurations mesh5, mesh24, obss_mesh, unit_mesh24,
 unit_mesh5 and the access points neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix); radiod_dir
 (radiod's runtime directory, skein.wpaSupplicant.configDirectory, which the units read their configurations from);
-slow_stop (a drop-in whose ExecStop outlasts TimeoutStopSec); netlink_release (netlink_release.py); guest_files
-(guest_files.py, which reads a file or a long output whole).
+slow_stop, no_job_timeout and collect_failed (runtime drop-ins: an ExecStop that outlasts TimeoutStopSec, no
+JobTimeoutSec, CollectMode=inactive-or-failed); netlink_release (netlink_release.py); guest_files (guest_files.py, which
+reads a file or a long output whole).
 """
 
 import re
 import runpy
 import statistics
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Literal, NamedTuple
 
@@ -51,10 +55,10 @@ KEY_REFUSED = ("kernel reports: key setting validation failed", "Failed to get c
 NETLINK_GENERIC = 16
 # How often each of the units' jobs is timed, in each case.
 RUNS = 20
-# unit-job's exit statuses: of a job systemd failed or that outlasted its bound, and of a stop that left a service that
-# did not stop cleanly.
-FAILED = 1
+# unit-job's exit statuses: of a stop that left a service that did not stop cleanly, and of a job that outlasted its
+# bound.
 UNCLEAN = 3
+TIMED_OUT = 4
 
 
 class Key(NamedTuple):
@@ -289,35 +293,81 @@ with subtest("a band's stop leaves the control socket of the other band's wpa_su
     machine.wait_until_succeeds('test -z "$(ip netns pids c)"', timeout=timedelta(seconds=30))
 
 
-def refs(unit: str) -> str:
-    """The bus clients that hold a reference to the unit (its Refs property), one name each."""
-    return machine.succeed(f"systemctl show -p Refs --value {unit}").strip()
+MESH24 = "wpa_supplicant@mesh24.service"
+DROP_INS = f"/run/systemd/system/{MESH24}.d"
 
 
-with subtest("a stop systemd kills at TimeoutStopSec is no clean stop, and the stop's reference goes either way"):
-    unit = "wpa_supplicant@mesh24.service"
-    drop_in = f"/run/systemd/system/{unit}.d"
-    unit_job("start", "mesh24")
+def drop_ins(*names: str) -> None:
+    """mesh24's unit with these runtime drop-ins alone, of slow_stop, no_job_timeout and collect_failed."""
+    machine.succeed(f"rm -rf {DROP_INS}", f"mkdir -p {DROP_INS}")
+    for name in names:
+        machine.succeed(f"install -m 644 {params[name]} {DROP_INS}/{name}.conf")
+    machine.succeed("systemctl daemon-reload")
+
+
+def refs() -> str:
+    """The bus clients that hold a reference to mesh24's unit (its Refs property)."""
+    return machine.succeed(f"systemctl show -p Refs --value {MESH24}").strip()
+
+
+def held_stop(within: str, while_connected: Callable[[], None]) -> int:
+    """unit-job's exit status from a stop of mesh24's unit with --hold: `while_connected` runs after the stop, while
+    unit-job still holds its connection to the bus, and with it its references."""
+    machine.succeed("rm -f /tmp/held.*", "mkfifo /tmp/held.stdin")
     machine.succeed(
-        f"mkdir -p {drop_in}",
-        f"install -m 644 {params['slow_stop']} {drop_in}/slow-stop.conf",
-        "systemctl daemon-reload",
+        f"(unit-job stop {MESH24} {within} --hold < /tmp/held.stdin > /tmp/held.out 2>&1;"
+        " echo $? > /tmp/held.status) >/dev/null 2>&1 &"
     )
-    # The stop lasts until systemd kills it, past radiod's bound, which --within lifts for it: unit-job exits with
-    # UNCLEAN, the result systemd kept is `timeout`, and unit-job's reference is gone.
-    status, output = machine.execute(f"unit-job stop {unit} --within 2s 2>&1")
-    assert status == UNCLEAN, f"exit status {status}: {output}"
-    assert machine.succeed(f"systemctl show -p Result --value {unit}").strip() == "timeout"
-    assert refs(unit) == "", refs(unit)
-    # A stop that outlasts its bound: unit-job gives up with its reference held, which systemd drops when unit-job's
-    # connection ends, as it exits.
-    machine.succeed(f"systemctl reset-failed {unit}")
+    # unit-job's stdin stays open as long as this writer lives.
+    machine.succeed("(sleep 600 > /tmp/held.stdin) >/dev/null 2>&1 & echo $! > /tmp/held.writer")
+    machine.wait_until_succeeds("test -s /tmp/held.out", timeout=timedelta(seconds=10))
+    while_connected()
+    machine.succeed("kill $(cat /tmp/held.writer)")
+    machine.wait_until_succeeds("test -s /tmp/held.status", timeout=timedelta(seconds=10))
+    return int(machine.succeed("cat /tmp/held.status"))
+
+
+def no_refs() -> None:
+    machine.wait_until_succeeds(f'test -z "$(systemctl show -p Refs --value {MESH24})"', timeout=timedelta(seconds=5))
+
+
+def held_ref() -> None:
+    assert refs() != "", "no reference while unit-job is connected"
+
+
+with subtest("the client reads a killed stop's result: with no job timeout and a longer bound, UNCLEAN"):
+    drop_ins("slow_stop", "no_job_timeout")
     unit_job("start", "mesh24")
-    status, output = machine.execute(f"unit-job stop {unit} --within 100ms 2>&1")
-    assert status == FAILED and "within 100 ms" in output, f"exit status {status}: {output}"
-    machine.wait_until_succeeds(f"systemctl is-failed --quiet {unit}", timeout=timedelta(seconds=10))
-    assert refs(unit) == "", refs(unit)
-    machine.succeed(f"rm -r {drop_in}", "systemctl daemon-reload", f"systemctl reset-failed {unit}")
+    # The stop lasts until systemd kills it at TimeoutStopSec; with the job left to end and a bound past it, unit-job
+    # reads the result, `timeout`, and its reference is gone while it is still connected.
+    status = held_stop("--within 2s", no_refs)
+    assert status == UNCLEAN, machine.succeed("cat /tmp/held.out")
+    assert machine.succeed(f"systemctl show -p Result --value {MESH24}").strip() == "timeout"
+    machine.succeed(f"systemctl reset-failed {MESH24}")
+
+with subtest("the stop pins the unit: a killed unit unloaded at once still reads as killed"):
+    # CollectMode=inactive-or-failed unloads the failed unit as soon as nothing references it: unpinned, the result read
+    # after the stop would load it anew and read `success`. Only the exit status is asserted, as the unit is gone after.
+    drop_ins("slow_stop", "no_job_timeout", "collect_failed")
+    unit_job("start", "mesh24")
+    status, output = machine.execute(f"unit-job stop {MESH24} --within 2s 2>&1")
+    assert status == UNCLEAN, f"exit status {status}: {output}"
+
+with subtest("the shipped timeouts: a stop systemd kills outlasts radiod's bound, and the next stop reads the kill"):
+    # Only ExecStop is slowed: JobTimeoutSec and the command's deadline, both the bound, end the stop before
+    # TimeoutStopSec kills the service. unit-job gives up with its reference held until its connection ends.
+    drop_ins("slow_stop")
+    unit_job("start", "mesh24")
+    status = held_stop("", held_ref)
+    assert status == TIMED_OUT, machine.succeed("cat /tmp/held.out")
+    assert refs() == "", refs()
+    machine.wait_until_succeeds(f"systemctl is-failed --quiet {MESH24}", timeout=timedelta(seconds=10))
+    assert machine.succeed(f"systemctl show -p Result --value {MESH24}").strip() == "timeout"
+    # radiod's next command is the next stop: the unit is failed, the job ends at once, and the result is the kill's.
+    status, output = machine.execute(f"unit-job stop {MESH24} 2>&1")
+    assert status == UNCLEAN, f"exit status {status}: {output}"
+    drop_ins()
+    machine.succeed(f"rm -r {DROP_INS}", "systemctl daemon-reload", f"systemctl reset-failed {MESH24}")
 
 
 with subtest("mesh5 and mesh24 start on both nodes"):

@@ -64,7 +64,8 @@ trait Manager {
     /// references (`unit_may_gc`), until the client drops the reference or leaves the bus.
     fn ref_unit(&self, name: &str) -> zbus::Result<()>;
 
-    /// Drops one reference of this client's to the unit.
+    /// Drops one reference of this client's to the unit, sent without waiting for a reply.
+    #[zbus(no_reply)]
     fn unref_unit(&self, name: &str) -> zbus::Result<()>;
 
     /// A job ended, with `result`.
@@ -179,10 +180,11 @@ pub struct ZeroLimit;
 
 /// The longest `wpa_supplicant@` command the `wpa-supplicant` VM test measured, as radiod will run
 /// it (ADR-223): 76.7 ms, a stop of `mesh24` joined to its peer, with the service pinned and its
-/// result read after the job, of 20 starts and 20 stops of each band (stops while joined,
-/// `mesh5`'s also in its CAC), the two bands' cycles overlapping as radiod runs them and every
-/// command within the bound (CI run 53140505096, 2027-01-01). The T27 bench measures again on the
-/// reference cards (ADR-192 item 2).
+/// result read after the job, of 20 starts and 20 stops of each band (stops while joined, `mesh5`'s
+/// also in its CAC), the two bands' cycles overlapping as radiod runs them and every command within
+/// the bound (CI run 53140505096, 2027-01-01); the same test on a later run, 58.2 ms (CI run
+/// 53165150293), and the longer of the two stands. The T27 bench measures again on the reference
+/// cards (ADR-192 item 2).
 const LONGEST_MEASURED_COMMAND: Duration = Duration::from_micros(76_700);
 
 /// How often radiod's loop pings its watchdog, `WatchdogSec`/2: 5 s (07 §8.1, ADR-192 item 1).
@@ -288,17 +290,23 @@ impl Systemd {
     /// (`unit_may_gc`'s `bus_track` count, `src/core/unit.c`), so the result read is the one its
     /// run ended with, never the default of a unit loaded anew.
     ///
-    /// The reference is dropped after a stop or a read that failed too (`pinned`). A command that
-    /// outlasts its bound is dropped at its deadline with the reference held: it lasts until the
-    /// client leaves the bus, when systemd drops the client's references
-    /// (`bus_unit_track_handler`, `src/core/dbus-unit.c`), and keeps the unit loaded until then,
-    /// which costs nothing else.
+    /// The reference is dropped after a stop or a read that failed too (`pinned`), by a request
+    /// that waits for no reply. A command that outlasts its bound is dropped at its deadline with
+    /// the reference held: it lasts until the client leaves the bus, when systemd drops the
+    /// client's references (`bus_unit_track_handler`, `src/core/dbus-unit.c`), and keeps the unit
+    /// loaded until then, which costs nothing else.
+    ///
+    /// With the `wpa_supplicant@` units' timeouts, at most the bound (ADR-192 item 4), a stop that
+    /// systemd has to kill outlasts the bound: the job's own timeout (`JobTimeoutSec`, counted from
+    /// when systemd installs the job) and the command's deadline end it before `TimeoutStopSec`
+    /// kills the service, so the command fails with [`SystemdError::Timeout`], and the kill shows
+    /// on the next stop, whose result reads `timeout` ([`Stopped::Unclean`]).
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
     /// [`SystemdError::NoJobResult`] if the signals ended first,
     /// [`SystemdError::UnknownServiceResult`] for a result this systemd added,
-    /// [`SystemdError::Timeout`] if it outlasted the bound, or a bus error, the reference's
+    /// [`SystemdError::Timeout`] if it outlasted the bound, or a bus error, a refused reference
     /// included.
     pub async fn stop(&self, unit: &UnitName) -> Result<Stopped, SystemdError> {
         bounded(self.bound, Command::Stop, unit, |deadline| async move {
@@ -451,10 +459,11 @@ where
 }
 
 /// `body`'s outcome with a unit pinned for it: `pin` first, then `body`, then `unpin`, whatever
-/// `body` came to, so a stop that failed drops its reference too. A failed `body`'s error is the
-/// outcome, as it says what the command came to; a failed unpin's is then dropped, and its
-/// reference lasts until the client leaves the bus. After a `body` that succeeded, a failed unpin
-/// is the outcome. A `pin` that failed runs neither.
+/// `body` came to, so a stop that failed drops its reference too. `unpin` sends its request and
+/// waits for no reply (`UnrefUnit` is `no_reply`), so it costs the command no round trip, and its
+/// failure, a request that could not be sent, never replaces `body`'s outcome: the reference then
+/// lasts until the client leaves the bus. A `pin` that failed, a refused reference, fails the
+/// command and runs neither.
 async fn pinned<T>(
     pin: impl Future<Output = Result<(), SystemdError>>,
     body: impl Future<Output = Result<T, SystemdError>>,
@@ -462,10 +471,8 @@ async fn pinned<T>(
 ) -> Result<T, SystemdError> {
     pin.await?;
     let outcome = body.await;
-    let unpinned = unpin().await;
-    let value = outcome?;
-    unpinned?;
-    Ok(value)
+    let _unsent = unpin().await;
+    outcome
 }
 
 /// Why a service stopped, if systemd says so by `deadline`, its command's: a job systemd reported
@@ -889,7 +896,10 @@ pub enum Stopped {
     Clean,
     /// A service whose last run did not end cleanly: [`ServiceResult::Timeout`] when systemd killed
     /// it at its `TimeoutStopSec`, or what ended a run that had failed before the stop (the stop of
-    /// a failed unit is `done` at once, its result kept), so not every one is a kill.
+    /// a failed unit is `done` at once, its result kept), so not every one is a kill. With the
+    /// `wpa_supplicant@` units' timeouts a kill outlasts the stop that caused it, which fails with
+    /// [`SystemdError::Timeout`], and shows here on the next stop, which radiod's next command
+    /// runs and reads (S3.04).
     Unclean(ServiceFailure),
     /// A unit other than a service, which has no service result to read: its job's `done` is all
     /// systemd says.

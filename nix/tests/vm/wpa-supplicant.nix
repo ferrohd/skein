@@ -16,8 +16,10 @@
 # - a socket released in B's namespace with the port IDs of A's mesh24 supplicant leaves A's mesh as
 #   it was: Skein's cfg80211 acts on a released socket only in its own namespace (ADR-160).
 # - the skein module's wpa_supplicant@ units, started and stopped over D-Bus through skein-systemd as
-#   skein-radiod will run them (ADR-186): their jobs timed, the measurement of radiod's command bound
-#   (ADR-192 item 2), and the control sockets' directory kept when one band stops (ADR-209).
+#   skein-radiod will run them (ADR-186): their commands timed, the measurement of radiod's command
+#   bound (ADR-192 item 2, ADR-223); the control sockets' directory kept when one band stops
+#   (ADR-209); a stop systemd kills, read on the next stop with the shipped timeouts, and by the
+#   pinned stop itself with the job timeout lifted.
 # The radar move (011/012/013) is exercised by the dfs-radar scenario (S3.06).
 # Script: wpa-supplicant.py.
 {
@@ -57,14 +59,23 @@ let
     rssi = -82;
     ssid = "skein-units";
   };
-  # A stop slower than the units' TimeoutStopSec, so systemd kills it (unit-job's UNCLEAN): a runtime
-  # drop-in the test installs and removes. No job timeout, so the stop job ends after the kill, as it
-  # does whenever the stop timeout fires first.
+  # Runtime drop-ins the test installs and removes on wpa_supplicant@mesh24 (systemd.unit(5)):
+  # - slowStop: a stop slower than the units' TimeoutStopSec, so systemd kills it; the unit's own
+  #   timeouts stay, as shipped;
+  # - noJobTimeout: no job timeout, so the killing stop's job ends after the kill, and the client,
+  #   with a longer bound (--within), reads its result;
+  # - collectFailed: a failed unit unloaded at once, so only a pinned stop still reads its result.
   slowStop = pkgs.writeText "slow-stop.conf" ''
-    [Unit]
-    JobTimeoutSec=infinity
     [Service]
     ExecStop=${pkgs.coreutils}/bin/sleep 1
+  '';
+  noJobTimeout = pkgs.writeText "no-job-timeout.conf" ''
+    [Unit]
+    JobTimeoutSec=infinity
+  '';
+  collectFailed = pkgs.writeText "collect-failed.conf" ''
+    [Unit]
+    CollectMode=inactive-or-failed
   '';
   # A mesh on 36+40 that starts disabled, so a scan can see the access point first.
   obssMesh = pkgs.writeText "mesh-obss.conf" ''
@@ -152,6 +163,8 @@ pkgs.testers.runNixOSTest {
       unit_mesh5 = "${unitMesh5}";
       radiod_dir = nodes.machine.skein.wpaSupplicant.configDirectory;
       slow_stop = "${slowStop}";
+      no_job_timeout = "${noJobTimeout}";
+      collect_failed = "${collectFailed}";
       netlink_release = "${./lib/netlink_release.py}";
       guest_files = "${./lib/guest_files.py}";
     };

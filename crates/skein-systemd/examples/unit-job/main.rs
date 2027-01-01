@@ -9,14 +9,17 @@
 //!
 //! Its exit status:
 //! - 0: the job ended within its bound, and it prints the duration in whole microseconds;
-//! - 1 (`FAILED`): systemd failed the job, or it outlasted its bound;
+//! - 1 (`FAILED`): systemd failed the job, or the bus did;
 //! - 2: clap refused an argument, after its usage;
 //! - 3 (`UNCLEAN`): a stop left a service that did not stop cleanly, killed at its
-//!   `TimeoutStopSec` or failed before.
+//!   `TimeoutStopSec` or failed before;
+//! - 4 (`TIMED_OUT`): the job outlasted its bound. With the `wpa_supplicant@` units' timeouts, a
+//!   stop systemd has to kill ends so, and the next stop exits with `UNCLEAN`.
 //!
 //! `--within` bounds the job by another span, to measure where jobs take longer, as on the T27
 //! bench's reference cards, whose units' `TimeoutStopSec` and `JobTimeoutSec`, at most the bound,
-//! must then be raised too.
+//! must then be raised too. `--hold` keeps the connection to systemd open after the job until
+//! stdin closes, so a test reads the references the client still holds while it is connected.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -44,6 +47,9 @@ struct Cli {
     /// if none.
     #[arg(long, value_name = "SPAN", value_parser = within)]
     within: Option<Limit>,
+    /// Keep the connection to systemd open after the job until stdin closes.
+    #[arg(long)]
+    hold: bool,
 }
 
 /// A job `unit-job` times.
@@ -71,10 +77,12 @@ fn unit_name(text: &str) -> Result<UnitName, String> {
         .map_err(|e: UnitNameError| ErrorChain(&e).to_string())
 }
 
-/// The exit status of a job systemd failed, or that outlasted its bound.
+/// The exit status of a job systemd failed, or the bus.
 const FAILED: u8 = 1;
 /// The exit status of a stop that left a service that did not stop cleanly.
 const UNCLEAN: u8 = 3;
+/// The exit status of a job that outlasted its bound.
+const TIMED_OUT: u8 = 4;
 
 /// Why a `--within` span is no bound.
 #[derive(Debug, Error)]
@@ -122,7 +130,15 @@ impl JobError {
     /// The exit status it ends unit-job with.
     const fn exit_status(&self) -> u8 {
         match self {
-            Self::Systemd(_) => FAILED,
+            Self::Systemd(SystemdError::Timeout { .. }) => TIMED_OUT,
+            Self::Systemd(
+                SystemdError::Bus(_)
+                | SystemdError::Job { .. }
+                | SystemdError::UnknownJobResult { .. }
+                | SystemdError::NoJobResult { .. }
+                | SystemdError::UnknownServiceResult { .. }
+                | SystemdError::UnknownState { .. },
+            ) => FAILED,
             Self::Unclean { .. } => UNCLEAN,
         }
     }
@@ -132,22 +148,41 @@ impl JobError {
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     let limit = cli.within.unwrap_or(COMMAND_BOUND);
-    match timed(cli.job.into(), &cli.unit, limit).await {
+    let systemd = match Systemd::connect(Bound::Within(limit)).await {
+        Ok(systemd) => systemd,
+        Err(e) => return failed(&JobError::from(e)),
+    };
+    let status = match timed(&systemd, cli.job.into(), &cli.unit).await {
         Ok(took) => {
             println!("{}", took.as_micros());
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("unit-job: {}", ErrorChain(&e));
-            ExitCode::from(e.exit_status())
-        }
+        Err(e) => failed(&e),
+    };
+    if cli.hold {
+        hold_until_stdin_closes();
+    }
+    status
+}
+
+/// Says why unit-job failed, and the exit status that says so.
+fn failed(e: &JobError) -> ExitCode {
+    eprintln!("unit-job: {}", ErrorChain(e));
+    ExitCode::from(e.exit_status())
+}
+
+/// Blocks until stdin closes, with the connection to systemd open meanwhile, and with it every
+/// reference the client holds: the bus drops a client's references only when it leaves. The
+/// connection's reader does not run meanwhile, which a connection that asks for nothing does not
+/// need.
+fn hold_until_stdin_closes() {
+    if let Err(e) = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()) {
+        eprintln!("unit-job: reading stdin: {e}");
     }
 }
 
-/// How long `job` of `unit` took within `limit`, timed around skein-systemd's command alone, not
-/// the connection.
-async fn timed(job: Job, unit: &UnitName, limit: Limit) -> Result<Duration, JobError> {
-    let systemd = Systemd::connect(Bound::Within(limit)).await?;
+/// How long `job` of `unit` took, timed around skein-systemd's command alone, not the connection.
+async fn timed(systemd: &Systemd, job: Job, unit: &UnitName) -> Result<Duration, JobError> {
     let began = Instant::now();
     match job {
         Job::Start => systemd.start(unit).await?,

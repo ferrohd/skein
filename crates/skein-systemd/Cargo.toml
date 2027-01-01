@@ -46,7 +46,8 @@ rstest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
-# unit-job's tests use its `test-util` items (`testing::limit`, `testing::unit_name`).
+# This crate's own `test-util` items (`testing::limit`, `testing::unit_name`), which the unit-job
+# example's tests use: an example links the library as another crate would.
 skein-systemd = { workspace = true, features = ["test-util"] }
 # Paused time (`start_paused`) for the bound's tests.
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

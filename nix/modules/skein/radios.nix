@@ -37,10 +37,10 @@ in
     pkgsText = "skeinPkgs";
   };
 
-  # Read-only, so the template and what reads it (radiod's unit, S3.04; the wpa-supplicant VM test)
-  # name one directory.
+  # Read-only, so the template and what reads it name one directory: the wpa-supplicant VM test, and
+  # radiod's unit, whose RuntimeDirectory S3.04 derives from it (its path under /run).
   options.skein.wpaSupplicant.configDirectory = mkOption {
-    type = types.str;
+    type = types.strMatching "/.+";
     default = "/run/skein/radiod";
     readOnly = true;
     internal = true;

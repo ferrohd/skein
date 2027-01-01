@@ -46,9 +46,11 @@ with it (S3.04).
   a `#[must_use]` `Stopped`: `Clean` where systemd leaves the service dead (`success`, or a skip by `ExecCondition=`,
   `service_enter_dead` in systemd v262.2), `Unclean` with a `ServiceFailure` where it leaves it failed, or
   `NoServiceResult` for a unit that is no service. The service result is parsed once, into `ServiceResult`, which failed
-  jobs' explanations carry too. The service is pinned for the read: `RefUnit` before the stop, `UnrefUnit` after the
-  read, on a failed stop too (`pinned`), as systemd unloads no unit a client references, so the result is the run's own,
-  never a reloaded unit's default. A stop that outlasts its bound is dropped with its reference held, which lasts until
-  the client leaves the bus. An unclean stop is no error: the unit is down, and a failed unit keeps its result, so a
-  later stop would fail again; the consumer decides (radiod logs and counts it, S3.04; skein-sim ignores it, and a
-  result this systemd added too).
+  jobs' explanations carry too. The service is pinned for the read: `RefUnit` before the stop, awaited (a refused
+  reference fails the stop), and `UnrefUnit` after the read, on a failed stop too (`pinned`), sent without waiting for a
+  reply, its failure never replacing the stop's outcome; systemd unloads no unit a client references, so the result is
+  the run's own. A stop that outlasts its bound is dropped with its reference held, which lasts until the client leaves
+  the bus. With the `wpa_supplicant@` units' shipped timeouts, at most the bound, a stop systemd has to kill outlasts
+  the bound (`command-timeout`), and the kill shows on radiod's next command, whose stop reads it (S3.04). An unclean
+  stop is no error: the unit is down, and a failed unit keeps its result, so a later stop would fail again; the consumer
+  decides (radiod logs and counts it, S3.04; skein-sim ignores it, and a result this systemd added too).

@@ -915,6 +915,7 @@ fn a_limit_is_longer_than_zero_and_ordered_by_its_time() {
     Duration::from_micros(76_700),
     Some(limit(ms(200)))
 )]
+#[case::the_same_stop_measured_again(Duration::from_micros(58_200), Some(limit(ms(200))))]
 #[case::the_stop_that_read_a_reloaded_unit(Duration::from_micros(78_900), Some(limit(ms(200))))]
 #[case::the_stop_before_it_read_its_result(Duration::from_micros(55_200), Some(limit(ms(200))))]
 #[case::the_first_measurement(Duration::from_micros(54_400), Some(limit(ms(200))))]
@@ -925,7 +926,7 @@ fn a_limit_is_longer_than_zero_and_ordered_by_its_time() {
 #[case::one_that_reaches_it(ms(2_451), None)]
 #[case::the_longest_duration_there_is(Duration::MAX, None)]
 #[case::nothing_measured(Duration::ZERO, None)]
-fn the_bound_is_twice_the_longest_job_rounded_up_to_the_next_100_ms(
+fn the_bound_is_twice_the_longest_command_rounded_up_to_the_next_100_ms(
     #[case] longest: Duration,
     #[case] bound: Option<Limit>,
 ) {
@@ -1102,19 +1103,34 @@ async fn a_failed_stop_drops_its_reference_and_reports_its_own_error(
     assert_eq!(*calls.borrow(), ["ref", "stop and read", "unref"]);
 }
 
+#[rstest]
+#[case::a_stop_that_succeeded_and_an_unsent_unref(Ok(Stopped::Clean), Err(failed()))]
+#[case::a_stop_that_succeeded_and_a_sent_unref(Ok(Stopped::Clean), Ok(()))]
+#[case::a_failed_stop_and_an_unsent_unref(Err(failed()), Err(failed()))]
 #[tokio::test]
-async fn a_reference_that_is_not_dropped_fails_a_stop_that_succeeded() {
+async fn a_stop_keeps_its_outcome_whatever_its_unref(
+    #[case] stop: Result<Stopped, SystemdError>,
+    #[case] unref: Result<(), SystemdError>,
+) {
     let calls = Calls::default();
+    let expected = stop
+        .as_ref()
+        .map(|&stopped| stopped)
+        .map_err(SystemdError::kind);
     let outcome = pinned(
         step(&calls, "ref", Ok(())),
-        step(&calls, "stop and read", Ok(Stopped::Clean)),
-        async || step(&calls, "unref", Err(failed())).await,
+        step(&calls, "stop and read", stop),
+        async || step(&calls, "unref", unref).await,
     )
     .await;
-    assert!(
-        matches!(outcome, Err(SystemdError::NoJobResult { .. })),
-        "{outcome:?}"
+    assert_eq!(
+        outcome
+            .as_ref()
+            .map(|&stopped| stopped)
+            .map_err(SystemdError::kind),
+        expected
     );
+    assert_eq!(*calls.borrow(), ["ref", "stop and read", "unref"]);
 }
 
 #[tokio::test]

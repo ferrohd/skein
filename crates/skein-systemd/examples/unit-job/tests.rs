@@ -7,8 +7,8 @@ use clap::CommandFactory;
 use clap::error::ErrorKind;
 use rstest::rstest;
 use skein_common::testing::{ms, secs};
-use skein_systemd::ServiceResult;
 use skein_systemd::testing::{limit, unit_name};
+use skein_systemd::{Command, ServiceResult};
 
 use super::*;
 
@@ -69,15 +69,27 @@ fn a_bad_argument_is_refused_before_any_job(#[case] args: [&str; 3], #[case] kin
 }
 
 #[test]
-fn a_failed_job_and_an_unclean_stop_have_exit_statuses_of_their_own() {
+fn a_failed_job_an_unclean_stop_and_a_job_out_of_time_have_exit_statuses_of_their_own() {
     let unit = unit_name("wpa_supplicant@mesh5.service");
     let failed = JobError::Systemd(SystemdError::NoJobResult {
         job: Job::Stop,
         unit: unit.clone(),
     });
+    let timed_out = JobError::Systemd(SystemdError::Timeout {
+        command: Command::Stop,
+        unit: unit.clone(),
+        bound: ms(200),
+    });
     let Stopped::Unclean(failure) = Stopped::from(ServiceResult::Timeout) else {
         panic!("a timeout leaves the service failed");
     };
     let unclean = JobError::Unclean { unit, failure };
-    assert_eq!((failed.exit_status(), unclean.exit_status()), (1, 3));
+    assert_eq!(
+        (
+            failed.exit_status(),
+            unclean.exit_status(),
+            timed_out.exit_status()
+        ),
+        (1, 3, 4)
+    );
 }

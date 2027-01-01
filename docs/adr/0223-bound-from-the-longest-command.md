@@ -14,7 +14,8 @@ Owner decision of 2027-01-01 on #827.
    up to the next multiple of 100 ms, below the watchdog's ping interval of 5 s. The Rust constant is
    `LONGEST_MEASURED_COMMAND` in skein-systemd, whose doc comment cites its CI run; `COMMAND_BOUND` is computed from it.
 2. **A stop pins the service for its result read.** skein-systemd references the unit (`RefUnit`) before the stop job
-   and drops the reference (`UnrefUnit`) after the read, and after a stop or a read that failed too. systemd unloads no
+   and drops the reference (`UnrefUnit`, sent without waiting for a reply, its failure never replacing the stop's
+   outcome) after the read, and after a stop or a read that failed too. systemd unloads no
    unit a client references (`unit_may_gc`'s `bus_track` count, `src/core/unit.c`; `method_ref_unit`,
    `src/core/dbus-manager.c`; systemd v262.2), so the result read is the run's own. A stop that outlasts its bound is
    dropped at its deadline with the reference held, and systemd drops it when the client leaves the bus
@@ -31,6 +32,11 @@ Owner decision of 2027-01-01 on #827.
   cleanly may be unloaded before the read, and systemd loads it anew to answer, whose `Result` is the default
   `success`: right by the rule that systemd keeps failed units loaded (`CollectMode=inactive`), but inferred, and wrong
   for any unit that sets `CollectMode=inactive-or-failed`.
+- With the units' shipped timeouts, `JobTimeoutSec` and `TimeoutStopSec` at the bound (ADR-192 item 4), the stop that
+  makes systemd kill the service does not read the kill: the job's timer, counted from when systemd installs the job
+  (`src/core/job.c`), and radiod's deadline end that command as `command-timeout` before `TimeoutStopSec` fires. The
+  kill shows on radiod's next command, whose stop of the failed unit reads `timeout` (S3.04). The pinned read matters
+  there, and wherever a stop outlives the kill.
 
 ## Rejected alternatives
 - **The job alone, as ADR-208 item 2 measured it:** the reads after it would run outside the measurement that bounds
