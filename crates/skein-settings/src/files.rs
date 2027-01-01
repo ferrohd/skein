@@ -19,8 +19,8 @@ use skein_common::units::{Db, Dbi, Dbm};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use toml::{Table, Value};
 
-use super::BandSwitch;
 use super::table;
+use super::{BandSwitch, SectionError};
 
 /// `[node]` in either file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -146,6 +146,20 @@ impl ServiceSections {
             Section::Gateway => self.gateway.as_ref(),
             Section::Eud => self.eud.as_ref(),
         }
+    }
+
+    /// `section` as its service's type `T`, if either file has it.
+    pub(super) fn typed<T: DeserializeOwned>(
+        &self,
+        section: Section,
+    ) -> Result<Option<T>, SectionError> {
+        self.get(section)
+            .map(|table| {
+                Value::Table(table.clone())
+                    .try_into()
+                    .map_err(|source| SectionError::new(section, source))
+            })
+            .transpose()
     }
 
     fn merge(defaults: Self, overrides: Self) -> Self {

@@ -87,10 +87,12 @@ impl DefaultsTomlError {
     }
 }
 
-/// A service section that is not what its service reads ([`NodeSettings::section`]). No kind: the
-/// service wraps it in its own error, which has one (ADR-216 item 1).
+/// A service section that is not what its reader takes ([`NodeSettings::section`],
+/// [`NodeToml::section`]). No kind: the reader wraps it in its own error, which has one (ADR-216
+/// item 1).
 ///
 /// [`NodeSettings::section`]: super::NodeSettings::section
+/// [`NodeToml::section`]: super::NodeToml::section
 #[derive(Debug, Error)]
 #[error("[{section}] is not valid")]
 pub struct SectionError {

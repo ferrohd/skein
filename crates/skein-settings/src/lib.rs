@@ -18,7 +18,6 @@ use serde::de::DeserializeOwned;
 use skein_common::identity::{Callsign, MeshName, NodeId};
 use skein_common::radio::{Band, Mounting, ProfileName};
 use skein_common::units::{Db, Dbi, Dbm};
-use toml::Value;
 
 mod error;
 mod files;
@@ -142,15 +141,7 @@ impl NodeSettings {
         &self,
         section: Section,
     ) -> Result<Option<T>, SectionError> {
-        self.0
-            .sections
-            .get(section)
-            .map(|table| {
-                Value::Table(table.clone())
-                    .try_into()
-                    .map_err(|source| SectionError::new(section, source))
-            })
-            .transpose()
+        self.0.sections.typed(section)
     }
 }
 
