@@ -146,6 +146,39 @@ fn node_toml_is_read_as_its_bytes_and_their_text() {
 }
 
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
+fn section_index(s: Section) -> usize {
+    match s {
+        Section::Cot => 0,
+        Section::Ptt => 1,
+        Section::Audio => 2,
+        Section::Video => 3,
+        Section::Qos => 4,
+        Section::Gateway => 5,
+        Section::Eud => 6,
+    }
+}
+
+fn radio_key_index(k: RadioKey) -> usize {
+    match k {
+        RadioKey::Enabled => 0,
+        RadioKey::AntennaGainDbi => 1,
+        RadioKey::FeedLossDb => 2,
+    }
+}
+
+#[test]
+fn section_and_key_names_round_trip() {
+    for (i, &s) in Section::VARIANTS.iter().enumerate() {
+        assert_eq!(section_index(s), i, "Section::VARIANTS order");
+    }
+    assert_text_forms::<Section>(&["cot", "ptt", "audio", "video", "qos", "gateway", "eud"]);
+    for (i, &k) in RadioKey::VARIANTS.iter().enumerate() {
+        assert_eq!(radio_key_index(k), i, "RadioKey::VARIANTS order");
+    }
+    assert_text_forms::<RadioKey>(&["enabled", "antenna_gain_dbi", "feed_loss_db"]);
+}
+
+/// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
 fn settings_error_kind_index(kind: SettingsErrorKind) -> usize {
     match kind {
         SettingsErrorKind::Defaults => 0,

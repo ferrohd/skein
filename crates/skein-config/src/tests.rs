@@ -662,47 +662,6 @@ fn an_unreadable_configuration_keeps_both_bands_down(
     );
 }
 
-// Each text and whether the node reads it: valid ones, then one per way to be unreadable.
-#[rstest]
-#[case::an_empty_file(String::new(), true)]
-#[case::a_node_id(NODE.to_owned(), true)]
-#[case::a_mounting(GROUND.to_owned(), true)]
-#[case::a_mesh_name(MESH.to_owned(), true)]
-#[case::radio_and_service_sections(
-    "[radio.mesh24]\nantenna_gain_dbi = 5.0\n[gateway]\nuplink_enabled = true\n".to_owned(),
-    true
-)]
-#[case::a_datetime_inside_a_service_section("[eud]\nsince = 1979-05-27\n".to_owned(), true)]
-#[case::a_syntax_error("[node\n".to_owned(), false)]
-#[case::an_unknown_section("[radios]\nx = 1\n".to_owned(), false)]
-#[case::an_unknown_key("[node]\nmountng = \"ground\"\n".to_owned(), false)]
-#[case::an_image_only_key("[radio.mesh5]\nenabled = true\n".to_owned(), false)]
-#[case::node_id_0("[node]\nid = 0\n".to_owned(), false)]
-#[case::a_mesh_name_too_long(format!("[mesh]\nname = \"{}\"\n", "m".repeat(27)), false)]
-#[case::a_gain_not_a_number("[radio.mesh24]\nantenna_gain_dbi = nan\n".to_owned(), false)]
-#[case::an_unknown_profile("[node]\nprofile = \"nope\"\n".to_owned(), false)]
-fn node_toml_accepts_what_the_node_can_read_and_nothing_else(
-    #[case] text: String,
-    #[case] readable: bool,
-) {
-    let assessed = assess_node(Some(&text), Some(PASSPHRASE));
-    let node_unreadable = matches!(
-        assessed.config(),
-        Err(ConfigError::Settings(SettingsError::Node(_)))
-    );
-    assert_eq!(!node_unreadable, readable, "assess");
-    match NodeToml::parse(text.clone()) {
-        Ok(node_toml) => {
-            assert!(readable, "NodeToml accepted an unreadable file");
-            assert_eq!(node_toml.as_str(), text);
-        }
-        Err(error) => {
-            assert!(!readable, "NodeToml refused a readable file");
-            assert_eq!(error.kind(), SettingsErrorKind::Node);
-        }
-    }
-}
-
 #[test]
 fn node_toml_leaves_the_checks_that_need_the_image_to_assess() {
     // A profile the image does not ship parses, but the node cannot run it.
@@ -713,238 +672,6 @@ fn node_toml_leaves_the_checks_that_need_the_image_to_assess() {
         assessed.config().map(|_| ()).map_err(ConfigError::kind),
         Err(ConfigErrorKind::ProfileNotShipped)
     );
-}
-
-#[test]
-fn a_node_toml_error_points_into_the_text_and_keeps_its_cause() {
-    let text = "[node]\nid = 7\nmountng = \"ground\"\n";
-    let error = NodeToml::parse(text.to_owned()).expect_err("unknown key");
-    let span = error.span().expect("the parser knows where");
-    assert_eq!(&text[span], "mountng", "the span covers the unknown key");
-    assert!(error.message().contains("mountng"), "{}", error.message());
-    assert!(
-        !error.message().contains("line"),
-        "message without position: {}",
-        error.message()
-    );
-    assert!(std::error::Error::source(&error).is_some());
-}
-
-// Each case, the text, the array (where the error points) and the message. A section that is a
-// struct names itself; a service section is a raw table, refused with toml's own message.
-#[rstest]
-#[case::node(
-    "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
-    "[7, \"IU0XYZ\", \"etsi\", \"ground\"]",
-    "invalid type: sequence, expected the [node] table"
-)]
-#[case::an_array_of_node_tables(
-    "[[node]]\nid = 7\n",
-    "[[node]]",
-    "invalid type: sequence, expected the [node] table"
-)]
-#[case::mesh(
-    "mesh = [\"alpha\"]\n",
-    "[\"alpha\"]",
-    "invalid type: sequence, expected the [mesh] table"
-)]
-#[case::radio(
-    "radio = [{}, {}]\n",
-    "[{}, {}]",
-    "invalid type: sequence, expected the [radio] table"
-)]
-#[case::a_band(
-    "radio.mesh24 = [3.0, 0.0, 17]\n",
-    "[3.0, 0.0, 17]",
-    "invalid type: sequence, expected the [radio.mesh24] table"
-)]
-#[case::a_band_in_an_inline_table(
-    "radio = { mesh5 = [3.0, 0.0, 17] }\n",
-    "[3.0, 0.0, 17]",
-    "invalid type: sequence, expected the [radio.mesh5] table"
-)]
-#[case::an_array_of_band_tables(
-    "[[radio.mesh5]]\nantenna_gain_dbi = 3.0\n",
-    "[[radio.mesh5]]",
-    "invalid type: sequence, expected the [radio.mesh5] table"
-)]
-#[case::a_service_section(
-    "gateway = [true]\n",
-    "[true]",
-    "invalid type: sequence, expected a map"
-)]
-#[case::an_array_of_service_tables(
-    "[[eud]]\nnmea = true\n",
-    "[[eud]]",
-    "invalid type: sequence, expected a map"
-)]
-fn a_section_written_as_an_array_in_node_toml_is_refused_at_the_array(
-    #[case] text: &str,
-    #[case] array: &str,
-    #[case] message: &str,
-) {
-    let parsed = NodeToml::parse(text.to_owned()).expect_err("an array");
-    let assessed = assess_node(Some(text), Some(PASSPHRASE));
-    let Err(ConfigError::Settings(SettingsError::Node(read))) = assessed.config() else {
-        panic!("{:?}", assessed.config().err());
-    };
-    for error in [&parsed, read] {
-        assert_eq!(error.kind(), SettingsErrorKind::Node);
-        assert_eq!(error.message(), message);
-        assert_eq!(error.span().map(|span| &text[span]), Some(array));
-    }
-}
-
-#[rstest]
-#[case::node(
-    "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
-    "[7, \"IU0XYZ\", \"etsi\", \"ground\"]",
-    "invalid type: sequence, expected the [node] table"
-)]
-#[case::radio(
-    "radio = [{}, {}]\n",
-    "[{}, {}]",
-    "invalid type: sequence, expected the [radio] table"
-)]
-#[case::a_band(
-    "radio.mesh24 = [true, 5.0, 0.0, 17]\n",
-    "[true, 5.0, 0.0, 17]",
-    "invalid type: sequence, expected the [radio.mesh24] table"
-)]
-#[case::mesh_which_the_image_never_has(
-    "mesh = []\n",
-    "[]",
-    "invalid type: sequence, expected unit"
-)]
-#[case::a_service_section(
-    "cot = [\"protobuf\"]\n",
-    "[\"protobuf\"]",
-    "invalid type: sequence, expected a map"
-)]
-fn a_section_written_as_an_array_in_defaults_toml_is_refused_at_the_array(
-    #[case] text: &str,
-    #[case] array: &str,
-    #[case] message: &str,
-) {
-    let assessed = assess_all(text, None, None, PROFILES_JSON);
-    let Err(error @ ConfigError::Settings(SettingsError::Defaults(cause))) = assessed.config()
-    else {
-        panic!("{:?}", assessed.config().err());
-    };
-    assert_eq!(
-        error.kind(),
-        ConfigErrorKind::Settings(SettingsErrorKind::Defaults)
-    );
-    assert_eq!(cause.message(), message);
-    assert_eq!(cause.span().map(|span| &text[span]), Some(array));
-}
-
-/// The sections of `node.toml` that are structs, by their keys. `defaults.toml` has them all but
-/// `mesh` (ADR-076).
-const STRUCT_SECTIONS: [&str; 5] = ["node", "mesh", "radio", "radio.mesh24", "radio.mesh5"];
-
-/// The keys of `structs`, then of every service section.
-fn section_keys<'a>(structs: impl Iterator<Item = &'a str>) -> Vec<String> {
-    structs
-        .map(str::to_owned)
-        .chain(Section::VARIANTS.iter().map(ToString::to_string))
-        .collect()
-}
-
-// Each form of a TOML datetime, as every section's value: refused at the value, the section named.
-#[rstest]
-#[case::an_offset_date_time("1979-05-27T07:32:00Z")]
-#[case::a_local_date_time("1979-05-27T07:32:00")]
-#[case::a_local_date("1979-05-27")]
-#[case::a_local_time("07:32:00")]
-fn a_section_written_as_a_datetime_in_node_toml_is_refused_at_the_datetime(#[case] datetime: &str) {
-    for key in section_keys(STRUCT_SECTIONS.into_iter()) {
-        let text = format!("{key} = {datetime}\n");
-        let parsed = NodeToml::parse(text.clone()).expect_err("a datetime");
-        let assessed = assess_node(Some(&text), Some(PASSPHRASE));
-        let Err(ConfigError::Settings(SettingsError::Node(read))) = assessed.config() else {
-            panic!("{key}: {:?}", assessed.config().err());
-        };
-        for error in [&parsed, read] {
-            assert_eq!(error.kind(), SettingsErrorKind::Node, "{key}");
-            assert_eq!(
-                error.message(),
-                format!("invalid type: datetime, expected the [{key}] table"),
-            );
-            assert_eq!(
-                error.span().map(|span| &text[span]),
-                Some(datetime),
-                "{key}"
-            );
-        }
-    }
-}
-
-#[rstest]
-#[case::an_offset_date_time("1979-05-27T07:32:00Z")]
-#[case::a_local_date_time("1979-05-27T07:32:00")]
-#[case::a_local_date("1979-05-27")]
-#[case::a_local_time("07:32:00")]
-fn a_section_written_as_a_datetime_in_defaults_toml_is_refused_at_the_datetime(
-    #[case] datetime: &str,
-) {
-    let structs = STRUCT_SECTIONS.into_iter().filter(|&key| key != "mesh");
-    for key in section_keys(structs) {
-        let text = format!("{key} = {datetime}\n");
-        let assessed = assess_all(&text, None, None, PROFILES_JSON);
-        let Err(error @ ConfigError::Settings(SettingsError::Defaults(cause))) = assessed.config()
-        else {
-            panic!("{key}: {:?}", assessed.config().err());
-        };
-        assert_eq!(
-            error.kind(),
-            ConfigErrorKind::Settings(SettingsErrorKind::Defaults),
-            "{key}"
-        );
-        assert_eq!(
-            cause.message(),
-            format!("invalid type: datetime, expected the [{key}] table"),
-        );
-        assert_eq!(
-            cause.span().map(|span| &text[span]),
-            Some(datetime),
-            "{key}"
-        );
-    }
-}
-
-// Each case, the text, where the error points and the message: only an array is refused by the
-// section, every other error is the derived reading's own.
-#[rstest]
-#[case::a_band_as_a_number(
-    "radio.mesh24 = 1\n",
-    "1",
-    "invalid type: integer `1`, expected struct BandSection"
-)]
-#[case::mesh_as_text(
-    "mesh = \"alpha\"\n",
-    "\"alpha\"",
-    "invalid type: string \"alpha\", expected struct MeshSection"
-)]
-#[case::an_unknown_key_of_an_inline_band(
-    "radio = { mesh5 = { enabled = true } }\n",
-    "enabled",
-    "unknown field `enabled`, expected one of `antenna_gain_dbi`, `feed_loss_db`, \
-     `tx_power_dbm`"
-)]
-#[case::a_value_out_of_range_in_an_inline_node(
-    "node = { id = 300 }\n",
-    "300",
-    "node ID must be 1–254, got 300"
-)]
-fn a_section_of_any_other_form_keeps_serdes_error(
-    #[case] text: &str,
-    #[case] at: &str,
-    #[case] message: &str,
-) {
-    let error = NodeToml::parse(text.to_owned()).expect_err("not a section");
-    assert_eq!(error.message(), message);
-    assert_eq!(error.span().map(|span| &text[span]), Some(at));
 }
 
 #[test]
@@ -1281,28 +1008,6 @@ fn the_profile_table_still_decides_for_ground_nodes() {
     );
 }
 
-#[test]
-fn a_node_toml_tells_its_mounting_and_sections() {
-    let toml = NodeToml::parse(
-        "[node]\nmounting = \"uas\"\n[gateway]\nuplink_enabled = true\n".to_owned(),
-    )
-    .expect("valid");
-    assert_eq!(toml.mounting(), Some(Mounting::Uas));
-    let gateway = toml.section(Section::Gateway).expect("gateway section");
-    assert_eq!(
-        gateway.get("uplink_enabled"),
-        Some(&toml::Value::Boolean(true))
-    );
-    assert_eq!(toml.section(Section::Cot), None);
-    let empty = NodeToml::parse(String::new()).expect("valid");
-    assert_eq!(empty.mounting(), None);
-    assert_eq!(
-        empty,
-        NodeToml::parse(String::new()).expect("valid"),
-        "equal texts"
-    );
-}
-
 /// `defaults.toml` with the node ID `id`.
 fn image_with_node_id(id: u8) -> String {
     DEFAULTS_TOML.replacen("[node]\n", &format!("[node]\nid = {id}\n"), 1)
@@ -1588,25 +1293,6 @@ fn a_passphrase_file_that_cannot_be_read_stops_the_configuration_and_not_the_set
 }
 
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
-fn mounting_index(m: Mounting) -> usize {
-    match m {
-        Mounting::Ground => 0,
-        Mounting::Uas => 1,
-    }
-}
-
-fn section_index(s: Section) -> usize {
-    match s {
-        Section::Cot => 0,
-        Section::Ptt => 1,
-        Section::Audio => 2,
-        Section::Video => 3,
-        Section::Qos => 4,
-        Section::Gateway => 5,
-        Section::Eud => 6,
-    }
-}
-
 fn check_index(c: CheckId) -> usize {
     match c {
         CheckId::A1 => 0,
@@ -1617,33 +1303,12 @@ fn check_index(c: CheckId) -> usize {
     }
 }
 
-fn radio_key_index(k: RadioKey) -> usize {
-    match k {
-        RadioKey::Enabled => 0,
-        RadioKey::AntennaGainDbi => 1,
-        RadioKey::FeedLossDb => 2,
-    }
-}
-
 #[test]
-fn mounting_section_check_and_key_names_round_trip() {
-    for (i, &m) in Mounting::VARIANTS.iter().enumerate() {
-        assert_eq!(mounting_index(m), i, "Mounting::VARIANTS order");
-    }
-    assert_text_forms::<Mounting>(&["ground", "uas"]);
-    for (i, &s) in Section::VARIANTS.iter().enumerate() {
-        assert_eq!(section_index(s), i, "Section::VARIANTS order");
-    }
-    assert_text_forms::<Section>(&["cot", "ptt", "audio", "video", "qos", "gateway", "eud"]);
+fn check_names_round_trip() {
     for (i, &c) in CheckId::VARIANTS.iter().enumerate() {
         assert_eq!(check_index(c), i, "CheckId::VARIANTS order");
     }
     assert_text_forms::<CheckId>(&["A1", "A4", "A6", "A14", "A16"]);
-    for (i, &k) in RadioKey::VARIANTS.iter().enumerate() {
-        assert_eq!(radio_key_index(k), i, "RadioKey::VARIANTS order");
-    }
-    assert_text_forms::<RadioKey>(&["enabled", "antenna_gain_dbi", "feed_loss_db"]);
-    assert!("Ground".parse::<Mounting>().is_err());
     assert!("a6".parse::<CheckId>().is_err());
 }
 

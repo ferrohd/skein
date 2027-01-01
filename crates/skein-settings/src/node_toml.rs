@@ -95,3 +95,6 @@ impl NodeTomlError {
         self.0.span()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -22,8 +22,14 @@ strum.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 
+[features]
+# Test helpers for other crates' tests: the reference node's `defaults.toml` in `fixtures`
+# (ADR-220).
+test-util = []
+
 [dev-dependencies]
 proptest.workspace = true
+rstest.workspace = true
 # Its tests use skein-common's `test-util` items (`testing::assert_text_forms`).
 skein-common = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
