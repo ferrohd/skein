@@ -459,16 +459,18 @@ fn regulatory_policy_is_not_applied_at_runtime() {
     assert!(parse(&file).is_ok());
 }
 
-#[test]
-fn unreadable_files_get_a_stable_kind() {
-    let kind = |text: &str| {
-        ShippedProfiles::from_json(text)
-            .map(|_| ())
-            .map_err(|e| e.kind())
-    };
-    assert_eq!(kind("{"), Err("profile-file-eof"));
-    assert_eq!(kind("{]"), Err("profile-file-syntax"));
-    assert_eq!(kind("{}"), Err("profile-file-data"));
+/// The error has no kind of its own (ADR-216 item 1): `serde_json`'s error, kept as its source,
+/// says what is wrong.
+#[rstest]
+#[case::an_early_end("{", "EOF while parsing an object")]
+#[case::not_json("{]", "key must be a string")]
+#[case::not_the_profile_types("{}", "missing field `etsi`")]
+fn an_unreadable_file_keeps_serdes_error_as_its_source(#[case] text: &str, #[case] cause: &str) {
+    let error = ShippedProfiles::from_json(text).expect_err("unreadable");
+    let source = std::error::Error::source(&error)
+        .expect("serde_json's error")
+        .to_string();
+    assert!(source.contains(cause), "{source:?} does not say {cause:?}");
 }
 
 /// Position of each variant in `VARIANTS`. The exhaustive match stops compiling when a variant is

@@ -280,22 +280,13 @@ impl Profile {
 }
 
 /// `/etc/skein/profiles.json` is not valid profile data.
+///
+/// No kind: it reaches logs only as the source of skein-config's `ConfigError::Profiles`
+/// (`profiles-json-invalid`) and, with #788, of the profiles loader's error, which carries that
+/// label (ADR-216 item 1).
 #[derive(Debug, Error)]
 #[error("invalid profile data")]
-pub struct ProfileFileError(#[from] serde_json::Error);
-
-impl ProfileFileError {
-    /// Stable, low-cardinality label for logs and metrics.
-    #[must_use]
-    pub fn kind(&self) -> &'static str {
-        match self.0.classify() {
-            serde_json::error::Category::Io => "profile-file-io",
-            serde_json::error::Category::Syntax => "profile-file-syntax",
-            serde_json::error::Category::Data => "profile-file-data",
-            serde_json::error::Category::Eof => "profile-file-eof",
-        }
-    }
-}
+pub struct ProfileFileError(#[source] serde_json::Error);
 
 /// The profiles shipped in the image: a closed set, `etsi` in v1 (05 §6 adds `fcc` and `ham-us`).
 ///
@@ -325,7 +316,9 @@ impl ShippedProfiles {
     /// [`ProfileFileError`] if the file does not have the shape Nix writes (unknown or missing
     /// keys, wrong types, values outside their type).
     pub fn from_json(json: &str) -> Result<Self, ProfileFileError> {
-        Ok(serde_json::from_str::<RawShippedProfiles>(json)?.into())
+        serde_json::from_str::<RawShippedProfiles>(json)
+            .map(Self::from)
+            .map_err(ProfileFileError)
     }
 
     /// Every shipped profile with its name.
