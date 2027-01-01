@@ -67,8 +67,8 @@ pub use hyper::{Method, StatusCode};
 pub use metrics::{Help, KindCounter, KindGauge, MetricName, Metrics, MetricsBuilder};
 #[cfg(feature = "server")]
 pub use server::{
-    Access, AccessError, AccessErrorKind, Api, Gid, Listening, ServeError, ServeErrorKind,
-    SocketMode,
+    Access, Api, Gid, Listening, NoChangeGid, NoChangeGidKind, NotASocketMode, NotASocketModeKind,
+    ServeError, ServeErrorKind, SocketMode,
 };
 pub use service::{Service, SocketPath, SocketPathError, SocketPathErrorKind};
 

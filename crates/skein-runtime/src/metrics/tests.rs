@@ -133,7 +133,14 @@ proptest! {
     /// A metric name is exactly a lowercase letter, then lowercase letters, digits and `_`, without
     /// the prefix or a counter's suffix.
     #[test]
-    fn a_metric_name_is_exactly_the_lowercase_words_prometheus_client_writes(name in "[ -~]{0,16}") {
+    fn a_metric_name_is_exactly_the_lowercase_words_prometheus_client_writes(
+        name in prop_oneof![
+            "[a-z][a-z0-9_]{0,15}",
+            "skein_[a-z0-9_]{0,8}",
+            "[a-z][a-z0-9_]{0,8}_total",
+            "[ -~]{0,16}",
+        ]
+    ) {
         let expected = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
             && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
             && !name.starts_with("skein_")

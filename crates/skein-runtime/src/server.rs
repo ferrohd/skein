@@ -278,13 +278,13 @@ impl SocketMode {
 }
 
 impl TryFrom<u32> for SocketMode {
-    type Error = AccessError;
+    type Error = NotASocketMode;
 
-    fn try_from(bits: u32) -> Result<Self, AccessError> {
+    fn try_from(bits: u32) -> Result<Self, NotASocketMode> {
         if bits & !Self::ALLOWED == 0 {
             Ok(Self(bits))
         } else {
-            Err(AccessError::Mode { bits })
+            Err(NotASocketMode { bits })
         }
     }
 }
@@ -294,48 +294,70 @@ impl TryFrom<u32> for SocketMode {
 pub struct Gid(u32);
 
 impl TryFrom<u32> for Gid {
-    type Error = AccessError;
+    type Error = NoChangeGid;
 
-    fn try_from(raw: u32) -> Result<Self, AccessError> {
+    fn try_from(raw: u32) -> Result<Self, NoChangeGid> {
         if raw == u32::MAX {
-            Err(AccessError::NoChangeGroup)
+            Err(NoChangeGid)
         } else {
             Ok(Self(raw))
         }
     }
 }
 
-/// Why a number is no socket access value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error, EnumDiscriminants)]
-#[strum_discriminants(
-    name(AccessErrorKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
-    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
-    doc = "The kind of an [`AccessError`]: its label in logs."
-)]
-pub enum AccessError {
-    /// A mode with a bit outside `0o666`.
-    #[error("the socket mode {bits:#o} has bits outside 0o666")]
-    #[strum_discriminants(strum(to_string = "socket-mode"))]
-    Mode {
-        /// The bits.
-        bits: u32,
-    },
-    /// `u32::MAX`, which `chown(2)` reads as "no change", as a group.
-    #[error("the group {} is chown(2)'s \"no change\"", u32::MAX)]
-    #[strum_discriminants(strum(to_string = "no-change-group"))]
-    NoChangeGroup,
+/// A mode with a bit outside `0o666`, which is no [`SocketMode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("the socket mode {bits:#o} has bits outside 0o666")]
+pub struct NotASocketMode {
+    bits: u32,
 }
 
-impl TextForm for AccessErrorKind {
-    const WHAT: &'static str = "access error";
+/// The kind of a [`NotASocketMode`]: its label in logs.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NotASocketModeKind {
+    /// [`NotASocketMode`].
+    #[strum(to_string = "not-a-socket-mode")]
+    NotASocketMode,
 }
 
-impl HasKind for AccessError {
-    type Kind = AccessErrorKind;
+impl TextForm for NotASocketModeKind {
+    const WHAT: &'static str = "socket mode error";
+}
 
-    fn kind(&self) -> AccessErrorKind {
-        self.into()
+impl HasKind for NotASocketMode {
+    type Kind = NotASocketModeKind;
+
+    fn kind(&self) -> NotASocketModeKind {
+        NotASocketModeKind::NotASocketMode
+    }
+}
+
+/// `u32::MAX`, which `chown(2)` reads as "no change", as a group: no [`Gid`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("the group {} is chown(2)'s \"no change\"", u32::MAX)]
+pub struct NoChangeGid;
+
+/// The kind of a [`NoChangeGid`]: its label in logs.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoChangeGidKind {
+    /// [`NoChangeGid`].
+    #[strum(to_string = "no-change-gid")]
+    NoChangeGid,
+}
+
+impl TextForm for NoChangeGidKind {
+    const WHAT: &'static str = "group error";
+}
+
+impl HasKind for NoChangeGid {
+    type Kind = NoChangeGidKind;
+
+    fn kind(&self) -> NoChangeGidKind {
+        NoChangeGidKind::NoChangeGid
     }
 }
 

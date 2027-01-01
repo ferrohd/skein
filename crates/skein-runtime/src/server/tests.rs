@@ -366,12 +366,12 @@ fn a_mode_of_read_and_write_bits_is_a_socket_mode(#[case] bits: u32) {
 #[case::setuid(0o4660)]
 #[case::sticky(0o1666)]
 fn a_mode_with_another_bit_is_no_socket_mode(#[case] bits: u32) {
-    assert_eq!(SocketMode::try_from(bits), Err(AccessError::Mode { bits }));
+    assert_eq!(SocketMode::try_from(bits), Err(NotASocketMode { bits }));
 }
 
 #[test]
 fn the_no_change_group_is_no_group() {
-    assert_eq!(Gid::try_from(u32::MAX), Err(AccessError::NoChangeGroup));
+    assert_eq!(Gid::try_from(u32::MAX), Err(NoChangeGid));
     assert!(Gid::try_from(0).is_ok());
 }
 
@@ -389,7 +389,8 @@ fn serve_error_kinds_print_as_their_labels_and_parse_back() {
 
 #[test]
 fn access_error_kinds_print_as_their_labels_and_parse_back() {
-    assert_text_forms::<AccessErrorKind>(&["socket-mode", "no-change-group"]);
+    assert_text_forms::<NotASocketModeKind>(&["not-a-socket-mode"]);
+    assert_text_forms::<NoChangeGidKind>(&["no-change-gid"]);
 }
 
 #[test]
