@@ -20,4 +20,4 @@ file adds to it.
   no file alone, an untagged one included (§13.1.2).
 - **Tests:** a property over arbitrary `If-Match` bytes holds the parse to the grammar; `testing` (feature
   `test-util`, dev-dependencies only) gives other crates' tests a `tag` and a `request`.
-- **Errors:** `thiserror` enums, each with a strum `…Kind` that `kind()` returns (ADR-216).
+- **Errors:** `thiserror` enums, each with a strum `…Kind` that `HasKind::kind()` returns (ADR-216).

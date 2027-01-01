@@ -6,6 +6,7 @@
 //! [`NodeToml`] and by the node's reading of both files alike; every other form keeps serde's error.
 
 use rstest::rstest;
+use skein_common::error::HasKind;
 use strum::VariantArray;
 
 use crate::fixtures::DEFAULTS_TOML;
@@ -66,11 +67,11 @@ fn a_section_written_as_an_array_in_node_toml_is_refused_at_the_array(
 ) {
     let parsed = NodeToml::parse(text.to_owned()).expect_err("an array");
     let reading = parse(DEFAULTS_TOML, Some(text));
-    let Err(SettingsError::Node(read)) = &reading else {
+    let Err(failed @ SettingsError::Node(read)) = &reading else {
         panic!("{:?}", reading.as_ref().err());
     };
+    assert_eq!(failed.kind(), SettingsErrorKind::Node);
     for error in [&parsed, read] {
-        assert_eq!(error.kind(), SettingsErrorKind::Node);
         assert_eq!(error.message(), message);
         assert_eq!(error.span().map(|span| &text[span]), Some(array));
     }
@@ -139,11 +140,11 @@ fn a_section_written_as_a_datetime_in_node_toml_is_refused_at_the_datetime(#[cas
         let text = format!("{key} = {datetime}\n");
         let parsed = NodeToml::parse(text.clone()).expect_err("a datetime");
         let reading = parse(DEFAULTS_TOML, Some(&text));
-        let Err(SettingsError::Node(read)) = &reading else {
+        let Err(failed @ SettingsError::Node(read)) = &reading else {
             panic!("{key}: {:?}", reading.as_ref().err());
         };
+        assert_eq!(failed.kind(), SettingsErrorKind::Node, "{key}");
         for error in [&parsed, read] {
-            assert_eq!(error.kind(), SettingsErrorKind::Node, "{key}");
             assert_eq!(
                 error.message(),
                 format!("invalid type: datetime, expected the [{key}] table"),

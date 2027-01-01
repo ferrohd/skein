@@ -12,6 +12,7 @@ use std::str::FromStr;
 use strum::{EnumCount, VariantArray};
 use thiserror::Error;
 
+use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::ProfileName;
 use skein_profiles::ProfileFileError;
@@ -41,13 +42,14 @@ pub enum ConfigError {
     },
 }
 
-impl ConfigError {
+impl HasKind for ConfigError {
+    type Kind = ConfigErrorKind;
+
     /// What failed, as a closed set whose text form is its label in logs, status and metrics
     /// (ADR-216), and which an API body carries (ADR-198): the settings' own kind, or the
     /// profiles'; a file that could not be read is [`SettingsErrorKind::Io`] whichever file it is
     /// (owner decision of 2026-12-31 on #779).
-    #[must_use]
-    pub fn kind(&self) -> ConfigErrorKind {
+    fn kind(&self) -> ConfigErrorKind {
         match self {
             Self::Settings(e) => ConfigErrorKind::Settings(e.kind()),
             Self::Profiles(_) => ConfigErrorKind::Profiles,

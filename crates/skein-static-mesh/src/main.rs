@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use clap::Parser;
-use skein_common::error::ErrorChain;
+use skein_common::error::{ErrorChain, HasKind};
 use skein_common::identity::{MacAddress, WIPHYS_DIR};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
@@ -186,7 +186,9 @@ enum Error {
     },
 }
 
-impl Error {
+impl HasKind for Error {
+    type Kind = ErrorKind;
+
     /// What failed, as a closed set whose text form is its label in the log (ADR-216).
     fn kind(&self) -> ErrorKind {
         match self {
@@ -197,7 +199,9 @@ impl Error {
             Self::Io { .. } => ErrorKind::Io,
         }
     }
+}
 
+impl Error {
     fn io(what: &'static str, path: &Path, source: io::Error) -> Self {
         Self::Io {
             what,

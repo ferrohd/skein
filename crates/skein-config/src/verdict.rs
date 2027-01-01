@@ -9,6 +9,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use skein_common::error::is_kind;
 use skein_common::identity::{MacAddress, MacRole, MeshId, NodeId};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
@@ -152,6 +153,9 @@ impl TextForm for DownReasonKind {
     const WHAT: &'static str = "down reason";
 }
 
+// A reason is no error, so no `HasKind` names its kind: the contract is pinned here (ADR-216).
+const _: () = is_kind::<DownReasonKind>();
+
 /// What a band may do.
 #[derive(Debug, Clone)]
 pub enum BandVerdict<P> {
@@ -268,6 +272,9 @@ impl FromStr for VerdictKind {
 impl TextForm for VerdictKind {
     const WHAT: &'static str = "verdict";
 }
+
+// A verdict is no error, so no `HasKind` names its kind: the contract is pinned here (ADR-216).
+const _: () = is_kind::<VerdictKind>();
 
 // The links go to the aliases' pages: rustdoc (1.100) resolves `Mesh5Plan::band_plan` to the
 // first `band_plan` of `Plan`, which is `mesh24`'s.

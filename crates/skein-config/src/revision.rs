@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use hex::FromHexError;
 use sha2::{Digest, Sha256};
+use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -90,11 +91,10 @@ impl TextForm for RevisionErrorKind {
     const WHAT: &'static str = "revision error";
 }
 
-impl RevisionError {
-    /// Stable, low-cardinality label for logs, status and metrics (ADR-216): its strum
-    /// discriminant.
-    #[must_use]
-    pub fn kind(&self) -> RevisionErrorKind {
+impl HasKind for RevisionError {
+    type Kind = RevisionErrorKind;
+
+    fn kind(&self) -> RevisionErrorKind {
         self.into()
     }
 }
