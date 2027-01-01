@@ -19,6 +19,7 @@ clap.workspace = true
 skein-common.workspace = true
 skein-config.workspace = true
 skein-profiles.workspace = true
+skein-settings.workspace = true
 strum.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

@@ -9,7 +9,7 @@ use std::time::Duration;
 use rstest::rstest;
 use skein_common::radio::{Band, Mounting, TxLevel};
 use skein_common::testing::secs;
-use skein_config::DownReason;
+use skein_config::{DownReason, DownReasonKind, VerdictKind};
 use strum::VariantArray;
 
 use super::*;
@@ -406,7 +406,10 @@ fn the_status_shows_each_bands_verdict_and_tx_power_and_never_the_passphrase() {
     );
     assert_eq!(mesh24.readings, readings);
     let mesh5 = &status.bands[Band::Mesh5];
-    assert_eq!(mesh5.verdict.kind(), "mounting-forbids-band");
+    assert_eq!(
+        mesh5.verdict.kind(),
+        VerdictKind::Down(DownReasonKind::MountingForbids)
+    );
     let shown = format!("{status:?}{status:#?}{core:?}");
     let secret = std::str::from_utf8(PASSPHRASE).expect("ASCII").trim_end();
     assert!(!shown.contains(secret), "{shown}");

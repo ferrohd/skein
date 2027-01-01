@@ -16,13 +16,16 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::str::FromStr;
 
 use clap::Parser;
 use skein_common::error::ErrorChain;
 use skein_common::identity::{MacAddress, WIPHYS_DIR};
+use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
-use skein_config::{self as config, BandVerdict, ConfigError, Paths};
-use strum::VariantArray as _;
+use skein_config::{self as config, BandVerdict, ConfigError, ConfigErrorKind, Paths};
+use skein_settings::SettingsErrorKind;
+use strum::VariantArray;
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
@@ -185,14 +188,14 @@ enum Error {
 }
 
 impl Error {
-    /// Stable, low-cardinality label for logs.
-    fn kind(&self) -> &'static str {
+    /// What failed, as a closed set whose text form is its label in the log (ADR-216).
+    fn kind(&self) -> ErrorKind {
         match self {
-            Self::Config(e) => e.kind(),
-            Self::NoRadio { .. } => "no-radio",
-            Self::PlinkTimeout(_) => "plink-timeout-range",
-            Self::Report(_) => "report",
-            Self::Io { .. } => "io",
+            Self::Config(e) => ErrorKind::Config(e.kind()),
+            Self::NoRadio { .. } => ErrorKind::NoRadio,
+            Self::PlinkTimeout(_) => ErrorKind::PlinkTimeout,
+            Self::Report(_) => ErrorKind::Report,
+            Self::Io { .. } => ErrorKind::Io,
         }
     }
 
@@ -203,6 +206,73 @@ impl Error {
             source,
         }
     }
+}
+
+/// What makes the static mesh fail: an [`Error`](enum@Error)'s kind, whose text form is its label
+/// in the log (the configuration's kinds by their own text), so the kinds and the labels go one to
+/// one. strum derives no text form for a variant with data: [`VARIANTS`](Self::VARIANTS) is the
+/// one list that printing, parsing and the round-trip test take, as [`ConfigErrorKind`]'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ErrorKind {
+    /// The node's configuration cannot be read, for this reason.
+    Config(ConfigErrorKind),
+    /// No radio has the address of a band that runs.
+    NoRadio,
+    /// The profile's peer-link timeouts do not fit `wpa_supplicant`.
+    PlinkTimeout,
+    /// The report or a configuration could not be formatted.
+    Report,
+    /// A file could not be used.
+    Io,
+}
+
+impl VariantArray for ErrorKind {
+    const VARIANTS: &'static [Self] = &[
+        Self::Config(ConfigErrorKind::Settings(SettingsErrorKind::Defaults)),
+        Self::Config(ConfigErrorKind::Settings(SettingsErrorKind::Node)),
+        Self::Config(ConfigErrorKind::Profiles),
+        Self::Config(ConfigErrorKind::Settings(SettingsErrorKind::Missing)),
+        Self::Config(ConfigErrorKind::ProfileNotShipped),
+        Self::Config(ConfigErrorKind::Settings(SettingsErrorKind::Io)),
+        Self::NoRadio,
+        Self::PlinkTimeout,
+        Self::Report,
+        Self::Io,
+    ];
+}
+
+impl From<ErrorKind> for &'static str {
+    fn from(kind: ErrorKind) -> Self {
+        match kind {
+            ErrorKind::Config(kind) => kind.into(),
+            ErrorKind::NoRadio => "no-radio",
+            ErrorKind::PlinkTimeout => "plink-timeout-range",
+            ErrorKind::Report => "report",
+            ErrorKind::Io => "io",
+        }
+    }
+}
+
+impl fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str((*self).into())
+    }
+}
+
+impl FromStr for ErrorKind {
+    type Err = UnknownName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|&kind| <&str>::from(kind) == text)
+            .ok_or_else(|| UnknownName::of::<Self>(text))
+    }
+}
+
+impl TextForm for ErrorKind {
+    const WHAT: &'static str = "static-mesh error";
 }
 
 /// The wiphys `radios::list` left out, as a note to an error: nothing when there are none.

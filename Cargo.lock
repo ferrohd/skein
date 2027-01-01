@@ -1824,6 +1824,7 @@ dependencies = [
  "skein-common",
  "skein-config",
  "skein-profiles",
+ "skein-settings",
  "strum",
  "tempfile",
  "thiserror",

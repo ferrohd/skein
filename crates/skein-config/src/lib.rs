@@ -49,7 +49,7 @@ pub use revision::Revision;
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
     LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind, Plan,
-    PlanMesh,
+    PlanMesh, VerdictKind,
 };
 
 use checks::provisioning;

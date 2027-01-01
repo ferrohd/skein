@@ -12,4 +12,5 @@ their errors (`SettingsError`, `SettingsErrorKind`) and their `load`. Every daem
 - **Service sections:** they stay raw tables (`Section`), which each service types in its own crate (ADR-076 item 7).
 - **Errors:** every `kind()` label and message stays as it is, and so does the order in which errors are reported
   (ADR-190 item 8): `defaults.toml` before `node.toml`, then the missing values in the order of `RadioKey`. Each
-  settings label is written once, in `SettingsErrorKind`; the validator's `ConfigErrorKind` nests it.
+  settings label is written once, on `SettingsError`'s variants, whose strum discriminants are `SettingsErrorKind`
+  (ADR-216); the validator's `ConfigErrorKind` nests it.

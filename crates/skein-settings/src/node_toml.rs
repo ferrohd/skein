@@ -75,11 +75,12 @@ impl Eq for NodeToml {}
 pub struct NodeTomlError(#[source] pub(super) toml::de::Error);
 
 impl NodeTomlError {
-    /// Stable, low-cardinality label for logs, status and metrics: [`SettingsErrorKind::Node`]'s
-    /// text.
+    /// Its kind, whose text form is its label in logs, status and metrics (ADR-216): the node
+    /// settings' [`SettingsErrorKind::Node`], the kind of the [`SettingsError`](super::SettingsError)
+    /// it becomes.
     #[must_use]
-    pub fn kind(&self) -> &'static str {
-        SettingsErrorKind::Node.into()
+    pub const fn kind(&self) -> SettingsErrorKind {
+        SettingsErrorKind::Node
     }
 
     /// What is wrong, without its position: for a caller that reports it at its own source.

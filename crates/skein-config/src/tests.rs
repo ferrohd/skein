@@ -121,7 +121,7 @@ fn preview_node(node: Option<&str>) -> Assessment<MeshId> {
 #[derive(Debug, PartialEq)]
 struct Shown {
     /// The settings, or the kind of the error that keeps both bands down.
-    config: Result<Settings, &'static str>,
+    config: Result<Settings, ConfigErrorKind>,
     mesh24: Result<Plain, DownReason>,
     mesh5: Result<Plain, DownReason>,
 }
@@ -373,20 +373,20 @@ fn every_verdict_row_of_the_plan(
 }
 
 #[rstest]
-#[case::a_band_that_runs(BandVerdict::Run(()), "run", "run")]
+#[case::a_band_that_runs(BandVerdict::Run(()), VerdictKind::Run, "run")]
 #[case::a_band_the_mounting_forbids(
     BandVerdict::Down(DownReason::MountingForbids(Mounting::Uas)),
-    "mounting-forbids-band",
+    VerdictKind::Down(DownReasonKind::MountingForbids),
     "down (mounting-forbids-band)"
 )]
 #[case::an_unreadable_configuration(
     BandVerdict::Down(DownReason::Unreadable),
-    "config-unreadable",
+    VerdictKind::Down(DownReasonKind::Unreadable),
     "down (config-unreadable)"
 )]
 fn a_verdict_is_labelled_run_or_down_with_why(
     #[case] verdict: BandVerdict<()>,
-    #[case] kind: &str,
+    #[case] kind: VerdictKind,
     #[case] label: &str,
 ) {
     assert_eq!((verdict.kind(), &*verdict.label()), (kind, label));
@@ -510,7 +510,7 @@ fn a16_names_the_term_below_0_dbm() {
     };
     assert_eq!(
         (reason.kind(), reason.check()),
-        ("tx-power-below-minimum", Some(CheckId::A16))
+        (DownReasonKind::TxPowerBelowMinimum, Some(CheckId::A16))
     );
     let DownReason::TxPowerBelowMinimum(below) = reason else {
         panic!("A16: {reason:?}")
@@ -559,32 +559,62 @@ fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
 }
 
 #[rstest]
-#[case::a_syntax_error(assessed("[node\n"), "node-toml-invalid")]
-#[case::an_unknown_section(assessed("[radios]\nx = 1\n"), "node-toml-invalid")]
-#[case::an_unknown_key(assessed("[node]\nmountng = \"ground\"\n"), "node-toml-invalid")]
-#[case::an_image_only_key(assessed("[radio.mesh5]\nenabled = true\n"), "node-toml-invalid")]
-#[case::an_unknown_mounting(assessed("[node]\nmounting = \"air\"\n"), "node-toml-invalid")]
-#[case::node_id_0(assessed("[node]\nid = 0\n"), "node-toml-invalid")]
-#[case::node_id_255(assessed("[node]\nid = 255\n"), "node-toml-invalid")]
+#[case::a_syntax_error(
+    assessed("[node\n"),
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
+)]
+#[case::an_unknown_section(
+    assessed("[radios]\nx = 1\n"),
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
+)]
+#[case::an_unknown_key(
+    assessed("[node]\nmountng = \"ground\"\n"),
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
+)]
+#[case::an_image_only_key(
+    assessed("[radio.mesh5]\nenabled = true\n"),
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
+)]
+#[case::an_unknown_mounting(
+    assessed("[node]\nmounting = \"air\"\n"),
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
+)]
+#[case::node_id_0(
+    assessed("[node]\nid = 0\n"),
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
+)]
+#[case::node_id_255(
+    assessed("[node]\nid = 255\n"),
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
+)]
 #[case::a_callsign_too_long(
     assessed(&format!("[node]\ncallsign = \"{}\"\n", "x".repeat(33))),
-    "node-toml-invalid"
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
 )]
-#[case::a_callsign_with_a_tab(assessed("[node]\ncallsign = \"a\\tb\"\n"), "node-toml-invalid")]
+#[case::a_callsign_with_a_tab(
+    assessed("[node]\ncallsign = \"a\\tb\"\n"),
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
+)]
 #[case::a_mesh_name_too_long(
     assessed(&format!("[mesh]\nname = \"{}\"\n", "m".repeat(27))),
-    "node-toml-invalid"
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
 )]
 #[case::a_gain_not_a_number(
     assessed("[radio.mesh24]\nantenna_gain_dbi = nan\n"),
-    "node-toml-invalid"
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
 )]
 #[case::a_gain_as_text(
     assessed("[radio.mesh24]\nantenna_gain_dbi = \"5\"\n"),
-    "node-toml-invalid"
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
 )]
-#[case::an_unknown_profile(assessed("[node]\nprofile = \"nope\"\n"), "node-toml-invalid")]
-#[case::a_profile_not_shipped(assessed("[node]\nprofile = \"fcc\"\n"), "profile-not-shipped")]
+#[case::an_unknown_profile(
+    assessed("[node]\nprofile = \"nope\"\n"),
+    ConfigErrorKind::Settings(SettingsErrorKind::Node)
+)]
+#[case::a_profile_not_shipped(
+    assessed("[node]\nprofile = \"fcc\"\n"),
+    ConfigErrorKind::ProfileNotShipped
+)]
 #[case::a_mesh_name_in_the_image(
     assess_all(
         &format!("{DEFAULTS_TOML}\n[mesh]\nname = \"alpha\"\n"),
@@ -592,7 +622,7 @@ fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
         None,
         PROFILES_JSON,
     ),
-    "defaults-toml-invalid"
+    ConfigErrorKind::Settings(SettingsErrorKind::Defaults)
 )]
 #[case::an_empty_mesh_section_in_the_image(
     assess_all(
@@ -601,15 +631,15 @@ fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
         None,
         PROFILES_JSON,
     ),
-    "defaults-toml-invalid"
+    ConfigErrorKind::Settings(SettingsErrorKind::Defaults)
 )]
 #[case::mesh_as_a_number_in_the_image(
     assess_all(&format!("mesh = 1\n{DEFAULTS_TOML}"), None, None, PROFILES_JSON),
-    "defaults-toml-invalid"
+    ConfigErrorKind::Settings(SettingsErrorKind::Defaults)
 )]
 #[case::mesh_as_an_empty_array_in_the_image(
     assess_all(&format!("mesh = []\n{DEFAULTS_TOML}"), None, None, PROFILES_JSON),
-    "defaults-toml-invalid"
+    ConfigErrorKind::Settings(SettingsErrorKind::Defaults)
 )]
 #[case::an_image_without_a_band_switch(
     assess_all(
@@ -618,10 +648,13 @@ fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
         None,
         PROFILES_JSON,
     ),
-    "config-value-missing"
+    ConfigErrorKind::Settings(SettingsErrorKind::Missing)
 )]
-#[case::broken_profiles(assess_all(DEFAULTS_TOML, None, None, "{}"), "profiles-json-invalid")]
-fn an_unreadable_configuration_keeps_both_bands_down(#[case] a: Assessment, #[case] kind: &str) {
+#[case::broken_profiles(assess_all(DEFAULTS_TOML, None, None, "{}"), ConfigErrorKind::Profiles)]
+fn an_unreadable_configuration_keeps_both_bands_down(
+    #[case] a: Assessment,
+    #[case] kind: ConfigErrorKind,
+) {
     assert_eq!(a.config().map(|_| ()).map_err(ConfigError::kind), Err(kind));
     assert_eq!(
         outcomes(&a),
@@ -665,7 +698,7 @@ fn node_toml_accepts_what_the_node_can_read_and_nothing_else(
         }
         Err(error) => {
             assert!(!readable, "NodeToml refused a readable file");
-            assert_eq!(error.kind(), "node-toml-invalid");
+            assert_eq!(error.kind(), SettingsErrorKind::Node);
         }
     }
 }
@@ -678,7 +711,7 @@ fn node_toml_leaves_the_checks_that_need_the_image_to_assess() {
     let assessed = assess_node(Some(text), Some(PASSPHRASE));
     assert_eq!(
         assessed.config().map(|_| ()).map_err(ConfigError::kind),
-        Err("profile-not-shipped")
+        Err(ConfigErrorKind::ProfileNotShipped)
     );
 }
 
@@ -756,7 +789,7 @@ fn a_section_written_as_an_array_in_node_toml_is_refused_at_the_array(
         panic!("{:?}", assessed.config().err());
     };
     for error in [&parsed, read] {
-        assert_eq!(error.kind(), "node-toml-invalid");
+        assert_eq!(error.kind(), SettingsErrorKind::Node);
         assert_eq!(error.message(), message);
         assert_eq!(error.span().map(|span| &text[span]), Some(array));
     }
@@ -798,7 +831,10 @@ fn a_section_written_as_an_array_in_defaults_toml_is_refused_at_the_array(
     else {
         panic!("{:?}", assessed.config().err());
     };
-    assert_eq!(error.kind(), "defaults-toml-invalid");
+    assert_eq!(
+        error.kind(),
+        ConfigErrorKind::Settings(SettingsErrorKind::Defaults)
+    );
     assert_eq!(cause.message(), message);
     assert_eq!(cause.span().map(|span| &text[span]), Some(array));
 }
@@ -830,7 +866,7 @@ fn a_section_written_as_a_datetime_in_node_toml_is_refused_at_the_datetime(#[cas
             panic!("{key}: {:?}", assessed.config().err());
         };
         for error in [&parsed, read] {
-            assert_eq!(error.kind(), "node-toml-invalid", "{key}");
+            assert_eq!(error.kind(), SettingsErrorKind::Node, "{key}");
             assert_eq!(
                 error.message(),
                 format!("invalid type: datetime, expected the [{key}] table"),
@@ -860,7 +896,11 @@ fn a_section_written_as_a_datetime_in_defaults_toml_is_refused_at_the_datetime(
         else {
             panic!("{key}: {:?}", assessed.config().err());
         };
-        assert_eq!(error.kind(), "defaults-toml-invalid", "{key}");
+        assert_eq!(
+            error.kind(),
+            ConfigErrorKind::Settings(SettingsErrorKind::Defaults),
+            "{key}"
+        );
         assert_eq!(
             cause.message(),
             format!("invalid type: datetime, expected the [{key}] table"),
@@ -917,7 +957,10 @@ fn the_nodes_own_reading_of_node_toml_fails_with_the_same_error() {
     let span = error.span().expect("the parser knows where");
     assert_eq!(&text[span], "mountng");
     let config_error = assessed.config().expect_err("unreadable");
-    assert_eq!(config_error.kind(), "node-toml-invalid");
+    assert_eq!(
+        config_error.kind(),
+        ConfigErrorKind::Settings(SettingsErrorKind::Node)
+    );
     // The node.toml error's own text, once, then its cause.
     assert_eq!(config_error.to_string(), "node.toml is not valid");
     let cause = std::error::Error::source(config_error).expect("the parser's error");
@@ -1334,7 +1377,7 @@ fn load_treats_missing_operator_files_as_a_fresh_node() {
             .config()
             .map(|_| ())
             .map_err(ConfigError::kind),
-        Err("config-io")
+        Err(ConfigErrorKind::Settings(SettingsErrorKind::Io))
     );
 }
 
@@ -1422,7 +1465,7 @@ fn load_takes_node_tomls_revision_from_the_bytes_it_reads(
             .assessment()
             .config()
             .map(|_| ())
-            .map_err(ConfigError::error_kind),
+            .map_err(ConfigError::kind),
         config
     );
 }
@@ -1500,7 +1543,10 @@ fn a_passphrase_file_that_cannot_be_read_stops_the_configuration_and_not_the_set
         .expect_err("the passphrase cannot be read");
     assert_eq!(
         (error.kind(), error.to_string()),
-        ("config-io", format!("cannot read {}", dir.display()))
+        (
+            ConfigErrorKind::Settings(SettingsErrorKind::Io),
+            format!("cannot read {}", dir.display())
+        )
     );
 }
 
@@ -1639,6 +1685,54 @@ fn every_configuration_kind_is_listed_once_in_variants_order() {
     assert_eq!(ConfigErrorKind::VARIANTS.len(), 6);
 }
 
+#[test]
+fn verdict_kinds_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<VerdictKind>(&[
+        "run",
+        "config-unreadable",
+        "disabled-in-image",
+        "not-provisioned",
+        "callsign-required",
+        "mounting-unset",
+        "mounting-forbids-band",
+        "antenna-data-invalid",
+        "tx-power-below-minimum",
+    ]);
+    assert_eq!(
+        "down".parse::<VerdictKind>().map_err(|e| e.to_string()),
+        Err(r#"unknown verdict "down""#.to_owned())
+    );
+}
+
+/// Position of each kind in `VARIANTS`; the exhaustive match stops compiling when a kind of either
+/// enum is added.
+fn verdict_kind_index(kind: VerdictKind) -> usize {
+    match kind {
+        VerdictKind::Run => 0,
+        VerdictKind::Down(DownReasonKind::Unreadable) => 1,
+        VerdictKind::Down(DownReasonKind::DisabledInImage) => 2,
+        VerdictKind::Down(DownReasonKind::NotProvisioned) => 3,
+        VerdictKind::Down(DownReasonKind::CallsignRequired) => 4,
+        VerdictKind::Down(DownReasonKind::MountingUnset) => 5,
+        VerdictKind::Down(DownReasonKind::MountingForbids) => 6,
+        VerdictKind::Down(DownReasonKind::Antenna) => 7,
+        VerdictKind::Down(DownReasonKind::TxPowerBelowMinimum) => 8,
+    }
+}
+
+/// The hand-written list holds every kind once, the down reasons' nested ones included, as
+/// `ConfigErrorKind`'s.
+#[test]
+fn every_verdict_kind_is_listed_once_in_variants_order() {
+    for (i, &kind) in VerdictKind::VARIANTS.iter().enumerate() {
+        assert_eq!(verdict_kind_index(kind), i, "{kind:?}");
+    }
+    assert_eq!(
+        VerdictKind::VARIANTS.len(),
+        DownReasonKind::VARIANTS.len().saturating_add(1)
+    );
+}
+
 /// A configuration file that cannot be read is the settings' `config-io`, whichever file it is.
 #[test]
 fn an_unreadable_file_of_any_kind_is_the_settings_io_kind() {
@@ -1655,11 +1749,8 @@ fn an_unreadable_file_of_any_kind_is_the_settings_io_kind() {
         }),
     ] {
         assert_eq!(
-            (error.error_kind(), error.kind()),
-            (
-                ConfigErrorKind::Settings(SettingsErrorKind::Io),
-                "config-io"
-            ),
+            error.kind(),
+            ConfigErrorKind::Settings(SettingsErrorKind::Io),
             "{error}"
         );
     }

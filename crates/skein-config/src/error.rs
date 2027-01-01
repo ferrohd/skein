@@ -42,19 +42,14 @@ pub enum ConfigError {
 }
 
 impl ConfigError {
-    /// Stable, low-cardinality label for logs, status and metrics: its [`ConfigErrorKind`]'s text.
+    /// What failed, as a closed set whose text form is its label in logs, status and metrics
+    /// (ADR-216), and which an API body carries (ADR-198): the settings' own kind, or the
+    /// profiles'; a file that could not be read is [`SettingsErrorKind::Io`] whichever file it is
+    /// (owner decision of 2026-12-31 on #779).
     #[must_use]
-    pub fn kind(&self) -> &'static str {
-        self.error_kind().into()
-    }
-
-    /// What failed, as a closed set (an API body carries it, ADR-198): the settings' own kind, or
-    /// the profiles'; a file that could not be read is [`SettingsErrorKind::Io`] whichever file it
-    /// is (owner decision of 2026-12-31 on #779).
-    #[must_use]
-    pub const fn error_kind(&self) -> ConfigErrorKind {
+    pub fn kind(&self) -> ConfigErrorKind {
         match self {
-            Self::Settings(e) => ConfigErrorKind::Settings(e.error_kind()),
+            Self::Settings(e) => ConfigErrorKind::Settings(e.kind()),
             Self::Profiles(_) => ConfigErrorKind::Profiles,
             Self::ProfileNotShipped(_) => ConfigErrorKind::ProfileNotShipped,
             Self::Io { .. } => ConfigErrorKind::Settings(SettingsErrorKind::Io),
