@@ -18,7 +18,7 @@
 //! marked as such; every threshold but `count`'s is a line at its bound on the value axis.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroU128, NonZeroUsize};
 use std::time::Duration;
 
 use crate::records::PlayedEvent;
@@ -33,6 +33,12 @@ pub(crate) const POINTS_MAX: usize = 1000;
 /// more than [`POINTS_MAX`] values. Presentation only, the owner's choice (ADR-135): a 1-h run's
 /// buckets are 7.2 s.
 pub(crate) const BUCKETS: u32 = 500;
+
+/// [`BUCKETS`], as the divisor of a bucket's [`edge`].
+const BUCKETS_NONZERO: NonZeroU32 = match NonZeroU32::new(BUCKETS) {
+    Some(n) => n,
+    None => panic!("a plot has buckets"),
+};
 
 /// An assert's plot.
 #[derive(Debug, Clone, PartialEq)]
@@ -364,25 +370,14 @@ fn bucket_of(t: Duration, from: Duration, to: Duration) -> u32 {
 /// Where the `i`-th of the [`BUCKETS`] equal buckets of `[from, to)` starts: `span · i / BUCKETS`
 /// after `from`, rounded down to a nanosecond. The `BUCKETS`-th is `to`, as is any past it. The one
 /// definition of the buckets: [`bucket`] draws them, [`bucket_of`] fills them.
-#[expect(
-    clippy::expect_used,
-    reason = "`BUCKETS` is not 0, and an edge is at most the span, a `Duration`'s nanoseconds: \
-              its seconds fit a `u64`, and the rest is under a second"
-)]
 fn edge(i: u32, from: Duration, to: Duration) -> Duration {
-    const NANOS_PER_SECOND: u128 = 1_000_000_000;
-    // In nanoseconds, as `bucket_of` counts them: a span is at most about 1.8e28 of them, so times
-    // BUCKETS it fits a u128.
+    // In nanoseconds, as `bucket_of` counts them: a span's, about 1.8e28 at most, times BUCKETS
+    // fit a u128.
     let span = to.saturating_sub(from).as_nanos();
-    let nanos = span
-        .saturating_mul(u128::from(i.min(BUCKETS)))
-        .checked_div(u128::from(BUCKETS))
-        .expect("some buckets");
-    let offset = Duration::new(
-        u64::try_from(nanos / NANOS_PER_SECOND).expect("the seconds of a Duration"),
-        u32::try_from(nanos % NANOS_PER_SECOND).expect("under a second"),
-    );
-    from.saturating_add(offset)
+    let nanos =
+        span.saturating_mul(u128::from(i.min(BUCKETS))) / NonZeroU128::from(BUCKETS_NONZERO);
+    // An edge is at most the span, so it is below `Duration::MAX`.
+    from.saturating_add(Duration::from_nanos_u128(nanos))
 }
 
 /// The `i`-th of the [`BUCKETS`] equal buckets of `[from, to)`: from its [`edge`] to the next.
