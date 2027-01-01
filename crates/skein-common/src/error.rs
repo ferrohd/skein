@@ -5,16 +5,67 @@
 
 use std::error::Error;
 use std::fmt;
+use std::hash::Hash;
 use std::iter;
+use std::str::FromStr;
 
 use strum::VariantArray;
 
-/// An error with a stable, low-cardinality kind for logs, status and metrics. The kinds are an
-/// enum with a text form (ADR-216, amending ADR-094 item 4), so a counter lists every
-/// kind from the start and a match over them is exhaustive; the text is the label.
+use crate::name::{TextForm, UnknownName};
+
+/// An error's kinds (ADR-216, amending ADR-094 item 4): a closed set with one text form
+/// each, the label in logs, status and metrics, that prints and parses back (ADR-094), so a counter
+/// lists every kind from the start and a match over them is exhaustive. Every type with those
+/// traits is one; strum derives them (`EnumDiscriminants` of an error with variants).
+pub trait Kind:
+    Copy
+    + Eq
+    + Hash
+    + fmt::Debug
+    + fmt::Display
+    + Into<&'static str>
+    + FromStr<Err = UnknownName>
+    + TextForm
+    + VariantArray
+    + 'static
+{
+}
+
+impl<T> Kind for T where
+    T: Copy
+        + Eq
+        + Hash
+        + fmt::Debug
+        + fmt::Display
+        + Into<&'static str>
+        + FromStr<Err = UnknownName>
+        + TextForm
+        + VariantArray
+        + 'static
+{
+}
+
+/// An error with a stable, low-cardinality [`Kind`] for logs, status and metrics. A string is no
+/// kind:
+///
+/// ```compile_fail,E0277
+/// use skein_common::error::HasKind;
+///
+/// #[derive(Debug, thiserror::Error)]
+/// #[error("gone")]
+/// struct Gone;
+///
+/// impl HasKind for Gone {
+///     type Kind = &'static str;
+///
+///     fn kind(&self) -> &'static str {
+///         "gone"
+///     }
+/// }
+/// ```
 pub trait HasKind: Error {
-    /// The error's kinds: every value [`kind`](Self::kind) can return, with a text form.
-    type Kind: Copy + fmt::Debug + fmt::Display + Into<&'static str> + VariantArray + 'static;
+    /// The error's kinds: every value [`kind`](Self::kind) can return.
+    type Kind: Kind;
 
     /// This error's kind.
     fn kind(&self) -> Self::Kind;

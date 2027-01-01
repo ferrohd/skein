@@ -112,6 +112,7 @@ async fn a_ping_that_cannot_be_sent_is_logged_at_warn_level() {
     assert!(
         log.contains(" WARN ")
             && log.contains("no WATCHDOG=1")
+            && log.contains("kind=notify-watchdog")
             && log.contains("sending WATCHDOG=1 to the service manager"),
         "{log}"
     );

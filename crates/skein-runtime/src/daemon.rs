@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use skein_common::error::{ErrorChain, HasKind};
 use skein_common::name::{TextForm, UnknownName};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::runtime::Builder;
 use tokio::signal::unix::{SignalKind, signal};
@@ -127,29 +127,45 @@ where
 }
 
 /// Why `run` could not start the main loop.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(RunErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`RunError`]: its label in the log."
+)]
 enum RunError {
     /// The runtime could not be built.
     #[error("building the runtime")]
+    #[strum_discriminants(strum(to_string = "runtime"))]
     Runtime(#[source] io::Error),
     /// SIGTERM and SIGINT could not be listened to.
     #[error("listening to the stop signals")]
+    #[strum_discriminants(strum(to_string = "signals"))]
     Signals(#[source] io::Error),
+}
+
+impl TextForm for RunErrorKind {
+    const WHAT: &'static str = "run error";
+}
+
+impl HasKind for RunError {
+    type Kind = RunErrorKind;
+
+    fn kind(&self) -> RunErrorKind {
+        self.into()
+    }
 }
 
 impl RunError {
     /// Logs the error with its kind, and gives the exit status: a failure.
     fn logged(&self) -> ExitCode {
-        let kind = match self {
-            Self::Runtime(_) => RunFailure::Runtime,
-            Self::Signals(_) => RunFailure::Signals,
-        };
-        error!(kind = %kind, error = %ErrorChain(self), "the daemon cannot run");
+        error!(kind = %self.kind(), error = %ErrorChain(self), "the daemon cannot run");
         ExitCode::FAILURE
     }
 }
 
-/// The failures `run` logs itself, besides the main loop's errors and the tasks' ends: their labels.
+/// What `run` logs at error level that is no error value: its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,12 +173,6 @@ enum RunFailure {
     /// A panic, in any thread: the hook logs it before the thread unwinds.
     #[strum(to_string = "panic")]
     Panic,
-    /// No runtime ([`RunError::Runtime`]).
-    #[strum(to_string = "runtime")]
-    Runtime,
-    /// No stop signals ([`RunError::Signals`]).
-    #[strum(to_string = "signal")]
-    Signals,
     /// The main loop returned before the stop ([`MainEnd::ReturnedBeforeTheStop`]).
     #[strum(to_string = "main-returned")]
     MainReturned,

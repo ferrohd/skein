@@ -313,13 +313,9 @@ fn notify_error_kinds_print_as_their_labels_and_parse_back() {
 }
 
 #[test]
-fn runs_own_failures_print_as_their_labels_and_parse_back() {
-    skein_common::testing::assert_text_forms::<RunFailure>(&[
-        "panic",
-        "runtime",
-        "signal",
-        "main-returned",
-    ]);
+fn runs_own_errors_and_failures_print_as_their_labels_and_parse_back() {
+    skein_common::testing::assert_text_forms::<RunFailure>(&["panic", "main-returned"]);
+    skein_common::testing::assert_text_forms::<RunErrorKind>(&["runtime", "signals"]);
 }
 
 #[rstest]

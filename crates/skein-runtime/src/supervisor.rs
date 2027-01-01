@@ -207,12 +207,7 @@ impl HasKind for TaskEnd {
     type Kind = TaskEndKind;
 
     fn kind(&self) -> TaskEndKind {
-        match self {
-            Self::Returned { .. } => TaskEndKind::Returned,
-            Self::Failed { .. } => TaskEndKind::Failed,
-            Self::Panicked { .. } => TaskEndKind::Panicked,
-            Self::Aborted { .. } => TaskEndKind::Aborted,
-        }
+        self.into()
     }
 }
 
