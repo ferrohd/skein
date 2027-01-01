@@ -310,3 +310,6 @@ const DATETIME_KEY: &str = "$__toml_private_datetime";
 fn not_a_table<E: de::Error>(unexpected: Unexpected<'_>, section: impl fmt::Display) -> E {
     E::invalid_type(unexpected, &format!("the {section} table").as_str())
 }
+
+#[cfg(test)]
+mod tests;

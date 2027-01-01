@@ -46,7 +46,7 @@ in
     );
   }
   {
-    path = "crates/skein-config/tests/fixtures/defaults.toml";
+    path = "crates/skein-settings/tests/fixtures/defaults.toml";
     format = "toml";
     generated = environment.etc."skein/defaults.toml".source;
   }

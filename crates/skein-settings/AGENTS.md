@@ -14,3 +14,7 @@ their errors (`SettingsError`, `SettingsErrorKind`) and their `load`. Every daem
   (ADR-190 item 8): `defaults.toml` before `node.toml`, then the missing values in the order of `RadioKey`. Each
   settings label is written once, on `SettingsError`'s variants, whose strum discriminants are `SettingsErrorKind`
   (ADR-216); the validator's `ConfigErrorKind` nests it.
+- **Tests:** the parser's tests are here, so `cargo nextest run -p skein-settings` runs them; they read the reference
+  node's `defaults.toml`, `fixtures::DEFAULTS_TOML`, which Nix writes (`nix/checks/rust-fixtures/fixtures.nix`,
+  `checks.rust-fixtures`) and other crates' tests take behind `test-util` (ADR-220). skein-config keeps one test per
+  settings error kind that shows it through the validator.

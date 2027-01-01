@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of a value per band, of the text forms of a channel's width and a peer link's state, of a
-//! TX level, and of an interface index read from netlink. The text forms of `Band`, `Mounting` and
-//! `ProfileName` are tested with the profiles' and the configuration's.
+//! Tests of a value per band, of the text forms of a channel's width, a peer link's state and a
+//! mounting, of a TX level, and of an interface index read from netlink. The text forms of `Band`
+//! and `ProfileName` are tested with the profiles'.
 
 use proptest::prelude::*;
 use rstest::rstest;
@@ -54,6 +54,23 @@ fn every_peer_link_state_is_read_by_its_iw_name_and_written_with_it() {
     assert_text_forms::<PeerLink>(&[
         "LISTEN", "OPN_SNT", "OPN_RCVD", "CNF_RCVD", "ESTAB", "HOLDING", "BLOCKED",
     ]);
+}
+
+/// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
+fn mounting_index(m: Mounting) -> usize {
+    match m {
+        Mounting::Ground => 0,
+        Mounting::Uas => 1,
+    }
+}
+
+#[test]
+fn mounting_names_round_trip() {
+    for (i, &m) in Mounting::VARIANTS.iter().enumerate() {
+        assert_eq!(mounting_index(m), i, "Mounting::VARIANTS order");
+    }
+    assert_text_forms::<Mounting>(&["ground", "uas"]);
+    assert!("Ground".parse::<Mounting>().is_err());
 }
 
 #[rstest]

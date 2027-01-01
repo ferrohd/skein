@@ -20,6 +20,8 @@ use toml::Table;
 
 mod error;
 mod files;
+#[cfg(any(test, feature = "test-util"))]
+pub mod fixtures;
 mod node_toml;
 mod table;
 

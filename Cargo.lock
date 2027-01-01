@@ -1733,6 +1733,7 @@ name = "skein-settings"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "rstest",
  "serde",
  "skein-common",
  "strum",
