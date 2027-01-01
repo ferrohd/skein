@@ -1,9 +1,9 @@
-# ADR-221 `skein-http`: one `StrongETag` and one `Precondition` for the daemons' conditional requests
+# ADR-222 `skein-http`: one `StrongETag` and one `Precondition` for the daemons' conditional requests
 
 - **Status:** Accepted
 - **Date:** 2027-01-01
 - **Amends / supersedes:** amends ADR-214 items 2–4 and its vetting (the types over `headers`, and what `headers`
-  checks); adds a crate to 07 §6.3
+  checks) and ADR-207 (its conditional POST includes `If-None-Match: *`); adds a crate to 07 §6.3
 - **Issue / PR:** the strict review of PR #885; #658 (S3.01l), #659, S3.01w; closes #835's question
 
 ## Decision
@@ -26,13 +26,16 @@ Owner decision of 2027-01-01, after the strict review of #885.
 4. **skein-api:** its `Revision` narrows to skein-config's digest, 64 lowercase hex digits (PR #844), and converts to
    and from `StrongETag`; `State::precondition()` builds a request's `Precondition` from the state.
 5. **skein-runtime:** a conditional request carries a `Precondition`, so a client sends `If-Match` or
-   `If-None-Match: *` and nothing else (#835). Such a POST is ADR-207's conditional POST, `If-None-Match: *` included:
-   a repeat gets 412 once the file exists. `Reply::etag()` parses the reply's `ETag` when it is asked for, so a
-   malformed one never fails a 2xx exchange.
+   `If-None-Match: *` and nothing else (#835). **A POST carrying any `Precondition`, `If-None-Match: *` included, is
+   ADR-207's conditional POST, and is retried as ADR-207 says** (after a timeout or `EAGAIN`, as after a connection
+   closed before its reply): a repeat with `If-Match` gets 412 once the revision moved, and one with
+   `If-None-Match: *` gets 412 once the file exists. `Reply::etag()` parses the reply's `ETag` when it is asked for,
+   so a malformed one never fails a 2xx exchange.
 6. **`headers` stays underneath:** ADR-214 items 1, 4 and 5, its four `deny.toml` skips and #847 stand.
 
 ## Why
-- **What #885's review found in headers 0.4.2,** checked in its source (reported upstream by #909):
+- **What #885's review found in headers 0.4.2,** checked in its source, reported upstream as hyperium/headers#251
+  (https://github.com/hyperium/headers/issues/251), which #909 tracks:
   - `ETag` refuses only `"` in the opaque tag (`src/util/entity.rs:210-221`). It accepts SP and HTAB, which
     `HeaderValue` allows, in release builds, and its `debug_assert!` panics on them in debug builds (`:217`): the
     same field from a peer passes one build and crashes the other.
@@ -61,4 +64,6 @@ Owner decision of 2027-01-01, after the strict review of #885.
 - skein-runtime (#829): `Precondition` on the conditional request, `Reply::etag()`; #835 closes with it.
 - radiod (S3.01w): `POST /apply` reads its `Precondition` with `TryFrom<&HeaderMap>` and checks `passes` against the
   current revision.
-- AGENTS.md's list of crates with dependency lists; 07 §6.2, §6.3 and §7.6; 12 §5 S3.01w. ADR-214 marked.
+- #909 tracks hyperium/headers#251 until a release fixes the findings or skein-http's own check goes.
+- AGENTS.md's list of crates with dependency lists; 07 §6.2, §6.3 and §7.6; 12 §5 S3.01w. ADR-214 and ADR-207
+  marked.

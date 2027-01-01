@@ -166,8 +166,11 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   never turn an error into a string inside another error; `anyhow` only in `main` and development tools. An error that
   reaches logs or metrics has a `…Kind` enum (`SettingsErrorKind`), an enum with a text form (below: strum's derives,
   `IntoStaticStr` and `VariantArray` among them, an explicit `to_string` per variant, a round-trip test with
-  `assert_text_forms`), and its `kind()` is an exhaustive `match` returning it. Logs and metrics take the enum, never
-  a string, so every series starts at zero and no label can be misspelt; the text label comes from the enum.
+  `assert_text_forms`), which its `kind()` returns. Where the kind is the error's strum `EnumDiscriminants`, `kind()`
+  is strum's generated conversion (`self.into()`), exhaustive by construction with no second list to keep in step; a
+  standalone `…Kind` enum (several variants share a kind, or the error is a struct) comes from an exhaustive `match`.
+  No `_` arm either way. Logs and metrics take the enum, never a string, so every series starts at zero and no label
+  can be misspelt; the text label comes from the enum.
 - **Time is a parameter:** decision logic takes `now: Instant` (or an elapsed `Duration`) as an argument and never
   reads the clock; only the loop or adapter calls `Instant::now()`, tokio's (`tokio::time::Instant`), which paused
   tests control. A daemon's core reads no clock at all (ADR-175). Clippy checks it: the root `clippy.toml`'s
@@ -208,8 +211,8 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   `assert_text_forms` with every text. The kind enum of an enum with data (`PurposeKind`) is its strum
   `EnumDiscriminants`: the same derives, parse error and enum doc in `#[strum_discriminants(…)]`, an explicit
   `#[strum_discriminants(strum(to_string = "…"))]` on every variant, whose doc strum copies to the kind's variant, so it
-  describes the variant, not its data. An error's `kind()` stays an exhaustive `match` onto its `…Kind` enum
-  (*Errors*).
+  describes the variant, not its data. An error's `kind()` returns its `…Kind` enum: strum's conversion from its
+  discriminants, or an exhaustive `match` onto a standalone kind (*Errors*).
 - **External systems behind ports:** netlink, wpa_supplicant, nftables, systemd and GStreamer sit behind narrow traits,
   one per consumer, with `impl Future<Output = …> + Send` methods, used through generics, not `dyn`
   (`async-fn-in-trait`, `trait-dyn-vs-generic`). The traits live in the shell crate that consumes them; an adapter

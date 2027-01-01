@@ -1,4 +1,4 @@
-# ADR-214 HTTP entity tags are typed values of hyperium's `headers` crate **[Amended by ADR-221: items 2–4, skein-http's `StrongETag` and `Precondition` over `headers`]**
+# ADR-214 HTTP entity tags are typed values of hyperium's `headers` crate **[Amended by ADR-222: items 2–4, skein-http's `StrongETag` and `Precondition` over `headers`]**
 
 - **Status:** Accepted
 - **Date:** 2027-01-01
@@ -32,7 +32,7 @@ conditional request fields.
   alone (`src/util/entity.rs:68-85`). Its tests are in that file's `mod tests` and in `src/common/if_match.rs` and
   `if_none_match.rs`; those of `src/common/etag.rs` are commented out.
 - **Invalid states unrepresentable, with a type of our own on top:** headers alone lets a value that is not a strict
-  entity tag through (*Correctness*, below), so ADR-221 puts skein-http's `StrongETag` and `Precondition` over it.
+  entity tag through (*Correctness*, below), so ADR-222 puts skein-http's `StrongETag` and `Precondition` over it.
 - **Vetting** (ADR-081 item 2; crates.io, the source and a scratch workspace on main and on PR #829, 2027-01-01):
   - **Fit:** `ETag` parses with `FromStr` and tells weak from strong (`is_weak`); `IfMatch` and `IfNoneMatch` give
     `precondition_passes(&ETag)` and `any()`; `HeaderMapExt` reads and writes them on a server's request and a
@@ -40,8 +40,8 @@ conditional request fields.
     `src/util/entity.rs:50-61`), so a tag reads back into a `Revision` only through its encoded field.
   - **Correctness** (the strict review of #885): `ETag` refuses only `"` in the opaque tag (`:210-221`), so it accepts
     SP and HTAB in release builds and panics on them in debug builds (`debug_assert!`, `:217`); `If-Match` and
-    `If-None-Match` keep any comma-separated text (`:250-260`), so `If-Match: junk` decodes. ADR-221 checks both
-    itself; #909 reports them upstream.
+    `If-None-Match` keep any comma-separated text (`:250-260`), so `If-Match: junk` decodes. ADR-222 checks both
+    itself; they are reported upstream as hyperium/headers#251, tracked by #909.
   - **Guarantees:** the 0.4 line since 0.4.0 (2023-11-24), 0.4.2 on 2026-09-24; semver; minimum Rust 1.57.
   - **Our rules:** no async code and no I/O; its types stay behind our boundary.
   - **Health:** hyperium's, published by hyper's maintainer; MIT; 199 M downloads; `cargo deny check licenses sources
