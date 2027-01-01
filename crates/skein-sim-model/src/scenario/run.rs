@@ -14,9 +14,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use skein_common::identity::{MeshId, NodeId};
+use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_config::{self as config, Assessment, PreviewInputs};
 use skein_settings::NodeToml;
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::asserts::Assert;
@@ -664,15 +666,32 @@ pub struct ImageConfigError {
 }
 
 impl ImageConfigError {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Its kind, for logs and metrics (ADR-216): a missing file, or one that cannot be read.
     #[must_use]
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> ImageConfigErrorKind {
         if self.source.kind() == io::ErrorKind::NotFound {
-            "image-config-missing"
+            ImageConfigErrorKind::Missing
         } else {
-            "image-config-unreadable"
+            ImageConfigErrorKind::Unreadable
         }
     }
+}
+
+/// The kinds of [`ImageConfigError`]. The text form is the label.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageConfigErrorKind {
+    /// The file does not exist.
+    #[strum(to_string = "image-config-missing")]
+    Missing,
+    /// The file exists and cannot be read.
+    #[strum(to_string = "image-config-unreadable")]
+    Unreadable,
+}
+
+impl TextForm for ImageConfigErrorKind {
+    const WHAT: &'static str = "image configuration error";
 }
 
 impl ImageConfig {

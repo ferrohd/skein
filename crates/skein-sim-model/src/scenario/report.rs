@@ -9,6 +9,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use skein_common::error::ErrorChain;
+use skein_common::name::{TextForm, UnknownName};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::ScenarioError;
@@ -39,14 +41,38 @@ impl LoadError {
         }))
     }
 
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Its kind, for logs and metrics (ADR-216): a scenario's own error reaches them only inside
+    /// this one, so its two kinds are among these.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub const fn kind(&self) -> LoadErrorKind {
         match self {
-            Self::Read { .. } => "scenario-unreadable",
-            Self::Invalid(invalid) => invalid.error.kind(),
+            Self::Read { .. } => LoadErrorKind::Unreadable,
+            Self::Invalid(invalid) => match invalid.error {
+                ScenarioError::Toml(_) => LoadErrorKind::TomlInvalid,
+                ScenarioError::Invalid(_) => LoadErrorKind::Invalid,
+            },
         }
     }
+}
+
+/// The kinds of [`LoadError`]. The text form is the label.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LoadErrorKind {
+    /// The file cannot be read.
+    #[strum(to_string = "scenario-unreadable")]
+    Unreadable,
+    /// Not TOML, an unknown key, or a value of the wrong type or out of range.
+    #[strum(to_string = "scenario-toml-invalid")]
+    TomlInvalid,
+    /// Values that do not fit together.
+    #[strum(to_string = "scenario-invalid")]
+    Invalid,
+}
+
+impl TextForm for LoadErrorKind {
+    const WHAT: &'static str = "scenario load error";
 }
 
 /// A scenario file that is not a valid scenario. Its display names the file and gives each

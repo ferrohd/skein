@@ -481,7 +481,7 @@ impl RunError {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::NodeSystem(e) => e.kind(),
-            Self::Image(e) => e.kind(),
+            Self::Image(e) => e.kind().into(),
             Self::NodeConfig { source, .. } => source.kind(),
             Self::Random(_) => "random-failed",
             Self::Lock(e) => e.kind(),

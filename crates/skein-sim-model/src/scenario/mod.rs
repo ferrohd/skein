@@ -66,8 +66,11 @@ pub use events::{
 pub use model::{Eud, EudLink, Igmp};
 pub(crate) use model::{GroupCount, Mobility, Placement, Trajectory};
 pub(crate) use report::line_column;
-pub use report::{InvalidScenario, LoadError};
-pub use run::{CountError, ImageConfig, ImageConfigError, RebuildError, Run, RunNode, SizeError};
+pub use report::{InvalidScenario, LoadError, LoadErrorKind};
+pub use run::{
+    CountError, ImageConfig, ImageConfigError, ImageConfigErrorKind, RebuildError, Run, RunNode,
+    SizeError,
+};
 use script::Script;
 pub use script::{Table, TableError, TableKind};
 use settings::NodeSettings;
@@ -162,17 +165,6 @@ pub(crate) enum ScenarioError {
     /// The values do not fit together; every problem found.
     #[error("{} problem(s) in the scenario", .0.len())]
     Invalid(NonEmpty<Problem>),
-}
-
-impl ScenarioError {
-    /// Stable, low-cardinality label for logs and metrics.
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::Toml(_) => "scenario-toml-invalid",
-            Self::Invalid(_) => "scenario-invalid",
-        }
-    }
 }
 
 /// Something about values that do not fit together, and where. It reads as its [`ProblemKind`],
