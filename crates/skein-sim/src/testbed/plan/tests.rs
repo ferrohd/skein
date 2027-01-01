@@ -160,25 +160,6 @@ fn every_name_fits_the_kernel_and_every_namespace_name_parses_back() {
     }
 }
 
-#[rstest]
-#[case::usb0("usb0", true)]
-#[case::eth0("eth0", true)]
-#[case::fifteen_bytes("fifteen-bytes-x", true)]
-#[case::three_dots("...", true)]
-#[case::sixteen_bytes("sixteen-bytes-xx", false)]
-#[case::nothing("", false)]
-#[case::a_dot(".", false)]
-#[case::two_dots("..", false)]
-#[case::a_slash("a/b", false)]
-#[case::a_colon("a:b", false)]
-#[case::a_space("a b", false)]
-#[case::a_tab("a\tb", false)]
-#[case::a_nul("a\0b", false)]
-#[case::a_letter_past_ascii("bàd", false)]
-fn an_interface_name_is_what_the_kernel_takes_in_ascii(#[case] name: &str, #[case] valid: bool) {
-    assert_eq!(is_interface_name(name.as_bytes()), valid);
-}
-
 #[test]
 fn the_nodes_eud_port_is_usb0_and_the_euds_interface_eth0() {
     assert_eq!(

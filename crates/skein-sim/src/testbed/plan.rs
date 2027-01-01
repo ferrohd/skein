@@ -12,7 +12,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole, NodeId};
-use skein_common::radio::Band;
+use skein_common::radio::{Band, IfName};
 use skein_passphrase::Passphrase;
 use skein_settings::NodeToml;
 use skein_sim_model::ids::{FlowIndex, Seed};
@@ -31,9 +31,6 @@ const EUD_SUFFIX: &str = "-eud";
 pub(crate) const NODE_EUD_PORT: IfName = IfName::new("usb0");
 /// The EUD's end of the link, in the EUD's namespace (ADR-093).
 pub(crate) const EUD_INTERFACE: IfName = IfName::new("eth0");
-
-/// `IFNAMSIZ` (`include/uapi/linux/if.h`): an interface name's bytes and their NUL.
-const IFNAMSIZ: usize = 16;
 
 /// A node's EUD's address until DHCP gives it one (S3.11, ADR-110): the first of the node's EUD
 /// pool, `10.73.N.100` (04 §9), in the mesh subnet ([`MESH_SUBNET`]).
@@ -448,58 +445,6 @@ pub enum LinkState {
     Up,
     /// Left down: the node's own end, which the node brings up, or a detached EUD's.
     Down,
-}
-
-/// A network interface's name: what the kernel's `dev_valid_name` (`net/core/dev.c`) accepts, but
-/// ASCII only: 1 to `IFNAMSIZ` − 1 printable ASCII bytes without `/` or `:`, and not `.` or `..`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IfName(&'static str);
-
-impl IfName {
-    /// The name `name`. In a constant, a name the kernel would refuse does not compile:
-    ///
-    /// ```compile_fail,E0080
-    /// use skein_sim::testbed::IfName;
-    /// const TOO_LONG: IfName = IfName::new("sixteen-bytes-xx");
-    /// ```
-    ///
-    /// # Panics
-    /// If `name` is not an interface name.
-    #[must_use]
-    pub const fn new(name: &'static str) -> Self {
-        assert!(
-            is_interface_name(name.as_bytes()),
-            "not an interface name (dev_valid_name)"
-        );
-        Self(name)
-    }
-
-    /// The name.
-    #[must_use]
-    pub(crate) const fn as_str(self) -> &'static str {
-        self.0
-    }
-}
-
-impl fmt::Display for IfName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
-    }
-}
-
-/// Whether `name` is an [`IfName`].
-const fn is_interface_name(name: &[u8]) -> bool {
-    if name.is_empty() || name.len() >= IFNAMSIZ || matches!(name, [b'.'] | [b'.', b'.']) {
-        return false;
-    }
-    let mut rest = name;
-    while let [byte, tail @ ..] = rest {
-        if !byte.is_ascii_graphic() || *byte == b'/' || *byte == b':' {
-            return false;
-        }
-        rest = tail;
-    }
-    true
 }
 
 #[cfg(test)]
