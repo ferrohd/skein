@@ -1,4 +1,4 @@
-# ADR-099 Node modules build Skein's crates from their own nixpkgs, with the flake inputs passed by `importApply`
+# ADR-099 Node modules build Skein's crates from their own nixpkgs, with the flake inputs passed by `importApply` **[Amended by ADR-221: items 1–2, one keyed provider gives every exported module the scope]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

@@ -147,4 +147,5 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-218](0218-daemons-log-level-from-rust-log.md) | The daemons log at INFO unless `RUST_LOG` says otherwise | Accepted | 2027-01-01 |
 | [ADR-219](0219-tokio-util-join-map.md) | tokio-util's `join-map` feature: the supervisor keeps task names in a `JoinMap` | Accepted | 2027-01-01 |
 | [ADR-220](0220-defaults-toml-fixture-in-skein-settings.md) | The `defaults.toml` fixture moves to skein-settings | Accepted | 2027-01-01 |
+| [ADR-221](0221-nix-review.md) | Nix review: one package scope per configuration, four repository checks dropped, a reorganised `nix/`, eval tests on nix-unit, a generated options reference | Accepted | 2027-01-01 |
 | [ADR-222](0222-skein-http-strong-etag-and-precondition.md) | `skein-http`: one `StrongETag` and one `Precondition` for the daemons' conditional requests | Accepted | 2027-01-01 |
