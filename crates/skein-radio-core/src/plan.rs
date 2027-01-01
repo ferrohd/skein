@@ -47,8 +47,8 @@ use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray}
 
 use crate::desired::Desired;
 use crate::observed::{
-    Applied, Coverage, Ipv6, Ipv6Off, MayRun, MeshLink, MeshNolearn, Observed, ObservedBand,
-    Reading, Readings,
+    Applied, Coverage, Ipv6, Ipv6Off, Joined, MayRun, MeshLink, MeshNolearn, Observed,
+    ObservedBand, Reading, Readings,
 };
 use crate::ran::{BandResult, NoSuchAction, Ran};
 
@@ -528,11 +528,13 @@ fn run_steps<R: BandRules>(
         let reason = match &lifecycle {
             Lifecycle::NewInterface { .. } | Lifecycle::LinkUnread { .. } => None,
             Lifecycle::Start { .. } => proof.map(|_| TxPowerReason::BeforeStart),
-            Lifecycle::Runs { recorded } => tx_power_reason(power.level(), readings, *recorded),
+            Lifecycle::Runs { recorded } => {
+                tx_power_reason(power.level(), readings.card_max, readings.link, *recorded)
+            }
         };
         reason.map(|reason| (power, reason))
     });
-    let set_mesh_nolearn = mesh_nolearn_reason(&lifecycle, readings);
+    let set_mesh_nolearn = mesh_nolearn_reason(&lifecycle, readings.link);
     // A band whose link is unread that is left nothing to do waits for the reading (ADR-225 item
     // 1), a running one included: with the link unread, the readings cannot show that it runs.
     let settled = match lifecycle {
@@ -732,20 +734,29 @@ const fn ipv6_off_reason(lifecycle: &Lifecycle, ipv6: Reading<Ipv6>) -> Option<I
     }
 }
 
-/// Why a band's `mesh_nolearn` is set, if it is (04 §4.2, ADR-210): on a band that runs and is
-/// read joined, from its read-back. The kernel refuses it before the join, so a plan that starts
-/// the band never sets it: the observe after the join does.
-fn mesh_nolearn_reason(lifecycle: &Lifecycle, readings: Readings) -> Option<MeshNolearnReason> {
-    match lifecycle {
-        Lifecycle::Runs { .. }
-            if readings.has_joined() && readings.nolearn == Reading::Known(MeshNolearn::Off) =>
-        {
-            Some(MeshNolearnReason::ReadOff)
-        }
-        Lifecycle::NewInterface { .. }
-        | Lifecycle::Start { .. }
-        | Lifecycle::Runs { .. }
-        | Lifecycle::LinkUnread { .. } => None,
+/// Why a band's `mesh_nolearn` is set, if it is (04 §4.2, ADR-210): on a band that runs, from its
+/// read-back, which only a `link` read joined holds. The kernel refuses it before the join, so a
+/// plan that starts the band never sets it: the observe after the join does.
+const fn mesh_nolearn_reason(
+    lifecycle: &Lifecycle,
+    link: Reading<MeshLink>,
+) -> Option<MeshNolearnReason> {
+    match (lifecycle, link) {
+        (
+            Lifecycle::Runs { .. },
+            Reading::Known(MeshLink::Joined(Joined {
+                nolearn: Reading::Known(MeshNolearn::Off),
+                ..
+            })),
+        ) => Some(MeshNolearnReason::ReadOff),
+        (
+            Lifecycle::NewInterface { .. }
+            | Lifecycle::Start { .. }
+            | Lifecycle::Runs { .. }
+            | Lifecycle::LinkUnread { .. },
+            Reading::Known(MeshLink::Joined(_) | MeshLink::NotJoined(_) | MeshLink::NoInterface)
+            | Reading::Unknown,
+        ) => None,
     }
 }
 
@@ -829,18 +840,29 @@ pub(crate) fn desired_tx_power(ceiling: &TxCeiling, card_max: Reading<TxLevel>) 
 }
 
 /// Why a running band's TX power is set again to `level`, if it is. A read-back is compared only
-/// after the join, as mac80211 reports no level before it (ADR-193 item 1, A12), so a reading
-/// missing before the join changes nothing; and only with the card's maximum read too, as
-/// without it the formula's level may be one the driver caps, which would never read back as set
-/// (ADR-183 item 5). Otherwise radiod's record decides.
+/// after the join, as mac80211 reports no level before it (ADR-193 item 1, A12): only a `link`
+/// read joined holds one, and a link not joined yet changes nothing; and only with the card's maximum,
+/// `card_max`, read too, as without it the formula's level may be one the driver caps, which would
+/// never read back as set (ADR-183 item 5). Otherwise radiod's record decides.
 fn tx_power_reason(
     level: TxLevel,
-    readings: Readings,
+    card_max: Reading<TxLevel>,
+    link: Reading<MeshLink>,
     recorded: Option<TxLevel>,
 ) -> Option<TxPowerReason> {
-    let read_back = match (readings.card_max, readings.tx_power) {
-        (Reading::Known(_), Reading::Known(read)) if readings.has_joined() => Some(read),
-        (Reading::Known(_) | Reading::Unknown, Reading::Known(_) | Reading::Unknown) => None,
+    let read_back = match (card_max, link) {
+        (
+            Reading::Known(_),
+            Reading::Known(MeshLink::Joined(Joined {
+                tx_power: Reading::Known(read),
+                ..
+            })),
+        ) => Some(read),
+        (
+            Reading::Known(_) | Reading::Unknown,
+            Reading::Known(MeshLink::Joined(_) | MeshLink::NotJoined(_) | MeshLink::NoInterface)
+            | Reading::Unknown,
+        ) => None,
     };
     match (read_back, recorded) {
         (Some(read), _) => (read != level).then_some(TxPowerReason::ReadBack(read)),

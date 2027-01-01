@@ -234,8 +234,8 @@ fn ground_joined_state() -> State {
     };
     let after = PerBand::new(
         Readings {
-            nolearn: Reading::Known(MeshNolearn::Off),
-            ..applied(MeshLink::Joined(testing::INTERFACE), UnitState::Running)
+            link: testing::joined(Reading::Unknown, Reading::Known(MeshNolearn::Off)),
+            ..applied(testing::JOINED_LINK, UnitState::Running)
         },
         applied(MeshLink::NotJoined(testing::INTERFACE), UnitState::Failed),
     );
