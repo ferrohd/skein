@@ -12,13 +12,13 @@
 //! debugfs radar, the namespaces, the EUD links. Port traits stay with their consumers (ADR-175
 //! item 6): this crate gives concrete requests and their types. Its `testing` module (feature
 //! `test-util`, item 6) gives other crates' tests the recorded replies, their bytes changed, what a
-//! test logs and an interface index, and `Connection::stand_in` a connection's stand-in.
+//! test logs, an interface and a socket's error, and `Connection::stand_in` a connection's stand-in.
+//! An interface's index is skein-common's `radio::IfIndex`, the one the daemons' cores take.
 
 pub mod batman;
 mod connection;
 mod error;
 pub mod genl;
-mod ifindex;
 pub mod nl80211;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
@@ -27,4 +27,3 @@ pub use self::connection::{Connection, NetlinkSocket, Opened, Protocol};
 pub(crate) use self::error::errno;
 pub use self::error::{ExchangeError, GONE, NetlinkError, NetlinkErrorKind, SocketError};
 pub use self::genl::NoChannelMax;
-pub use self::ifindex::IfIndex;

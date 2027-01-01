@@ -20,11 +20,10 @@ use std::time::Duration;
 use nix::errno::Errno;
 use skein_common::identity::MacAddress;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::radio::{Band, Throughput};
+use skein_common::radio::{Band, IfIndex, Throughput};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use crate::IfIndex;
 use crate::genl::{Dump, Family, Message, Reader, ReplyError, sealed, u32_attr};
 
 /// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
@@ -94,7 +93,7 @@ pub struct Neighbour {
 fn request(command: u8, mesh: IfIndex) -> Message<Batadv> {
     Message::new(
         command,
-        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh.get())],
+        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh.into())],
     )
 }
 

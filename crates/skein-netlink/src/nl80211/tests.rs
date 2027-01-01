@@ -8,11 +8,11 @@ use netlink_packet_core::{DefaultNla, Emitable as _, Nla as _, ParseableParametr
 use netlink_packet_generic::GenlHeader;
 use proptest::prelude::*;
 use rstest::rstest;
-use skein_common::testing::assert_text_forms;
+use skein_common::testing::{assert_text_forms, if_index};
 use strum::VariantArray;
 
 use super::*;
-use crate::testing::{changed, if_index, logged, recorded_bytes};
+use crate::testing::{changed, logged, recorded_bytes};
 
 fn reply(attributes: Vec<Nl80211Attr>) -> Nl80211Message {
     Nl80211Message::new(Nl80211Command::NewInterface, attributes)

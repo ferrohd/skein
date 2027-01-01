@@ -70,6 +70,20 @@ pub fn mac(text: &str) -> MacAddress {
     }
 }
 
+/// The network interface at index `n`.
+///
+/// # Panics
+/// If `n` is 0, which names no interface: at the caller's line, or as the build evaluates a
+/// `const`.
+#[must_use]
+#[track_caller]
+pub const fn if_index(n: u32) -> crate::radio::IfIndex {
+    match std::num::NonZeroU32::new(n) {
+        Some(n) => crate::radio::IfIndex::new(n),
+        None => panic!("an interface index is never 0"),
+    }
+}
+
 /// `s` seconds.
 ///
 /// # Panics

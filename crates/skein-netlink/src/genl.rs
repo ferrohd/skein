@@ -59,9 +59,6 @@ impl FromStr for Wiphy {
     }
 }
 
-/// mBm in a dBm (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER` is in mBm).
-const MBM_PER_DBM: u32 = 100;
-
 /// The wiphy dump of `wiphy` over `handle`: what its card allows on each channel, which only
 /// [`WiphyDump::card_max`] reads.
 ///
@@ -204,9 +201,7 @@ fn allowed(channel: &Nl80211Frequency) -> Result<TxLevel, NoChannelMax> {
             }
         })
         .ok_or(NoChannelMax::NoPower)?;
-    Ok(TxLevel::from_dbm(
-        u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX),
-    ))
+    Ok(TxLevel::from_mbm_floor(mbm))
 }
 
 /// A generic netlink family requests go to: this crate's (nl80211, batman-adv), or a user's own (the

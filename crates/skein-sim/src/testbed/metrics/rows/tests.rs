@@ -7,12 +7,12 @@ use std::fs;
 
 use rstest::rstest;
 use skein_common::radio::{PeerLink as Plink, Width};
-use skein_common::testing::{mac, node_id};
+use skein_common::testing::{if_index, mac, node_id};
 
 use super::*;
 use crate::output::columns::testing::header;
 use skein_netlink::nl80211::Channel;
-use skein_netlink::testing::{if_index, interface};
+use skein_netlink::testing::interface;
 
 #[tokio::test]
 #[expect(

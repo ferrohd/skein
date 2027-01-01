@@ -21,7 +21,9 @@ use std::time::Duration;
 use futures::TryStreamExt as _;
 use skein_common::identity::MacAddress;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::radio::{Band, Bitrate, Khz, PeerLink as Plink, Signal, Throughput, Width};
+use skein_common::radio::{
+    Band, Bitrate, IfIndex, Khz, PeerLink as Plink, Signal, Throughput, Width,
+};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tracing::warn;
@@ -30,7 +32,7 @@ use wl_nl80211::{
     Nl80211PeerLinkState, Nl80211RateInfo, Nl80211StaInfo,
 };
 
-use crate::{IfIndex, NetlinkError};
+use crate::NetlinkError;
 
 /// A node's mesh interface, named for its band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +143,7 @@ pub async fn station_dump(
 ) -> Result<StationDump, NetlinkError> {
     let replies: Vec<_> = handle
         .station()
-        .dump(interface.index().get())
+        .dump(interface.index().into())
         .execute()
         .await
         .try_collect()
@@ -192,7 +194,7 @@ fn interface(reply: &Nl80211Message) -> Option<Interface> {
         if let Nl80211Attr::IfName(name) = attribute {
             band = name.parse::<Band>().ok();
         } else if let Nl80211Attr::IfIndex(i) = attribute {
-            index = IfIndex::new(*i);
+            index = IfIndex::try_from(*i).ok();
         } else if let Nl80211Attr::WiphyFreq(mhz) = attribute {
             frequency = Some(*mhz);
         } else if let Nl80211Attr::ChannelWidth(w) = attribute {

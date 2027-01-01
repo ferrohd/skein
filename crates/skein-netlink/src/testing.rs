@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The tests' fixtures of the netlink code, for this crate's tests and other crates' (feature
-//! `test-util`): what a test's work logs, and an interface index; and the codec's recorded replies,
-//! byte mutations and emitted bytes (`genl`'s, exported here).
+//! `test-util`): what a test's work logs, an interface as a dump reads it and a socket's error; and
+//! the codec's recorded replies, byte mutations and emitted bytes (`genl`'s, exported here). An
+//! interface index is skein-common's `testing::if_index`.
 
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,24 +15,11 @@ use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt as _;
 
-use skein_common::radio::Band;
+use skein_common::radio::{Band, IfIndex};
 
-use super::{IfIndex, NetlinkError, NetlinkSocket};
+use super::{NetlinkError, NetlinkSocket};
 pub use crate::genl::testing::{changed, emitted, header, recorded, recorded_bytes, reply_of};
 use crate::nl80211::{Channel, Interface};
-
-/// The interface index `index`, which is never 0.
-///
-/// # Panics
-/// If `index` is 0: at the caller's line, or as the build evaluates a `const`.
-#[track_caller]
-#[must_use]
-pub const fn if_index(index: u32) -> IfIndex {
-    match IfIndex::new(index) {
-        Some(index) => index,
-        None => panic!("an interface index is never 0"),
-    }
-}
 
 /// The error of a socket of `socket` that could not be opened, with `error` as its source: for the
 /// tests of errors that carry a netlink error.
