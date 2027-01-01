@@ -96,6 +96,8 @@ let
 in
 {
   inherit toolchain rustdocCodes;
+  # The names of the crates' test-only files and directories, which checks.header-numbers reads too.
+  inherit (sources) testOnlyDirs testOnlyFiles;
 
   packages = binaries // {
     # All Skein binaries in one output (used by the aarch64 CI job, S0.08).

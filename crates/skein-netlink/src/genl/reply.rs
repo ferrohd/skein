@@ -4,9 +4,7 @@
 //! A reply's attributes, read where the reply enters: each by its kind, with netlink-packet-core's
 //! parsers, which check its length as the kernel puts it (`nla_put_u32` and the like, host order).
 //! What a reply lacks or holds in a form the reader does not expect is a [`ReplyError`] that names
-//! the command and the attribute.
-
-use std::marker::PhantomData;
+//! the command and the attribute by their C names, as the family's header does.
 
 use netlink_packet_core::{
     DecodeError, DefaultNla, NLA_TYPE_MASK, Nla, parse_mac, parse_string, parse_u32,
@@ -17,14 +15,13 @@ use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use super::{AttributeType, Command, Message};
+use super::{AttributeType, CName, Command, Message};
 
 /// The attributes of a reply of the family `F`, read by `F`'s attribute types.
 #[derive(Debug)]
 pub(crate) struct Reader<'m, F> {
-    command: u8,
+    command: Command<F>,
     attributes: &'m [DefaultNla],
-    family: PhantomData<fn() -> F>,
 }
 
 impl<'m, F> Reader<'m, F> {
@@ -32,14 +29,13 @@ impl<'m, F> Reader<'m, F> {
     pub(crate) fn of(reply: &'m Message<F>, command: Command<F>) -> Result<Self, ReplyError> {
         if reply.command() != command.number() {
             return Err(ReplyError::Command {
-                expected: command.number(),
+                expected: command.name(),
                 got: reply.command(),
             });
         }
         Ok(Self {
-            command: command.number(),
+            command,
             attributes: reply.attributes(),
-            family: PhantomData,
         })
     }
 
@@ -90,8 +86,8 @@ impl<'m, F> Reader<'m, F> {
         read: impl FnOnce(&Self, AttributeType<F>) -> Result<Option<T>, ReplyError>,
     ) -> Result<T, ReplyError> {
         read(self, kind)?.ok_or(ReplyError::Missing {
-            command: self.command,
-            attribute: kind.number(),
+            command: self.command.name(),
+            attribute: kind.name(),
         })
     }
 
@@ -103,8 +99,8 @@ impl<'m, F> Reader<'m, F> {
         source: DecodeError,
     ) -> ReplyError {
         ReplyError::Malformed(MalformedAttribute {
-            command: self.command,
-            attribute: kind.number(),
+            command: self.command.name(),
+            attribute: kind.name(),
             length: value.len(),
             source,
         })
@@ -132,18 +128,19 @@ pub enum ReplyError {
     #[strum_discriminants(strum(to_string = "reply-command"))]
     Command {
         /// The command asked.
-        expected: u8,
-        /// The reply's.
+        expected: CName,
+        /// The reply's, by its number: one the reader does not know, a later kernel's among them,
+        /// has no name here.
         got: u8,
     },
     /// A reply without an attribute it always has.
-    #[error("command {command}'s reply lacks attribute {attribute}")]
+    #[error("{command}'s reply lacks {attribute}")]
     #[strum_discriminants(strum(to_string = "reply-attribute-missing"))]
     Missing {
         /// The command.
-        command: u8,
+        command: CName,
         /// The attribute.
-        attribute: u16,
+        attribute: CName,
     },
     /// An attribute of the wrong length or form.
     #[error(transparent)]
@@ -154,12 +151,12 @@ pub enum ReplyError {
 /// An attribute of a reply in the wrong length or form: netlink-packet-core's reason is only ever
 /// its source, as the log shows it and a caller may downcast it.
 #[derive(Debug, Error)]
-#[error("command {command}'s attribute {attribute} is malformed ({length} bytes)")]
+#[error("{command}'s {attribute} is malformed ({length} bytes)")]
 pub struct MalformedAttribute {
     /// The command.
-    command: u8,
+    command: CName,
     /// The attribute.
-    attribute: u16,
+    attribute: CName,
     /// Its length.
     length: usize,
     /// Why netlink-packet-core's parser refused it.

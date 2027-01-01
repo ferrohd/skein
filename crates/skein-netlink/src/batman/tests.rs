@@ -245,12 +245,17 @@ fn a_refusal_names_the_command_and_the_attribute() {
         panic!("{refused:?}");
     };
     assert_eq!(reply.kind(), ReplyErrorKind::Missing);
-    assert_eq!(reply.to_string(), "command 8's reply lacks attribute 26");
+    assert_eq!(
+        reply.to_string(),
+        "BATADV_CMD_GET_ORIGINATORS's reply lacks BATADV_ATTR_THROUGHPUT"
+    );
     let short = best_with(BATADV_ATTR_THROUGHPUT, Some(vec![1, 2]));
     let refused = best_routes(&[short]).expect_err("refused");
     assert_eq!(
         std::error::Error::source(&refused).map(ToString::to_string),
-        Some("command 8's attribute 26 is malformed (2 bytes)".to_owned())
+        Some(
+            "BATADV_CMD_GET_ORIGINATORS's BATADV_ATTR_THROUGHPUT is malformed (2 bytes)".to_owned()
+        )
     );
 }
 
@@ -262,19 +267,19 @@ fn a_refusal_names_the_command_and_the_attribute() {
 #[case::a_two_byte_throughput(
     BATADV_ATTR_THROUGHPUT,
     vec![1, 2],
-    "command 8's attribute 26 is malformed (2 bytes)",
+    "BATADV_CMD_GET_ORIGINATORS's BATADV_ATTR_THROUGHPUT is malformed (2 bytes)",
     Some("invalid value: Invalid number. Expected 4 bytes, received 2 bytes")
 )]
 #[case::a_five_byte_address(
     BATADV_ATTR_ORIG_ADDRESS,
     vec![2, 0x73, 0, 4, 0],
-    "command 8's attribute 9 is malformed (5 bytes)",
+    "BATADV_CMD_GET_ORIGINATORS's BATADV_ATTR_ORIG_ADDRESS is malformed (5 bytes)",
     Some("invalid value: Invalid MAC address. Expected 6 bytes, received 5 bytes")
 )]
 #[case::an_interface_name_that_is_not_utf_8(
     BATADV_ATTR_HARD_IFNAME,
     vec![0xff, 0],
-    "command 8's attribute 7 is malformed (2 bytes)",
+    "BATADV_CMD_GET_ORIGINATORS's BATADV_ATTR_HARD_IFNAME is malformed (2 bytes)",
     None
 )]
 fn a_malformed_attribute_keeps_the_reason_netlink_packet_cores_parser_gave(

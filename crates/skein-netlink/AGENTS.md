@@ -16,7 +16,8 @@ radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
 - **Replies are parsed where they enter**, once, into skein-common's `radio` types; a dump's replies are read by that
   dump's reader alone (`Dump`, `Replies`), and a reply to another command is an error, not a guess. A generic netlink
   family's commands and attribute types are typed by the family (`Command<F>`, `AttributeType<F>`, `Attribute<F>`),
-  so a message of one family takes no other's.
+  so a message of one family takes no other's; a reply that is not what was asked names them by their C names
+  (`ReplyError`), the reply's command alone by its number when it is not the one asked.
 - **No foreign type in the API:** a connection is of a `Protocol` (`GenericNetlink`, `Rtnetlink`), generic netlink's
   requests go through `GenericHandle`, and a foreign error is only ever a source (`SocketError`, `ExchangeError`,
   `MalformedAttribute`); genetlink's, wl-nl80211's and netlink-packet-core's types stay inside. The public API names
@@ -38,7 +39,9 @@ radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
   refusal keeps the kernel's errno as its source; rtnetlink's and wl-nl80211's errors become a `NetlinkError` through
   `From`, their NACK a `Refused`, so a caller writes `?`. A variant says what failed; a foreign crate's error is only
   ever a source, behind the opaque `SocketError` and `ExchangeError`, so no caller matches on one.
-- **Numbers from C headers** (`nl80211.h`, `batman_adv.h`) are one-line constants whose doc comment starts with the C
-  name; `checks.header-numbers` asserts each against the pinned header.
+- **Numbers from C headers** (`nl80211.h`, `batman_adv.h`) are constants whose doc comment starts with the C name,
+  a typed one's `new` given the name too; `checks.header-numbers` asserts each against the pinned header, and refuses
+  a typed number production code makes anywhere else, and a rename, an alias or a function value of `new` that would
+  hide one.
 - **Test code** sits in `tests.rs` and `testing.rs` (AGENTS.md *Tests*); recorded replies keep the hex
   the kernel sent, with where they were recorded.

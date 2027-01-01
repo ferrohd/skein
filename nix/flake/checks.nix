@@ -64,7 +64,7 @@ in
           devshell = config.devShells.default;
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
           kernel-config = skeinPkgs.linuxSkein.check;
-          header-numbers = callTest ../checks/header-numbers.nix { };
+          header-numbers = callTest ../checks/header-numbers { };
           inherit (vmTests) vm-smoke;
           # Internal links and anchors in all Markdown files (S0.11); external links are not fetched.
           docs-links = pkgs.runCommand "docs-links" { nativeBuildInputs = [ pkgs.lychee ]; } ''
