@@ -17,7 +17,8 @@
   pkgs,
   lib,
   # linux-skein and the simulator's mac80211_hwsim.
-  modules,
+  kernelModule,
+  hwsimModule,
   wmediumd,
   wpaSupplicant,
 }:
@@ -101,7 +102,10 @@ pkgs.testers.runNixOSTest {
   name = "wmediumd";
   imports = [ ./lib/defaults.nix ];
   nodes.machine = {
-    imports = modules;
+    imports = [
+      kernelModule
+      hwsimModule
+    ];
     skein = {
       kernel.enable = true;
       hwsim.enable = true;

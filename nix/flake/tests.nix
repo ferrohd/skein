@@ -37,6 +37,8 @@
         inherit (inputs.nixpkgs.lib) nixosSystem;
         skeinModule = self.nixosModules.skein;
         kernelModule = self.nixosModules.linux-skein;
+        batmanModule = self.nixosModules.batman-adv;
+        hwsimModule = self.nixosModules.mac80211-hwsim;
         simhostModule = self.nixosModules.simhost;
         # The simulator's VM tests' shared module, a function of the node system.
         simTest = import ../tests/vm/lib/sim.nix { simhostModule = self.nixosModules.simhost; };

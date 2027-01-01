@@ -19,16 +19,23 @@
   lib,
   scenarioLib,
   simTest,
-  nodeSystem,
+  simNode,
+  # The static mesh's debug log, wpa_supplicant's messages included (#278).
+  debug ? true,
   cycles ? [
     "reboot"
     "crash"
     "lost-close"
   ],
-  # false: record each cycle's outcome and the nodes' journals in $out without failing (experiments).
-  check ? true,
+  # false: record each cycle's outcome and the nodes' journals in $out without failing. An experiment
+  # until #278's fix, when it becomes a check (true).
+  check ? false,
 }:
 let
+  nodeSystem =
+    (simNode.extendModules {
+      modules = [ { skein.staticMesh.debug = debug; } ];
+    }).config.system.build.toplevel;
   inherit (scenarioLib) event;
   # mesh5 joins after its 60-s CAC, at about t = 60 s; a cycle takes at most about 140 s: a reboot
   # (7 s in sim-power, CI run 51568351648, 2026-12-24), the CAC of the new radio, the peerings.

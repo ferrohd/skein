@@ -4,12 +4,19 @@
 # shadowing the stock in-tree module; batctl and the module report the pinned release; the module
 # has the features 04 §5 uses; two nodes in network namespaces form a B.A.T.M.A.N. V mesh over veth.
 # Script: batman.py.
-{ pkgs, modules }:
+{
+  pkgs,
+  kernelModule,
+  batmanModule,
+}:
 pkgs.testers.runNixOSTest {
   name = "batman";
   imports = [ ./lib/defaults.nix ];
   nodes.machine = {
-    imports = modules;
+    imports = [
+      kernelModule
+      batmanModule
+    ];
     skein = {
       kernel.enable = true;
       batman.enable = true;
