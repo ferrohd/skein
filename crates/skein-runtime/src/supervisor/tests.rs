@@ -211,6 +211,23 @@ async fn the_drain_reports_each_task_that_fails_or_panics_after_the_stop() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "a task named reader is on the supervisor already")]
+async fn a_second_task_of_one_name_panics() {
+    let mut supervisor = Supervisor::new();
+    spawn_ending_after_the_stop(&mut supervisor, READER, End::Returns, Duration::ZERO);
+    spawn_ending_after_the_stop(&mut supervisor, READER, End::Returns, Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "a task named reader is on the supervisor already")]
+async fn a_task_that_ended_unreported_keeps_its_name() {
+    let mut supervisor = Supervisor::new();
+    spawn_ending(&mut supervisor, READER, End::Returns, secs(1.0));
+    sleep(secs(2.0)).await;
+    spawn_ending_after_the_stop(&mut supervisor, READER, End::Returns, Duration::ZERO);
+}
+
 /// Sets its flag when dropped.
 struct Dropped(Arc<AtomicBool>);
 
