@@ -122,28 +122,28 @@ fn a_short_series_is_its_points_with_its_infinite_ones_once_and_every_event_on_i
         [threshold("p(95) < 1.5"), threshold("max < 30")],
         "every threshold but count's"
     );
-    let followed = |at, kind| EventMark {
-        at: ms(at),
-        kind,
-        follow: if kind == EventKind::LinkCut {
-            Follow::Followed
-        } else {
-            Follow::Other
-        },
-    };
+    let event = |at, kind| EventMark { at: ms(at), kind };
+    let line = timeline(Some(plot));
     assert_eq!(
-        timeline(Some(plot)),
+        line,
         Timeline {
-            from: secs(0),
-            to: secs(60),
+            start: secs(0),
+            end: secs(60),
             marks: Marks::Points(vec![(secs(10), finite(1.25)), (secs(30), finite(0.5))]),
             infinite: vec![secs(20)],
+            follows: Some(EventKind::LinkCut),
             events: vec![
-                followed(10_000, EventKind::LinkCut),
-                followed(15_000, EventKind::LinkRestore),
-                followed(20_000, EventKind::LinkCut),
+                event(10_000, EventKind::LinkCut),
+                event(15_000, EventKind::LinkRestore),
+                event(20_000, EventKind::LinkCut),
             ],
         }
+    );
+    let follow: Vec<Follow> = line.events().iter().map(|e| line.follow(e)).collect();
+    assert_eq!(
+        follow,
+        [Follow::Followed, Follow::Other, Follow::Followed],
+        "the events of the kind reroute_s follows, link_cut, and no other"
     );
 }
 
@@ -226,10 +226,10 @@ fn a_time_axis_takes_in_a_sample_outside_its_window() {
     // A second's sample at its start, before the window that starts within it.
     let samples = Samples::Rate(YesNo(vec![(secs(1), true), (secs(2), true)]));
     let rate = timeline(plot(&judged(&run, "arrives", (1, 3), samples), &[]));
-    assert_eq!((rate.from, rate.to), (secs(1), secs(3)));
+    assert_eq!((rate.start(), rate.end()), (secs(1), secs(3)));
     let early = Samples::Rate(YesNo(vec![(ms(500), true)]));
     let rate = timeline(plot(&judged(&run, "arrives", (1, 3), early), &[]));
-    assert_eq!((rate.from, rate.to), (ms(500), secs(3)));
+    assert_eq!((rate.start(), rate.end()), (ms(500), secs(3)));
 }
 
 #[test]
@@ -308,19 +308,115 @@ fn step(value: f64, at_most: f64) -> Step {
     }
 }
 
+/// A timeline from 0 to 10 s of `marks`, with `infinite` samples and `events`.
+fn line_of(marks: Marks, infinite: &[u64], events: &[u64]) -> Timeline {
+    let event = |at: &u64| EventMark {
+        at: secs(*at),
+        kind: EventKind::LinkCut,
+    };
+    Timeline::of(
+        (secs(0), secs(10)),
+        marks,
+        infinite.iter().copied().map(secs).collect(),
+        None,
+        events.iter().map(event).collect(),
+    )
+}
+
+/// A rate's shares in the buckets from `start` to `end` s, each all yes.
+fn shares(buckets: &[(u64, u64)]) -> Marks {
+    Marks::Shares(
+        buckets
+            .iter()
+            .map(|&(start, end)| Share {
+                bucket: Bucket::of(secs(start), secs(end)),
+                yes: fraction(1.0),
+            })
+            .collect(),
+    )
+}
+
 #[test]
-#[should_panic(expected = "an axis from")]
+fn a_timeline_by_hand_takes_marks_on_its_axis_in_order() {
+    let points = Marks::Points(vec![(secs(0), finite(1.0)), (secs(10), finite(2.0))]);
+    let line = line_of(points, &[3, 4], &[5, 5]);
+    assert_eq!((line.start(), line.end()), (secs(0), secs(10)));
+    let line = line_of(shares(&[(0, 2), (2, 4), (8, 10)]), &[], &[]);
+    assert_eq!(line.infinite(), []);
+}
+
+#[test]
+#[should_panic(expected = "an axis from 2s to 1s")]
 fn a_timeline_by_hand_keeps_its_axis_in_order() {
     let _timeline = Timeline::of(
         (secs(2), secs(1)),
         Marks::Points(Vec::new()),
         Vec::new(),
+        None,
         Vec::new(),
     );
 }
 
 #[test]
-#[should_panic(expected = "≤")]
+#[should_panic(expected = "a point off the axis or out of order")]
+fn a_timeline_by_hand_keeps_its_points_on_its_axis() {
+    let _line = line_of(Marks::Points(vec![(secs(11), finite(1.0))]), &[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "a point off the axis or out of order")]
+fn a_timeline_by_hand_keeps_its_points_in_order() {
+    let points = vec![(secs(2), finite(1.0)), (secs(1), finite(1.0))];
+    let _line = line_of(Marks::Points(points), &[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "a bucket off the axis or overlapping")]
+fn a_timeline_by_hand_keeps_its_buckets_apart() {
+    let _line = line_of(shares(&[(0, 2), (1, 3)]), &[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "a bucket off the axis or overlapping")]
+fn a_timeline_by_hand_keeps_its_buckets_on_its_axis() {
+    let _line = line_of(shares(&[(8, 12)]), &[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "an infinite sample off the axis, out of order or twice")]
+fn a_timeline_by_hand_marks_an_infinite_sample_once() {
+    let _line = line_of(Marks::Points(Vec::new()), &[3, 3], &[]);
+}
+
+#[test]
+#[should_panic(expected = "an infinite sample off the axis, out of order or twice")]
+fn a_timeline_by_hand_keeps_its_infinite_samples_in_order() {
+    let _line = line_of(Marks::Points(Vec::new()), &[4, 3], &[]);
+}
+
+#[test]
+#[should_panic(expected = "an event off the axis or out of order")]
+fn a_timeline_by_hand_keeps_its_events_on_its_axis() {
+    let _line = line_of(Marks::Points(Vec::new()), &[], &[11]);
+}
+
+#[test]
+#[should_panic(expected = "a bucket from 2s to 1s")]
+fn a_bucket_by_hand_keeps_its_ends_in_order() {
+    let _bucket = Bucket::of(secs(2), secs(1));
+}
+
+#[test]
+#[should_panic(expected = "a plot draws no count's bound")]
+fn a_plot_by_hand_draws_no_counts_bound() {
+    let _plot = Plot::of(
+        View::Timeline(line_of(Marks::Points(Vec::new()), &[], &[])),
+        vec![threshold("count > 3")],
+    );
+}
+
+#[test]
+#[should_panic(expected = "an envelope's smallest, median and largest out of order")]
 fn an_envelope_by_hand_keeps_its_median_between_its_ends() {
     let _envelope = Envelope::of(
         Bucket::of(secs(0), secs(1)),
@@ -331,7 +427,7 @@ fn an_envelope_by_hand_keeps_its_median_between_its_ends() {
 }
 
 #[test]
-#[should_panic(expected = "steps by value")]
+#[should_panic(expected = "steps by value, their shares rising")]
 fn a_distribution_by_hand_keeps_its_steps_by_value() {
     let _distribution = Distribution::of(vec![step(2.0, 0.5), step(1.0, 0.6)], 0);
 }

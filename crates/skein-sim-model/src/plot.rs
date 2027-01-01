@@ -24,7 +24,7 @@ use std::time::Duration;
 use crate::records::PlayedEvent;
 use crate::scenario::{Aggregation, EventKind, Threshold, TrendAggregation};
 use crate::units::{Finite, Fraction};
-use crate::verdict::{Judged, Judgement, Numbers, Window, YesNo};
+use crate::verdict::{Judged, Judgement, Numbers, Window, YesNo, share_of_yes};
 
 /// The most samples a series draws each as a point; more are drawn in buckets. Presentation only,
 /// the owner's choice (ADR-135).
@@ -64,14 +64,16 @@ pub enum View {
     Distribution(Distribution),
 }
 
-/// Samples over the run's time, on an axis from `from` to `to` that holds every sample and event
-/// it marks.
+/// Samples over the run's time, on an axis from `start` to `end` that holds every sample and event
+/// it marks, each in time order; the kind of event its samples follow, if they follow one, is the
+/// timeline's, so no two marks disagree on it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Timeline {
-    from: Duration,
-    to: Duration,
+    start: Duration,
+    end: Duration,
     marks: Marks,
     infinite: Vec<Duration>,
+    follows: Option<EventKind>,
     events: Vec<EventMark>,
 }
 
@@ -79,14 +81,14 @@ impl Timeline {
     /// Where the time axis starts: the assert's window's start, or its first sample's time if
     /// earlier.
     #[must_use]
-    pub const fn from(&self) -> Duration {
-        self.from
+    pub const fn start(&self) -> Duration {
+        self.start
     }
 
     /// Where it ends: the window's end, or its last sample's time if later.
     #[must_use]
-    pub const fn to(&self) -> Duration {
-        self.to
+    pub const fn end(&self) -> Duration {
+        self.end
     }
 
     /// The samples.
@@ -105,6 +107,23 @@ impl Timeline {
     #[must_use]
     pub fn events(&self) -> &[EventMark] {
         &self.events
+    }
+
+    /// The kind of event its samples follow, if they follow one (a reroute's or a route switch's
+    /// cause, a radar for a channel move).
+    #[must_use]
+    pub const fn follows(&self) -> Option<EventKind> {
+        self.follows
+    }
+
+    /// Whether `event` is of the kind its samples follow.
+    #[must_use]
+    pub fn follow(&self, event: &EventMark) -> Follow {
+        if self.follows == Some(event.kind) {
+            Follow::Followed
+        } else {
+            Follow::Other
+        }
     }
 }
 
@@ -191,12 +210,10 @@ pub struct EventMark {
     pub at: Duration,
     /// Its kind.
     pub kind: EventKind,
-    /// Whether the assert's samples follow events of its kind.
-    pub follow: Follow,
 }
 
-/// Whether an event is of the kind an assert's samples follow (a reroute's or a route switch's
-/// cause, a radar for a channel move), which a plot marks apart.
+/// Whether an event is of the kind a timeline's samples follow ([`Timeline::follow`]), which a
+/// plot marks apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Follow {
     /// Of the kind the samples follow.
@@ -266,11 +283,12 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
                 Marks::Envelope(envelopes(finite, from, to))
             };
             View::Timeline(Timeline {
-                from,
-                to,
+                start: from,
+                end: to,
                 marks,
                 infinite,
-                events: event_marks(metric.follows(), events, from, to),
+                follows: metric.follows(),
+                events: event_marks(events, from, to),
             })
         }
         Judged::Rate {
@@ -279,12 +297,13 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
         } => {
             let (from, to) = axis(window, marks.iter().map(|&(t, _)| t));
             View::Timeline(Timeline {
-                from,
-                to,
+                start: from,
+                end: to,
                 marks: Marks::Shares(shares(marks, from, to)),
                 infinite: Vec::new(),
                 // A rate's samples follow no event.
-                events: event_marks(None, events, from, to),
+                follows: None,
+                events: event_marks(events, from, to),
             })
         }
         Judged::Trend {
@@ -311,28 +330,14 @@ fn axis(window: Window, times: impl Iterator<Item = Duration>) -> (Duration, Dur
     })
 }
 
-/// Each of `events` within `[from, to]`, marked as followed if it is of the kind the samples
-/// follow, `follows`.
-fn event_marks(
-    follows: Option<EventKind>,
-    events: &[PlayedEvent],
-    from: Duration,
-    to: Duration,
-) -> Vec<EventMark> {
+/// Each of `events` within `[from, to]`.
+fn event_marks(events: &[PlayedEvent], from: Duration, to: Duration) -> Vec<EventMark> {
     events
         .iter()
         .filter(|event| from <= event.at && event.at <= to)
-        .map(|event| {
-            let kind = event.played.kind();
-            EventMark {
-                at: event.at,
-                kind,
-                follow: if follows == Some(kind) {
-                    Follow::Followed
-                } else {
-                    Follow::Other
-                },
-            }
+        .map(|event| EventMark {
+            at: event.at,
+            kind: event.played.kind(),
         })
         .collect()
 }
@@ -408,7 +413,7 @@ fn shares(marks: &[(Duration, bool)], from: Duration, to: Duration) -> Vec<Share
         .filter_map(|(i, (yeses, all))| {
             Some(Share {
                 bucket: bucket(i, from, to),
-                yes: Fraction::of(yeses, NonZeroUsize::new(all)?)?,
+                yes: share_of_yes(yeses, all)?,
             })
         })
         .collect()

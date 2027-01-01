@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use super::{Bucket, Distribution, Envelope, EventMark, Marks, Plot, Step, Timeline, View};
-use crate::scenario::{Aggregation, Threshold};
+use crate::scenario::{Aggregation, EventKind, Threshold};
 use crate::units::Finite;
 
 impl Plot {
@@ -29,36 +29,69 @@ impl Plot {
 }
 
 impl Timeline {
-    /// `marks` on an axis from `from` to `to`, with `infinite` samples and `events`.
+    /// `marks` on an axis from `start` to `end`, with `infinite` samples, the kind of event the
+    /// samples follow, `follows`, and `events`.
     ///
     /// # Panics
-    /// If `from` is after `to`, or an infinite sample or an event is off the axis.
+    /// If the axis ends before it starts, or a mark, an infinite sample or an event is off it or out
+    /// of time order, buckets overlap, or an infinite sample is there twice.
     #[track_caller]
     #[must_use]
     pub fn of(
-        (from, to): (Duration, Duration),
+        (start, end): (Duration, Duration),
         marks: Marks,
         infinite: Vec<Duration>,
+        follows: Option<EventKind>,
         events: Vec<EventMark>,
     ) -> Self {
-        let on = |t: Duration| from <= t && t <= to;
-        assert!(from <= to, "an axis from {from:?} to {to:?}");
+        assert!(start <= end, "an axis from {start:?} to {end:?}");
+        let axis = (start, end);
+        match &marks {
+            Marks::Points(points) => assert!(
+                in_order(axis, points.iter().map(|&(t, _)| t)),
+                "a point off the axis or out of order"
+            ),
+            Marks::Envelope(envelopes) => assert!(
+                tiled(axis, envelopes.iter().map(|envelope| envelope.bucket)),
+                "a bucket off the axis or overlapping"
+            ),
+            Marks::Shares(shares) => assert!(
+                tiled(axis, shares.iter().map(|share| share.bucket)),
+                "a bucket off the axis or overlapping"
+            ),
+        }
         assert!(
-            infinite.iter().copied().all(on),
-            "an infinite sample off the axis"
+            in_order(axis, infinite.iter().copied())
+                && infinite.windows(2).all(|pair| pair[0] != pair[1]),
+            "an infinite sample off the axis, out of order or twice"
         );
         assert!(
-            events.iter().all(|event| on(event.at)),
-            "an event off the axis"
+            in_order(axis, events.iter().map(|event| event.at)),
+            "an event off the axis or out of order"
         );
         Self {
-            from,
-            to,
+            start,
+            end,
             marks,
             infinite,
+            follows,
             events,
         }
     }
+}
+
+/// Whether `times` lie on `axis`, in order.
+fn in_order(
+    (start, end): (Duration, Duration),
+    times: impl Iterator<Item = Duration> + Clone,
+) -> bool {
+    times.clone().all(|t| start <= t && t <= end) && times.is_sorted()
+}
+
+/// Whether `buckets` lie on `axis`, in order, none overlapping the next: their starts and ends,
+/// one after the other, are in order.
+fn tiled(axis: (Duration, Duration), buckets: impl Iterator<Item = Bucket> + Clone) -> bool {
+    in_order(axis, buckets.flat_map(|bucket| [bucket.start, bucket.end]))
 }
 
 impl Bucket {
@@ -84,7 +117,7 @@ impl Envelope {
     pub fn of(bucket: Bucket, min: Finite, median: Finite, max: Finite) -> Self {
         assert!(
             min <= median && median <= max,
-            "{min:?} ≤ {median:?} ≤ {max:?}"
+            "an envelope's smallest, median and largest out of order: {min:?}, {median:?}, {max:?}"
         );
         Self {
             bucket,

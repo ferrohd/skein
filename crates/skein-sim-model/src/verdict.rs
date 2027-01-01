@@ -26,6 +26,7 @@ mod statistics;
 pub(crate) mod test_support;
 
 pub(crate) use samples::{marks, numbers};
+pub(crate) use statistics::share_of_yes;
 pub use statistics::{Numbers, YesNo};
 
 /// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
@@ -53,7 +54,17 @@ impl Window {
     }
 }
 
-/// An assert, judged: only [`judge`] makes one, so its verdicts are those of its samples.
+/// An assert, judged: only [`judge`] makes one, so its verdicts are those of its samples. Its fields
+/// are the crate's:
+///
+/// ```compile_fail,E0451
+/// use skein_sim_model::scenario::Assert;
+/// use skein_sim_model::verdict::{Judgement, Window};
+///
+/// fn forged<'r>(assert: &'r Assert, window: Window, judged: &Judgement<'r>) -> Judgement<'r> {
+///     Judgement { assert, window, ..judged.clone() }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Judgement<'r> {
     /// The assert.

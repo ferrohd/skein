@@ -22,20 +22,17 @@ fn bucket(start: u64, end: u64) -> Bucket {
 /// A timeline of `marks` over 0–60 s, with `bounds`, infinite samples at 40 s and 45 s, link cuts
 /// at 20 s and 25 s, which the samples follow, and a restore at 30 s.
 fn timeline(marks: Marks, bounds: &[&str]) -> Plot {
-    let event = |at, kind, follow| EventMark {
-        at: ms(at),
-        kind,
-        follow,
-    };
+    let event = |at, kind| EventMark { at: ms(at), kind };
     Plot::of(
         View::Timeline(Timeline::of(
             (ms(0), ms(60_000)),
             marks,
             vec![ms(40_000), ms(45_000)],
+            Some(EventKind::LinkCut),
             vec![
-                event(20_000, EventKind::LinkCut, Follow::Followed),
-                event(25_000, EventKind::LinkCut, Follow::Followed),
-                event(30_000, EventKind::LinkRestore, Follow::Other),
+                event(20_000, EventKind::LinkCut),
+                event(25_000, EventKind::LinkCut),
+                event(30_000, EventKind::LinkRestore),
             ],
         )),
         bounds.iter().map(|text| threshold(text)).collect(),

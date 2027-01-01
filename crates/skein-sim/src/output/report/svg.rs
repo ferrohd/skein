@@ -92,7 +92,7 @@ fn draw_timeline(
     title: &str,
     metric: &str,
 ) -> Drawn<Vec<Key>> {
-    let x = range([line.from().as_secs_f64(), line.to().as_secs_f64()].into_iter());
+    let x = range([line.start().as_secs_f64(), line.end().as_secs_f64()].into_iter());
     let bounds = plot.bounds().iter().map(|threshold| threshold.bound());
     let y = match line.marks() {
         Marks::Points(points) => range(points.iter().map(|&(_, value)| value.get()).chain(bounds)),
@@ -151,14 +151,15 @@ fn draw_timeline(
 pub(in crate::output) type Chart<'a, 'b> =
     ChartContext<'a, SVGBackend<'b>, Cartesian2d<RangedCoordf64, RangedCoordf64>>;
 
-/// `line`'s events, each a vertical line across `y`, with their legend.
+/// `line`'s events, each a vertical line across `y`, with their legend: the kind its samples
+/// follow, if one of its events is of it, and the others.
 fn draw_events(chart: &mut Chart<'_, '_>, line: &Timeline, y: &Range<f64>) -> Drawn<Vec<Key>> {
-    let (mut other, mut followed) = (false, None);
+    let (mut followed, mut other) = (false, false);
     for event in line.events() {
         let t = event.at.as_secs_f64();
-        let (color, width) = match event.follow {
+        let (color, width) = match line.follow(event) {
             Follow::Followed => {
-                followed.get_or_insert(event.kind);
+                followed = true;
                 (FOLLOWED, 2)
             }
             Follow::Other => {
@@ -172,7 +173,7 @@ fn draw_events(chart: &mut Chart<'_, '_>, line: &Timeline, y: &Range<f64>) -> Dr
         )))?;
     }
     let mut keys = Vec::new();
-    if let Some(kind) = followed {
+    if followed && let Some(kind) = line.follows() {
         keys.push((
             Swatch::Line(FOLLOWED.to_rgba(), 2),
             format!("{kind} (followed)"),
