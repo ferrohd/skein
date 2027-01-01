@@ -51,7 +51,10 @@ impl NodeToml {
         self.mounting
     }
 
-    /// A service section as the file has it, if it has one; typed by the service that owns it.
+    /// A service section as the file has it, if it has one: a table, for a tool that writes
+    /// `node.toml` files from TOML tables, as the simulator does from a scenario's settings
+    /// (ADR-091 item 2). A daemon reads its section typed, with
+    /// [`NodeSettings::section`](super::NodeSettings::section).
     #[must_use]
     pub const fn section(&self, section: Section) -> Option<&Table> {
         self.sections.get(section)

@@ -8,9 +8,12 @@
 use std::path::Path;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use skein_common::error::HasKind;
+use skein_common::radio::PerBand;
 use skein_common::testing::assert_text_forms;
 use strum::VariantArray;
+use toml::Table;
 
 use super::*;
 
@@ -204,4 +207,87 @@ fn settings_error_kinds_print_as_their_labels_and_parse_back() {
         "config-value-missing",
         "config-io",
     ]);
+}
+
+/// ADR-077: `defaults.toml`'s `enabled` is the band's switch, on each band alone.
+#[rstest]
+fn a_bands_enabled_is_its_switch(
+    #[values(Band::Mesh24, Band::Mesh5)] band: Band,
+    #[values((true, BandSwitch::Enabled), (false, BandSwitch::Disabled))] entry: (bool, BandSwitch),
+) {
+    let (enabled, switch) = entry;
+    let defaults = crate::fixtures::DEFAULTS_TOML.replace(
+        &format!("[radio.{band}]\nantenna_gain_dbi = 5.0\nenabled = true"),
+        &format!("[radio.{band}]\nantenna_gain_dbi = 5.0\nenabled = {enabled}"),
+    );
+    let settings = parse(&defaults, None).expect("the settings parse");
+    let switches = PerBand::from_fn(|b| settings.radio(b).expect("every value set").switch());
+    let expected = PerBand::from_fn(|b| {
+        if b == band {
+            switch
+        } else {
+            BandSwitch::Enabled
+        }
+    });
+    assert_eq!(switches, expected);
+}
+
+/// `[cot]` as a service types it (S4): its own keys, no other crate's.
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct Cot {
+    format: String,
+}
+
+/// ADR-076 item 7: a section stays a raw table until its service types it, which reads it as its
+/// own type, or as a table while it has none; a section in neither file is none, and one that is
+/// not the service's type names itself.
+#[test]
+fn a_service_reads_its_section_as_its_own_type() {
+    let settings = parse(
+        crate::fixtures::DEFAULTS_TOML,
+        Some("[cot]\nformat = \"xml\"\n"),
+    )
+    .expect("the settings parse");
+    assert_eq!(
+        settings
+            .section::<Cot>(Section::Cot)
+            .expect("a cot section"),
+        Some(Cot {
+            format: "xml".to_owned()
+        })
+    );
+    let gateway: Option<Table> = settings.section(Section::Gateway).expect("a table");
+    assert_eq!(
+        gateway.and_then(|gateway| gateway.get("uplink_enabled").cloned()),
+        Some(toml::Value::Boolean(false))
+    );
+    assert_eq!(settings.section::<Cot>(Section::Ptt).expect("none"), None);
+    let error = settings
+        .section::<Cot>(Section::Video)
+        .expect_err("[video] has no format");
+    assert_eq!(
+        (error.section(), error.to_string()),
+        (Section::Video, "[video] is not valid".to_owned())
+    );
+    assert!(error.message().contains("format"), "{}", error.message());
+}
+
+/// The parser's error behind `SettingsError::Defaults` reads as it did when the variant held it:
+/// the same message, position and text in the error's chain (ADR-190 item 8).
+#[test]
+fn defaults_tomls_error_keeps_the_parsers_message_and_position() {
+    let text = "[node]\nprofile = 7\n";
+    let parser = files::DefaultsFile::parse(text).expect_err("not a profile name");
+    let Err(SettingsError::Defaults(cause)) = parse(text, None) else {
+        panic!("defaults.toml is not valid");
+    };
+    assert_eq!(
+        (cause.message(), cause.span(), cause.to_string()),
+        (parser.message(), parser.span(), parser.to_string())
+    );
+    let error = SettingsError::Defaults(cause);
+    assert_eq!(
+        std::error::Error::source(&error).map(ToString::to_string),
+        Some(parser.to_string())
+    );
 }

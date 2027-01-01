@@ -4,7 +4,8 @@
 //! The node settings (ADR-085's term; 07 §4, §9; ADR-076, ADR-077): `/etc/skein/defaults.toml`
 //! (Nix) and `/persist/skein/node.toml` (the operator's overrides, may be missing), their schema,
 //! their merge field by field with `node.toml` winning, and their typed values ([`NodeSettings`]).
-//! The service sections stay raw tables, which each service types (ADR-076 item 7).
+//! The service sections stay raw tables, which each service types (ADR-076 item 7) when it reads
+//! one ([`NodeSettings::section`]).
 //!
 //! [`parse`] works on the files' content, [`load`] reads them. Neither reads the mesh passphrase
 //! (ADR-076 item 3): every daemon reads the settings, only the validator and gossipd the
@@ -13,10 +14,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use skein_common::identity::{Callsign, MeshName, NodeId};
 use skein_common::radio::{Band, Mounting, ProfileName};
 use skein_common::units::{Db, Dbi, Dbm};
-use toml::Table;
+use toml::Value;
 
 mod error;
 mod files;
@@ -25,7 +27,9 @@ pub mod fixtures;
 mod node_toml;
 mod table;
 
-pub use error::{RadioKey, Setting, SettingsError, SettingsErrorKind};
+pub use error::{
+    DefaultsTomlError, RadioKey, SectionError, Setting, SettingsError, SettingsErrorKind,
+};
 pub use files::{Section, merge_tables};
 pub use node_toml::{NodeToml, NodeTomlError};
 
@@ -93,7 +97,7 @@ impl NodeSettings {
         let merged = &self.0.radio[band];
         let missing = |key| SettingsError::Missing(Setting::Radio(band, key));
         Ok(RadioSettings {
-            enabled: merged.enabled.ok_or_else(|| missing(RadioKey::Enabled))?,
+            switch: merged.switch.ok_or_else(|| missing(RadioKey::Enabled))?,
             antenna_gain: merged
                 .antenna_gain_dbi
                 .ok_or_else(|| missing(RadioKey::AntennaGainDbi))?,
@@ -128,17 +132,53 @@ impl NodeSettings {
         self.0.mesh.name.as_ref()
     }
 
-    /// A service section, defaults and overrides merged; typed by the service that owns it.
-    #[must_use]
-    pub const fn section(&self, section: Section) -> Option<&Table> {
-        self.0.sections.get(section)
+    /// A service section, defaults and overrides merged, as the service that owns it reads it:
+    /// `T` is the service's type. The section stays a raw table here until its service types it
+    /// (ADR-076 item 7), so a service not typed yet reads it as a `toml::Table`.
+    ///
+    /// # Errors
+    /// [`SectionError`] if the section is not a `T`.
+    pub fn section<T: DeserializeOwned>(
+        &self,
+        section: Section,
+    ) -> Result<Option<T>, SectionError> {
+        self.0
+            .sections
+            .get(section)
+            .map(|table| {
+                Value::Table(table.clone())
+                    .try_into()
+                    .map_err(|source| SectionError::new(section, source))
+            })
+            .transpose()
+    }
+}
+
+/// Whether the image runs a band (ADR-077's band switch, `[radio.<band>] enabled` in
+/// `defaults.toml`, which `node.toml` cannot set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BandSwitch {
+    /// The band may run, if the checks let it.
+    Enabled,
+    /// The image disables the band: it stays down (`disabled-in-image`).
+    Disabled,
+}
+
+impl BandSwitch {
+    /// The switch `defaults.toml`'s `enabled` sets.
+    const fn of_enabled(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
     }
 }
 
 /// The settings of one band, required after the merge; the antenna data has not passed A6 yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RadioSettings {
-    enabled: bool,
+    switch: BandSwitch,
     antenna_gain: Dbi,
     feed_loss: Db,
     tx_request: Option<Dbm>,
@@ -147,8 +187,8 @@ pub struct RadioSettings {
 impl RadioSettings {
     /// `enabled`, the image's band switch (ADR-077).
     #[must_use]
-    pub const fn enabled(&self) -> bool {
-        self.enabled
+    pub const fn switch(&self) -> BandSwitch {
+        self.switch
     }
 
     /// `antenna_gain_dbi`.
@@ -177,7 +217,8 @@ impl RadioSettings {
 /// [`SettingsError::Defaults`] if `defaults.toml` does not match the schema, else
 /// [`SettingsError::Node`] if `node.toml` does not.
 pub fn parse(defaults_toml: &str, node_toml: Option<&str>) -> Result<NodeSettings, SettingsError> {
-    let defaults = DefaultsFile::parse(defaults_toml).map_err(SettingsError::Defaults)?;
+    let defaults = DefaultsFile::parse(defaults_toml)
+        .map_err(|source| SettingsError::Defaults(DefaultsTomlError(source)))?;
     let overrides = match node_toml {
         Some(text) => NodeFile::parse(text).map_err(NodeTomlError)?,
         None => NodeFile::default(),

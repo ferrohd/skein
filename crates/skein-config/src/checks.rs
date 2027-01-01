@@ -10,7 +10,7 @@ use skein_common::non_empty::{NonEmpty, both};
 use skein_common::radio::{Mounting, PerBand};
 use skein_passphrase::PassphraseProblem;
 use skein_profiles::{CallsignId, Mesh5Band, Mesh24Band, Profile};
-use skein_settings::{NodeSettings, RadioSettings};
+use skein_settings::{BandSwitch, NodeSettings, RadioSettings};
 
 use super::mounting;
 use super::verdict::{
@@ -90,8 +90,9 @@ pub(super) fn plan<R: CheckedBand, M: PlanMesh>(
     link: &LinkProfile,
 ) -> Result<Plan<R, M>, DownReason> {
     let input = &bands[R::BAND];
-    if !input.enabled() {
-        return Err(DownReason::DisabledInImage);
+    match input.switch() {
+        BandSwitch::Enabled => {}
+        BandSwitch::Disabled => return Err(DownReason::DisabledInImage),
     }
     let provisioned = provisioning
         .as_ref()

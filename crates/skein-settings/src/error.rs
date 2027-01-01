@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::io;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use skein_common::error::HasKind;
@@ -13,6 +14,7 @@ use skein_common::radio::Band;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
+use super::files::Section;
 use super::node_toml::NodeTomlError;
 
 /// The node settings cannot be read.
@@ -29,7 +31,7 @@ pub enum SettingsError {
     /// `defaults.toml` does not match the schema (an image bug).
     #[error("defaults.toml is not valid")]
     #[strum_discriminants(strum(to_string = "defaults-toml-invalid"))]
-    Defaults(#[source] toml::de::Error),
+    Defaults(#[source] DefaultsTomlError),
     /// `node.toml` has a syntax error, an unknown key, or a value of the wrong type or range.
     #[error(transparent)]
     #[strum_discriminants(strum(to_string = "node-toml-invalid"))]
@@ -62,6 +64,57 @@ impl HasKind for SettingsError {
 
 impl TextForm for SettingsErrorKind {
     const WHAT: &'static str = "settings error";
+}
+
+/// What is wrong with `defaults.toml`, the cause of [`SettingsError::Defaults`]: the parser's
+/// error, kept behind the settings' own type so none of the parser's types is in their API. Only
+/// the parse makes one.
+#[derive(Debug, Error)]
+#[error(transparent)]
+pub struct DefaultsTomlError(pub(super) toml::de::Error);
+
+impl DefaultsTomlError {
+    /// What is wrong, without its position: for a caller that reports it at its own source.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        self.0.message()
+    }
+
+    /// Where in the text, as a byte range, when the parser knows.
+    #[must_use]
+    pub fn span(&self) -> Option<Range<usize>> {
+        self.0.span()
+    }
+}
+
+/// A service section that is not what its service reads ([`NodeSettings::section`]). No kind: the
+/// service wraps it in its own error, which has one (ADR-216 item 1).
+///
+/// [`NodeSettings::section`]: super::NodeSettings::section
+#[derive(Debug, Error)]
+#[error("[{section}] is not valid")]
+pub struct SectionError {
+    section: Section,
+    #[source]
+    source: toml::de::Error,
+}
+
+impl SectionError {
+    pub(super) const fn new(section: Section, source: toml::de::Error) -> Self {
+        Self { section, source }
+    }
+
+    /// The section.
+    #[must_use]
+    pub const fn section(&self) -> Section {
+        self.section
+    }
+
+    /// What is wrong.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        self.source.message()
+    }
 }
 
 /// A value the merged configuration must have. The text form is its key, e.g.

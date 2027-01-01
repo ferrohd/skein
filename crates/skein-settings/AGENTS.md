@@ -9,7 +9,11 @@ their errors (`SettingsError`, `SettingsErrorKind`) and their `load`. Every daem
   no validator: the checks of 05 §4 and the verdicts are skein-config's.
 - **Dependencies:** only those on its list in `nix/pkgs/rust/allowed-deps.nix` (`checks.crate-deps`): `skein-common`,
   `serde`, `toml`, `strum`, `thiserror`.
-- **Service sections:** they stay raw tables (`Section`), which each service types in its own crate (ADR-076 item 7).
+- **Service sections:** they stay raw tables (`Section`), which each service types in its own crate (ADR-076 item 7):
+  a daemon reads one with `NodeSettings::section::<T>`, as its own type, so no toml type is in the daemons' API (nor in
+  `SettingsError`: `DefaultsTomlError` wraps the parser's). The tools' API keeps toml on purpose: `NodeToml::section`
+  and `merge_tables` serve the simulator, whose scenarios hold node settings as `node.toml` tables merged as the node
+  merges its two files (ADR-091 item 2).
 - **Errors:** every `kind()` label and message stays as it is, and so does the order in which errors are reported
   (ADR-190 item 8): `defaults.toml` before `node.toml`, then the missing values in the order of `RadioKey`; within a
   file, of two errors, the one first in toml's key order is reported, because toml's map is a `BTreeMap` without
