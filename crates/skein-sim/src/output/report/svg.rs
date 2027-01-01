@@ -95,11 +95,11 @@ fn draw_timeline(
     let x = range([line.from().as_secs_f64(), line.to().as_secs_f64()].into_iter());
     let bounds = plot.bounds().iter().map(|threshold| threshold.bound());
     let y = match line.marks() {
-        Marks::Points(points) => range(points.iter().map(|&(_, value)| value).chain(bounds)),
+        Marks::Points(points) => range(points.iter().map(|&(_, value)| value.get()).chain(bounds)),
         Marks::Envelope(buckets) => range(
             buckets
                 .iter()
-                .flat_map(|bucket| [bucket.min(), bucket.max()])
+                .flat_map(|bucket| [bucket.min().get(), bucket.max().get()])
                 .chain(bounds),
         ),
         Marks::Shares(_) => range([0.0, 1.0].into_iter().chain(bounds)),
@@ -188,11 +188,9 @@ fn draw_events(chart: &mut Chart<'_, '_>, line: &Timeline, y: &Range<f64>) -> Dr
 fn draw_marks(chart: &mut Chart<'_, '_>, marks: &Marks) -> Drawn<Vec<Key>> {
     match marks {
         Marks::Points(points) => {
-            chart.draw_series(
-                points
-                    .iter()
-                    .map(|&(t, value)| Circle::new((t.as_secs_f64(), value), 2, SAMPLES.filled())),
-            )?;
+            chart.draw_series(points.iter().map(|&(t, value)| {
+                Circle::new((t.as_secs_f64(), value.get()), 2, SAMPLES.filled())
+            }))?;
             Ok(vec![(
                 Swatch::Dot(SAMPLES.to_rgba()),
                 "each sample".to_owned(),
@@ -203,8 +201,8 @@ fn draw_marks(chart: &mut Chart<'_, '_>, marks: &Marks) -> Drawn<Vec<Key>> {
             chart.draw_series(buckets.iter().map(|bucket| {
                 Rectangle::new(
                     [
-                        (bucket.bucket().start().as_secs_f64(), bucket.min()),
-                        (bucket.bucket().end().as_secs_f64(), bucket.max()),
+                        (bucket.bucket().start().as_secs_f64(), bucket.min().get()),
+                        (bucket.bucket().end().as_secs_f64(), bucket.max().get()),
                     ],
                     band.filled(),
                 )
@@ -216,7 +214,7 @@ fn draw_marks(chart: &mut Chart<'_, '_>, marks: &Marks) -> Drawn<Vec<Key>> {
             {
                 chart.draw_series(LineSeries::new(
                     run.iter()
-                        .map(|bucket| (middle(bucket.bucket()), bucket.median())),
+                        .map(|bucket| (middle(bucket.bucket()), bucket.median().get())),
                     SAMPLES.stroke_width(1),
                 ))?;
             }
@@ -261,7 +259,7 @@ fn draw_distribution(
         distribution
             .steps()
             .iter()
-            .map(|step| step.value)
+            .map(|step| step.value.get())
             .chain(bounds),
     );
     let y = range([0.0, 1.0].into_iter());
@@ -282,7 +280,8 @@ fn draw_distribution(
     let mut below = 0.0;
     for step in distribution.steps() {
         let share = step.at_most.get();
-        steps.extend([(step.value, below), (step.value, share)]);
+        let value = step.value.get();
+        steps.extend([(value, below), (value, share)]);
         below = share;
     }
     steps.push((x.end, below));

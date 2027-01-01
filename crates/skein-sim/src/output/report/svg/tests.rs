@@ -10,7 +10,8 @@ use rstest::rstest;
 use skein_common::testing::ms;
 use skein_sim_model::plot::{Envelope, EventMark, Share, Step};
 use skein_sim_model::scenario::EventKind;
-use skein_sim_model::testing::{fraction, threshold};
+use skein_sim_model::testing::{finite, fraction, threshold};
+use skein_sim_model::units::Finite;
 
 use super::*;
 
@@ -78,8 +79,8 @@ fn assert_legend(svg: &str, labels: &[&str]) {
 
 #[test]
 fn a_series_points_events_infinite_samples_and_bounds_are_drawn_and_named_in_the_legend() {
-    let points: Vec<(Duration, f64)> = (0..50_u32)
-        .map(|i| (ms(u64::from(i) * 1000), f64::from(i % 7) * 0.1))
+    let points: Vec<(Duration, Finite)> = (0..50_u32)
+        .map(|i| (ms(u64::from(i) * 1000), finite(f64::from(i % 7) * 0.1)))
         .collect();
     let plot = timeline(Marks::Points(points), &["p(95) < 1.5", "max < 0.5"]);
     let svg = svg(&plot, "reroute", "reroute_s").expect("drawn");
@@ -120,7 +121,8 @@ fn envelopes(buckets: impl Iterator<Item = u32>) -> Marks {
                     u64::from(i).saturating_mul(120),
                     u64::from(i).saturating_add(1).saturating_mul(120),
                 );
-                Envelope::of(bucket, 0.0, f64::from(i % 50) / 50.0, 1.0)
+                let median = finite(f64::from(i % 50) / 50.0);
+                Envelope::of(bucket, finite(0.0), median, finite(1.0))
             })
             .collect(),
     )
@@ -193,7 +195,7 @@ fn a_rates_shares_are_a_segment_and_a_dot_per_bucket_on_an_axis_of_shares() {
 #[test]
 fn a_distribution_is_one_line_of_its_steps_from_the_axis_start_to_its_end() {
     let step = |value, at_most| Step {
-        value,
+        value: finite(value),
         at_most: fraction(at_most),
     };
     let steps = vec![step(1.0, 0.2), step(2.0, 0.6), step(3.5, 0.8)];

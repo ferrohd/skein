@@ -65,6 +65,9 @@ pub(crate) enum Quantity {
     /// [`Fraction`].
     #[strum(to_string = "a fraction of 0 to 1")]
     Fraction,
+    /// [`Finite`]: a sample's value.
+    #[strum(to_string = "a finite number")]
+    Finite,
 }
 
 impl Quantity {
@@ -72,7 +75,7 @@ impl Quantity {
     const fn admits(self, value: f64) -> bool {
         value.is_finite()
             && match self {
-                Self::Meters => true,
+                Self::Meters | Self::Finite => true,
                 Self::Height | Self::Distance | Self::Shadowing | Self::Percent => value >= 0.0,
                 Self::Spacing | Self::Speed | Self::PathLossExponent | Self::Rate => value > 0.0,
                 Self::Latitude => value.abs() <= 90.0,
@@ -526,6 +529,35 @@ impl TryFrom<f64> for Percent {
 impl fmt::Display for Percent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} %", self.0)
+    }
+}
+
+/// A finite number in a metric's unit: a sample's value as a plot draws it, the infinite ones
+/// apart (a reroute without recovery).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Finite(f64);
+
+impl Finite {
+    /// `value`, if it is finite: the check of every constructor.
+    const fn new(value: f64) -> Result<Self, RealError> {
+        match Quantity::Finite.check(value) {
+            Ok(value) => Ok(Self(value)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The value.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Finite {
+    type Error = RealError;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Self::new(value)
     }
 }
 

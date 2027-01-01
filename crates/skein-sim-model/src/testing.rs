@@ -69,6 +69,19 @@ pub fn percent(pct: f64) -> Percent {
     }
 }
 
+/// The finite number `value`.
+///
+/// # Panics
+/// If `value` is not finite, at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn finite(value: f64) -> crate::units::Finite {
+    match crate::units::Finite::try_from(value) {
+        Ok(finite) => finite,
+        Err(e) => panic!("{e}"),
+    }
+}
+
 /// A fraction of `value`, 0 to 1.
 ///
 /// # Panics

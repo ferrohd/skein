@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use crate::records::PlayedEvent;
 use crate::scenario::{Aggregation, EventKind, Threshold, TrendAggregation};
-use crate::units::Fraction;
+use crate::units::{Finite, Fraction};
 use crate::verdict::{Judged, Judgement, Numbers, Window, YesNo};
 
 /// The most samples a series draws each as a point; more are drawn in buckets. Presentation only,
@@ -112,7 +112,7 @@ impl Timeline {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Marks {
     /// Each finite sample of a series at its time, in its order.
-    Points(Vec<(Duration, f64)>),
+    Points(Vec<(Duration, Finite)>),
     /// Each bucket of a series with finite samples.
     Envelope(Vec<Envelope>),
     /// Each bucket of a rate with samples.
@@ -144,9 +144,9 @@ impl Bucket {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Envelope {
     bucket: Bucket,
-    min: f64,
-    median: f64,
-    max: f64,
+    min: Finite,
+    median: Finite,
+    max: Finite,
 }
 
 impl Envelope {
@@ -158,19 +158,19 @@ impl Envelope {
 
     /// The smallest.
     #[must_use]
-    pub const fn min(self) -> f64 {
+    pub const fn min(self) -> Finite {
         self.min
     }
 
     /// The median, the nearest rank (as `med`).
     #[must_use]
-    pub const fn median(self) -> f64 {
+    pub const fn median(self) -> Finite {
         self.median
     }
 
     /// The largest.
     #[must_use]
-    pub const fn max(self) -> f64 {
+    pub const fn max(self) -> Finite {
         self.max
     }
 }
@@ -231,7 +231,7 @@ impl Distribution {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Step {
     /// The value.
-    pub value: f64,
+    pub value: Finite,
     /// The share of all the samples at most it.
     pub at_most: Fraction,
 }
@@ -259,8 +259,7 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
             infinite.dedup();
             let finite = points
                 .iter()
-                .copied()
-                .filter(|(_, value)| value.is_finite());
+                .filter_map(|&(t, value)| Some((t, Finite::try_from(value).ok()?)));
             let marks = if points.len() <= POINTS_MAX {
                 Marks::Points(finite.collect())
             } else {
@@ -368,7 +367,7 @@ fn bucket(i: u32, from: Duration, to: Duration) -> Bucket {
 /// Each bucket of `[from, to)` that holds some of `points`, with their smallest, median and
 /// largest.
 fn envelopes(
-    points: impl Iterator<Item = (Duration, f64)>,
+    points: impl Iterator<Item = (Duration, Finite)>,
     from: Duration,
     to: Duration,
 ) -> Vec<Envelope> {
@@ -377,17 +376,19 @@ fn envelopes(
         by_bucket
             .entry(bucket_of(t, from, to))
             .or_default()
-            .push(value);
+            .push(value.get());
     }
     by_bucket
         .into_iter()
         .filter_map(|(i, values)| {
+            // Each of finite samples, so finite itself.
             let samples = Numbers::Values(values);
+            let of = |aggregation| Finite::try_from(samples.aggregate(aggregation)?).ok();
             Some(Envelope {
                 bucket: bucket(i, from, to),
-                min: samples.aggregate(TrendAggregation::Min)?,
-                median: samples.aggregate(TrendAggregation::Med)?,
-                max: samples.aggregate(TrendAggregation::Max)?,
+                min: of(TrendAggregation::Min)?,
+                median: of(TrendAggregation::Med)?,
+                max: of(TrendAggregation::Max)?,
             })
         })
         .collect()
@@ -415,8 +416,11 @@ fn shares(marks: &[(Duration, bool)], from: Duration, to: Duration) -> Vec<Share
 
 /// The empirical distribution of `values`.
 fn distribution(values: &[f64]) -> Distribution {
-    let mut finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
-    finite.sort_by(f64::total_cmp);
+    let mut finite: Vec<Finite> = values
+        .iter()
+        .filter_map(|&v| Finite::try_from(v).ok())
+        .collect();
+    finite.sort_by(|a, b| a.get().total_cmp(&b.get()));
     let all = values.len();
     // The share of all the samples at most the value at each rank, from 1.
     let at_rank = |rank: usize| {
@@ -436,7 +440,7 @@ fn distribution(values: &[f64]) -> Distribution {
             .filter_map(|k| at_rank(k.checked_mul(finite.len())?.div_ceil(buckets)))
             .collect()
     };
-    steps.dedup_by(|later, earlier| later.value.total_cmp(&earlier.value).is_eq());
+    steps.dedup_by(|later, earlier| later.value.get().total_cmp(&earlier.value.get()).is_eq());
     Distribution {
         steps,
         infinite: all.saturating_sub(finite.len()),

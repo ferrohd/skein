@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::{Bucket, Distribution, Envelope, EventMark, Marks, Plot, Step, Timeline, View};
 use crate::scenario::{Aggregation, Threshold};
+use crate::units::Finite;
 
 impl Plot {
     /// A plot of `view` with `bounds`.
@@ -80,8 +81,11 @@ impl Envelope {
     /// If they are not in that order.
     #[track_caller]
     #[must_use]
-    pub fn of(bucket: Bucket, min: f64, median: f64, max: f64) -> Self {
-        assert!(min <= median && median <= max, "{min} ≤ {median} ≤ {max}");
+    pub fn of(bucket: Bucket, min: Finite, median: Finite, max: Finite) -> Self {
+        assert!(
+            min <= median && median <= max,
+            "{min:?} ≤ {median:?} ≤ {max:?}"
+        );
         Self {
             bucket,
             min,

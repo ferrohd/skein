@@ -9,7 +9,7 @@ use skein_common::testing::{ms, node_id};
 use super::*;
 use crate::ids::Link;
 use crate::scenario::{Acted, Bounded, Run, Scenario};
-use crate::testing::{fraction, played, static_node, threshold};
+use crate::testing::{finite, fraction, played, static_node, threshold};
 use crate::verdict::test_support::Samples;
 use crate::verdict::{Window, verdicts};
 
@@ -136,7 +136,7 @@ fn a_short_series_is_its_points_with_its_infinite_ones_once_and_every_event_on_i
         Timeline {
             from: secs(0),
             to: secs(60),
-            marks: Marks::Points(vec![(secs(10), 1.25), (secs(30), 0.5)]),
+            marks: Marks::Points(vec![(secs(10), finite(1.25)), (secs(30), finite(0.5))]),
             infinite: vec![secs(20)],
             events: vec![
                 followed(10_000, EventKind::LinkCut),
@@ -180,9 +180,9 @@ fn a_series_of_more_than_the_points_is_each_buckets_smallest_median_and_largest(
                     start: secs(i),
                     end: secs(i + 1)
                 },
-                min: 0.0,
-                median: 1.0,
-                max: 3.0,
+                min: finite(0.0),
+                median: finite(1.0),
+                max: finite(3.0),
             },
             "bucket {i}"
         );
@@ -303,7 +303,7 @@ fn the_buckets_tile_the_axis_and_hold_its_ends() {
 /// The step at `value`, at most `at_most` of the samples.
 fn step(value: f64, at_most: f64) -> Step {
     Step {
-        value,
+        value: finite(value),
         at_most: fraction(at_most),
     }
 }
@@ -322,7 +322,12 @@ fn a_timeline_by_hand_keeps_its_axis_in_order() {
 #[test]
 #[should_panic(expected = "≤")]
 fn an_envelope_by_hand_keeps_its_median_between_its_ends() {
-    let _envelope = Envelope::of(Bucket::of(secs(0), secs(1)), 1.0, 0.5, 2.0);
+    let _envelope = Envelope::of(
+        Bucket::of(secs(0), secs(1)),
+        finite(1.0),
+        finite(0.5),
+        finite(2.0),
+    );
 }
 
 #[test]
