@@ -42,29 +42,26 @@ pub trait TextForm {
 /// `-`s. No word is empty, so a list is not empty and has no leading, trailing or double `-`; a
 /// word may start with a digit (`24-reader`), as scenario names do (owner decision of 2027-01-01,
 /// #1007). Safe in a path, a span field and a label, and read the same everywhere. A `const fn`,
-/// so a name that is a literal is checked at compile time (skein-runtime's `TaskName`).
+/// so a name that is a literal is checked at compile time (skein-runtime's `TaskName`); a loop, so
+/// no input is too long for the stack.
 #[must_use]
 pub const fn is_word_list(bytes: &[u8]) -> bool {
-    match after_word(bytes) {
-        Some([]) => true,
-        Some([b'-', rest @ ..]) => is_word_list(rest),
-        Some(_) | None => false,
-    }
-}
-
-/// What follows the word at the start of `bytes`, or none without one.
-const fn after_word(bytes: &[u8]) -> Option<&[u8]> {
-    match bytes {
-        [b'a'..=b'z' | b'0'..=b'9', rest @ ..] => Some(after_letters_and_digits(rest)),
-        _ => None,
-    }
-}
-
-/// What follows the lowercase letters and digits at the start of `bytes`.
-const fn after_letters_and_digits(bytes: &[u8]) -> &[u8] {
-    match bytes {
-        [b'a'..=b'z' | b'0'..=b'9', rest @ ..] => after_letters_and_digits(rest),
-        _ => bytes,
+    let mut rest = bytes;
+    loop {
+        // A word: one letter or digit at least, then any more.
+        let [b'a'..=b'z' | b'0'..=b'9', after @ ..] = rest else {
+            return false;
+        };
+        rest = after;
+        while let [b'a'..=b'z' | b'0'..=b'9', after @ ..] = rest {
+            rest = after;
+        }
+        // Then the end, or a dash and the next word.
+        match rest {
+            [] => return true,
+            [b'-', after @ ..] => rest = after,
+            [_, ..] => return false,
+        }
     }
 }
 

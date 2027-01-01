@@ -6,9 +6,10 @@
 
 use std::fmt;
 
+use skein_common::name::is_word_list;
 use thiserror::Error;
 
-use crate::scenario::{MetricKind, NAME_MAX_BYTES, default_name, is_word_list};
+use crate::scenario::{MetricKind, NAME_MAX_BYTES, default_name};
 
 /// A comparison file's name, which names its report's directory as a scenario's names its runs'.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
@@ -27,7 +28,7 @@ impl TryFrom<String> for ComparisonName {
     type Error = ComparisonNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        if name.len() <= NAME_MAX_BYTES && is_word_list(&name) {
+        if name.len() <= NAME_MAX_BYTES && is_word_list(name.as_bytes()) {
             Ok(Self(name))
         } else {
             Err(ComparisonNameError(name))
@@ -66,7 +67,7 @@ impl TryFrom<String> for VariantName {
     type Error = VariantNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        if name.len() <= NAME_MAX_BYTES && is_word_list(&name) {
+        if name.len() <= NAME_MAX_BYTES && is_word_list(name.as_bytes()) {
             Ok(Self(name))
         } else {
             Err(VariantNameError(name))
@@ -125,7 +126,7 @@ impl TryFrom<String> for CompareName {
     type Error = CompareNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        if name.len() <= COMPARE_NAME_MAX_BYTES && is_word_list(&name) {
+        if name.len() <= COMPARE_NAME_MAX_BYTES && is_word_list(name.as_bytes()) {
             Ok(Self(name))
         } else {
             Err(CompareNameError(name))

@@ -216,12 +216,14 @@ const fn is_metric_name(bytes: &[u8]) -> bool {
 
 /// Whether every byte of `bytes` is a lowercase letter, a digit or `_`.
 const fn all_name_characters(bytes: &[u8]) -> bool {
-    match bytes {
-        [] => true,
-        [first, rest @ ..] => {
-            matches!(*first, b'a'..=b'z' | b'0'..=b'9' | b'_') && all_name_characters(rest)
+    let mut rest = bytes;
+    while let [first, after @ ..] = rest {
+        if !matches!(*first, b'a'..=b'z' | b'0'..=b'9' | b'_') {
+            return false;
         }
+        rest = after;
     }
+    true
 }
 
 /// Whether `bytes` is a metric's help: not empty, one line, no `\` or `"`, no final `.`.
@@ -231,10 +233,14 @@ const fn is_help(bytes: &[u8]) -> bool {
 
 /// Whether `bytes` holds none of the characters OpenMetrics escapes in a help: `\n`, `\`, `"`.
 const fn no_escaped_character(bytes: &[u8]) -> bool {
-    match bytes {
-        [] => true,
-        [first, rest @ ..] => !matches!(*first, b'\n' | b'\\' | b'"') && no_escaped_character(rest),
+    let mut rest = bytes;
+    while let [first, after @ ..] = rest {
+        if matches!(*first, b'\n' | b'\\' | b'"') {
+            return false;
+        }
+        rest = after;
     }
+    true
 }
 
 /// Whether `bytes` starts with `prefix`.

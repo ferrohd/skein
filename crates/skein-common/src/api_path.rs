@@ -73,10 +73,14 @@ const fn is_route(bytes: &[u8]) -> bool {
 
 /// Whether every byte of `bytes` is a path character.
 const fn all_path_characters(bytes: &[u8]) -> bool {
-    match bytes {
-        [] => true,
-        [first, rest @ ..] => is_path_character(*first) && all_path_characters(rest),
+    let mut rest = bytes;
+    while let [first, after @ ..] = rest {
+        if !is_path_character(*first) {
+            return false;
+        }
+        rest = after;
     }
+    true
 }
 
 /// RFC 3986 §3.3's `pchar` without `pct-encoded`, and `/`: `unreserved`, `sub-delims`, `:`, `@`.
