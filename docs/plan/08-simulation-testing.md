@@ -771,8 +771,9 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
     (`/sys/fs/cgroup/machine.slice/container@skein-<N>.service`), in bytes: `t_s,node,current_bytes,peak_bytes,
     anon_bytes,file_bytes,shmem_bytes,kernel_bytes`, `memory.current`, `memory.peak` and `memory.stat`'s keys. What a
     node costs is `anon + shmem + kernel`; `file − shmem` is page cache, charged to the container that read a store
-    page first. A node whose container does not run gives no row; one whose cgroup cannot be read at t = 0, when every
-    container has booted, ends the run.
+    page first. A node whose container does not run (no cgroup, or one without a live process: `cgroup.events`'
+    `populated 0`) gives no row; one that does not run or cannot be read at t = 0, when every container has booted,
+    ends the run.
   - `simhost.csv` (ADR-223): simhost's `MemTotal` and `MemAvailable` (`/proc/meminfo`) at t = 0 and each second, in
     bytes: `t_s,mem_total_bytes,mem_available_bytes`.
 - **`events.csv`:** a row per event once done and per jammer's end (ADR-111):

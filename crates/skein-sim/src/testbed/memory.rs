@@ -6,11 +6,11 @@
 //!
 //! At the run's t = 0 and then every second, each node's container is read, one after the other,
 //! then simhost ([`Accounts`]); each row carries the run's time its read returned. A node whose
-//! container does not run has no cgroup: it gives no row, which is not a failure. At t = 0 every
-//! container has booted (08 §2.3), so a node whose container has no cgroup then fails the start
-//! ([`Cgroups::check`]): a path that finds nothing would give files without rows. A read that
-//! fails is skipped, counted by kind, and logged once a minute with the last of its kind, and when
-//! the memory stops.
+//! container does not run has no cgroup, or one without a live process: it gives no row, which is
+//! not a failure. At t = 0 every container has booted (08 §2.3), so a node whose container does
+//! not run then fails the start ([`Cgroups::check`]): a path that finds nothing would give files
+//! without rows. A read that fails is skipped, counted by kind, and logged once a minute with the
+//! last of its kind, and when the memory stops.
 //!
 //! [`ThreadedMemory`] runs the sampling on a thread of its own, with a runtime of its own, beside
 //! the metrics' (ADR-111), so a read never waits for a netlink dump; `watch` is what runs there,
@@ -100,7 +100,8 @@ pub(crate) struct HostMemory {
 /// The memory of the nodes' containers and of simhost, as the kernel accounts it (ADR-223): the
 /// port the memory's loop reads through.
 pub(crate) trait Accounts {
-    /// What `node`'s container is charged; `None` if it does not run: its unit has no cgroup.
+    /// What `node`'s container is charged; `None` if it does not run: its unit has no cgroup, or
+    /// one without a live process.
     fn container(
         &self,
         node: NodeId,
@@ -274,9 +275,9 @@ impl Counted for AccountError {
     doc = "The kind of a [`MemoryError`] (ADR-216): its label in logs."
 )]
 pub enum MemoryError {
-    /// At t = 0 a node's container had no cgroup where its memory is read, though every container
-    /// has booted then.
-    #[error("node {node}'s container has no cgroup at {}", path.display())]
+    /// At t = 0 a node's container did not run where its memory is read, though every container
+    /// has booted then: no cgroup there, or one without a live process.
+    #[error("node {node}'s container has no cgroup with a live process at {}", path.display())]
     #[strum_discriminants(strum(to_string = "memory-no-cgroup"))]
     NoCgroup {
         /// The node.

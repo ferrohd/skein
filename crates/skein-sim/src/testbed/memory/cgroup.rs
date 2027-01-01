@@ -7,10 +7,11 @@
 //! systemd keeps its unified cgroup hierarchy at `/sys/fs/cgroup`. The container template puts each
 //! instance in `machine.slice` (`Slice=machine.slice`, `nixos-containers.nix`), in a cgroup named
 //! after its unit, `container@skein-<N>.service`, which holds systemd-nspawn and the container's
-//! processes. systemd makes it as the unit starts and removes it once the unit stopped: a file
-//! that is not there, or whose cgroup went away while it was read (kernfs's `ENODEV`,
-//! `fs/kernfs/file.c`), is a container that does not run. Each read runs on the runtime's blocking
-//! pool (ADR-157).
+//! processes. systemd makes it as the unit starts, before it runs anything in it, and removes it
+//! once the unit stopped. A container runs while its cgroup holds a live process (`cgroup.events`'
+//! `populated 1`): one that holds none, or a file that is not there, or whose cgroup went away
+//! while it was read (kernfs's `ENODEV`, `fs/kernfs/file.c`), is a container that does not run.
+//! Each read runs on the runtime's blocking pool (ADR-157).
 
 use std::fs;
 use std::io;
@@ -29,10 +30,14 @@ pub(crate) const MACHINE_SLICE: &str = "/sys/fs/cgroup/machine.slice";
 /// simhost's memory (proc(5)).
 pub(crate) const MEMINFO: &str = "/proc/meminfo";
 
-/// A cgroup's files the memory is read from.
+/// A cgroup's files the memory is read from, after whether it holds a live process.
+const EVENTS: &str = "cgroup.events";
 const CURRENT: &str = "memory.current";
 const PEAK: &str = "memory.peak";
 const STAT: &str = "memory.stat";
+/// The key of `cgroup.events` that says whether the cgroup holds a live process: `1` if it or a
+/// descendant does, else `0` (the kernel's `cgroup-v2.rst`).
+const POPULATED: &str = "populated";
 /// The keys of `memory.stat` the memory is read by, in [`Stat`]'s order.
 const STAT_KEYS: [&str; 4] = ["anon", "file", "shmem", "kernel"];
 /// The keys of `/proc/meminfo` the memory is read by, in [`HostMemory`]'s order.
@@ -94,9 +99,13 @@ impl Accounts for Cgroups {
     }
 }
 
-/// The memory of the cgroup `dir`; `None` if it has none: it is not there, or went away between
-/// reads.
+/// The memory of the cgroup `dir`; `None` if it has none: it is not there, holds no live process,
+/// or went away between reads.
 fn read_container(dir: &Path) -> Result<Option<ContainerMemory>, AccountError> {
+    match read_parsed(dir, EVENTS, parse_events)? {
+        None | Some(Population::Empty) => return Ok(None),
+        Some(Population::Populated) => {}
+    }
     let Some(current) = read_parsed(dir, CURRENT, parse_bytes)? else {
         return Ok(None);
     };
@@ -160,6 +169,30 @@ fn parse_bytes(text: &str) -> Result<Bytes, MemoryFileError> {
         .parse()
         .map(Bytes::new)
         .map_err(|_not_digits| MemoryFileError::Number(digits.to_owned()))
+}
+
+/// Whether a cgroup holds a live process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Population {
+    /// It holds none: its unit is starting and runs nothing in it yet, or it stopped.
+    Empty,
+    /// It, or a cgroup below it, holds one.
+    Populated,
+}
+
+/// `cgroup.events`' text: a line per key, the key, a space, then its value; `populated`'s is `0`
+/// or `1`.
+fn parse_events(text: &str) -> Result<Population, MemoryFileError> {
+    let value = text
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find_map(|(key, value)| (key == POPULATED).then_some(value))
+        .ok_or(MemoryFileError::Missing(POPULATED))?;
+    match value {
+        "0" => Ok(Population::Empty),
+        "1" => Ok(Population::Populated),
+        _ => Err(MemoryFileError::Flag(value.to_owned())),
+    }
 }
 
 /// `memory.stat`'s values the memory is read by.
@@ -235,6 +268,9 @@ pub enum MemoryFileError {
     /// A key the memory is read by is not there.
     #[error("no {0}")]
     Missing(&'static str),
+    /// A flag is neither `0` nor `1`.
+    #[error("{0:?} is not a flag")]
+    Flag(String),
 }
 
 #[cfg(test)]

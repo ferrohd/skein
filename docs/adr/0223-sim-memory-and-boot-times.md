@@ -15,8 +15,8 @@ Owner decisions while planning S2.15, 2027-01-01.
    container runs, `t_s,node,current_bytes,peak_bytes,anon_bytes,file_bytes,shmem_bytes,kernel_bytes`.
    - **Where:** its unit's cgroup, `/sys/fs/cgroup/machine.slice/container@skein-<N>.service`: systemd's unified
      hierarchy, and the template's slice (`Slice=machine.slice`, `nixos-containers.nix`). It holds systemd-nspawn and
-     every process of the container. The files: `memory.current`, `memory.peak`, and `memory.stat`'s `anon`, `file`,
-     `shmem` and `kernel`, in bytes as the kernel gives them.
+     every process of the container. The files: `cgroup.events`' `populated`, then `memory.current`, `memory.peak`, and
+     `memory.stat`'s `anon`, `file`, `shmem` and `kernel`, in bytes as the kernel gives them.
    - **What each says** (the kernel's `Documentation/admin-guide/cgroup-v2.rst`): `current`, all the cgroup is
      charged; `peak`, the most since the cgroup was made, as the container started, so the boot's transient, which
      samples from t = 0 miss; `anon`, the processes' own memory; `file`, page cache, tmpfs and shared memory included;
@@ -26,9 +26,10 @@ Owner decisions while planning S2.15, 2027-01-01.
      of; an upper bound, as `kernel` holds reclaimable slab too. `file − shmem` is page cache, reclaimable, and
      charged to the cgroup that first read a page ("Memory Ownership"): a store page every node reads counts once, at
      one node.
-   - **A node whose container does not run** has no cgroup, and no row; a container that goes away between its
-     reads (no file, or kernfs's `ENODEV`) gives none either. At t = 0 every container has booted (08 §2.3), so the
-     recorder refuses to start, and the run ends, if a node's cgroup cannot be read then.
+   - **A node whose container does not run** gives no row: its unit has no cgroup, or one without a live process
+     (`cgroup.events`' `populated 0`, as when systemd has made it at the unit's start and runs nothing in it yet), or
+     it goes away between its reads (no file, or kernfs's `ENODEV`). At t = 0 every container has booted (08 §2.3),
+     so the recorder refuses to start, and the run ends, if a node's container does not run or cannot be read then.
 3. **simhost's memory** in `metrics/simhost.csv`: at t = 0 and each second, `t_s,mem_total_bytes,mem_available_bytes`
    from `/proc/meminfo`'s `MemTotal` and `MemAvailable` (its `kB` are KiB, proc(5)). `MemTotal − MemAvailable` is
    what the run takes of the VM, whoever it is charged to: the containers, skein-sim, wmediumd, and the kernel's
@@ -123,6 +124,9 @@ node. The host (32 threads) ran no other VM, but another session's Rust builds r
   at a fresh root's first boot) and 13.3 s in `systemd-user-sessions`. In a VM test journald forwards every line to
   the serial console (`test-instrumentation.nix`), which can hold writers back. Both are S2.15c's to settle, and the
   host key is a trim for S2.15b.
+- **A started unit's empty cgroup:** in CI, `vm-sim-power` found a row of zeros for node 7 as its `node_up` began:
+  systemd makes a unit's cgroup before it runs anything in it. So a container runs while its cgroup holds a live
+  process (`populated`, item 2), not while the cgroup exists.
 - **CPU:** some task waited for a CPU 2 % of each run at 5 nodes and 12–18 % at 20. At 20 nodes wmediumd took
   30–66 s of CPU in 231–251 s, skein-sim 15–31 s, each container 2.1–3.0 s.
 
@@ -133,14 +137,14 @@ node. The host (32 threads) ran no other VM, but another session's Rust builds r
 - **Crates:** none new.
 - **Nix:** the experiment `sim-scale` (`nix/tests/vm/experiments/sim-scale.{nix,py}`, one file of the experiments' directory, ADR-221).
 - **Tests:**
-  - **unit:** the recorded files read, a missing key or a value that is no amount refused, a cgroup missing or gone
-    between reads read as no row, one missing at t = 0 refused before any file is made, a read that fails skipped and
+  - **unit:** the recorded files read, a missing key or a value that is no amount or flag refused, a cgroup missing,
+    without a live process or gone between reads read as no row, one missing at t = 0 refused before any file is made, a read that fails skipped and
     logged by kind, the rows' text; the setup's time and each boot on a paused clock, and in `run.toml`, the nodes in
     order, kept as the ending is added and refused for a key that is no node.
   - **VM `sim-power`:** every node's rows from t = 0, none for node 7 while it is off; `simhost.csv` each second with
     the VM's `MemTotal`; `run.toml`'s setup and boots as the `testbed up` line gives them.
 - **Plan text:** 08 §2.6, §4; 12 §5 (S2.15a–c; S2.16 and S2.17's dependencies).
-- **Costs:** a thread, and three reads of cgroupfs per node each second.
+- **Costs:** a thread, and four reads of cgroupfs per node each second.
 - **Risks:** a kernel before 5.19 has no `memory.peak`; simhost runs `linuxPackages_latest`.
 
 ## Follow-up

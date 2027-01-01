@@ -149,6 +149,11 @@ DirectMap4k:      112480 kB\n\
 DirectMap2M:     4265984 kB\n\
 DirectMap1G:     8388608 kB\n";
 
+/// `cgroup.events` of a cgroup that holds a live process, as Linux 6.18 writes it (a workstation's
+/// `system.slice/acpid.service`, 2027-01-01), and of one that holds none.
+const POPULATED_TEXT: &str = "populated 1\nfrozen 0\n";
+const EMPTY_TEXT: &str = "populated 0\nfrozen 0\n";
+
 /// What the recorded files hold.
 const RECORDED: ContainerMemory = ContainerMemory {
     current: Bytes::new(27_316_224),
@@ -172,6 +177,7 @@ fn simhost(root: &Path, nodes: &[u8]) -> Cgroups {
         let cgroup = slice.join(format!("container@skein-{n}.service"));
         fs::create_dir_all(&cgroup).expect("a cgroup");
         for (name, text) in [
+            (EVENTS, POPULATED_TEXT),
             (CURRENT, CURRENT_TEXT),
             (PEAK, PEAK_TEXT),
             (STAT, STAT_TEXT),
@@ -218,13 +224,15 @@ async fn a_container_without_a_cgroup_has_no_memory_and_fails_the_check() {
     assert_eq!(
         failed.map_err(|e| e.to_string()),
         Err(format!(
-            "node 7's container has no cgroup at {}/machine.slice/container@skein-7.service",
+            "node 7's container has no cgroup with a live process at {}/machine.slice/\
+             container@skein-7.service",
             root.path().display()
         ))
     );
 }
 
 #[rstest]
+#[case::its_events(EVENTS)]
 #[case::its_current(CURRENT)]
 #[case::its_peak(PEAK)]
 #[case::its_stat(STAT)]
@@ -268,7 +276,24 @@ async fn simhosts_memory_that_cannot_be_read_is_a_read_that_failed() {
     assert!(matches!(read, Err(AccountError::Read { .. })), "{read:?}");
 }
 
+#[tokio::test]
+async fn a_cgroup_without_a_live_process_has_no_memory_and_fails_the_check() {
+    let root = tempfile::tempdir().expect("a directory");
+    let cgroups = simhost(root.path(), &[4]);
+    // Its unit is starting and runs nothing in it yet, or it stopped: its charges are 0, or what
+    // its processes left.
+    fs::write(cgroups.cgroup(node_id(4)).join(EVENTS), EMPTY_TEXT).expect("written");
+    assert_eq!(cgroups.container(node_id(4)).await.expect("read"), None);
+    let failed = cgroups.check(&[node_id(4)]);
+    assert!(
+        matches!(failed, Err(MemoryError::NoCgroup { node, .. }) if node == node_id(4)),
+        "{failed:?}"
+    );
+}
+
 #[rstest]
+#[case::events_without_populated(EVENTS, "frozen 0\n", MemoryFileError::Missing("populated"))]
+#[case::a_populated_of_2(EVENTS, "populated 2\nfrozen 0\n", MemoryFileError::Flag("2".to_owned()))]
 #[case::a_current_of_words(CURRENT, "max\n", MemoryFileError::Number("max".to_owned()))]
 #[case::a_negative_peak(PEAK, "-1\n", MemoryFileError::Number("-1".to_owned()))]
 #[case::a_stat_without_shmem(STAT, "anon 1\nfile 2\nkernel 3\n", MemoryFileError::Missing("shmem"))]

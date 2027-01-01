@@ -398,14 +398,16 @@ with subtest("memory.csv: each node's container from t = 0, node 7's not while s
     run = run_dir()
     played = {(r["kind"], r["node"]): r for r in rows(f"{run}/events.csv")}
     sampled: dict[int, list[float]] = defaultdict(list)
+    charged: dict[int, int] = defaultdict(int)
     for row in rows(f"{run}/metrics/memory.csv"):
         sampled[int(row["node"])].append(float(row["t_s"]))
+        charged[int(row["node"])] = max(charged[int(row["node"])], int(row["anon_bytes"]))
         # What the kernel says of each file (cgroup-v2.rst): shmem is part of file, and the peak, read after current,
-        # is at least what current was.
+        # is at least what current was. A container that just started may have nothing charged yet.
         assert int(row["shmem_bytes"]) <= int(row["file_bytes"]), row
-        assert 0 < int(row["current_bytes"]) <= int(row["peak_bytes"]), row
-        assert int(row["anon_bytes"]) > 0 and int(row["kernel_bytes"]) > 0, row
+        assert int(row["current_bytes"]) <= int(row["peak_bytes"]), row
     assert sorted(sampled) == list(NODES), sorted(sampled)
+    assert all(charged.values()), charged
     assert all(times[0] < 1.0 for times in sampled.values()), {node: times[:2] for node, times in sampled.items()}
     # The crash is done once node 7's container is killed and stopped, which removes its cgroup; the node_up at 90 s
     # makes its radios before it boots it again.
