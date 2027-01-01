@@ -11,6 +11,7 @@ use std::time::Duration;
 use rstest::rstest;
 use skein_common::non_empty::NonEmpty;
 use skein_common::testing::secs;
+use thiserror::Error;
 use tokio::time::{sleep, sleep_until};
 
 use super::*;
@@ -24,8 +25,6 @@ const READER: TaskName = TaskName::new("reader");
 enum LoopError {
     #[error(transparent)]
     Task(#[from] TaskEnd),
-    #[error(transparent)]
-    Unhealthy(#[from] Unhealthy),
 }
 
 /// Completes at `at`, or never without it.
@@ -122,10 +121,51 @@ async fn no_ping_once_a_task_has_ended(#[case] end: End, #[case] kind: &str) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_ping_that_cannot_be_sent_is_unhealthy() {
+async fn a_ping_that_cannot_be_sent_is_no_failure() {
+    let start = Instant::now();
     let mut daemon = testing::daemon(FailingNotifier, Some(secs(10.0)).into());
+    let pinged = daemon.ping(start).map_err(|e| e.kind());
+    assert_eq!(
+        pinged,
+        Ok(Pinged::Unsent {
+            next: Some(start + secs(5.0))
+        })
+    );
+    assert_eq!(daemon.next_ping(), Some(start + secs(5.0)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_main_loop_whose_pings_all_fail_runs_until_the_stop() {
+    let start = Instant::now();
+    let outcome = supervise(
+        FailingNotifier,
+        Some(secs(10.0)).into(),
+        sleep(secs(60.0)),
+        async |daemon: &mut Daemon<FailingNotifier>| main_loop(daemon).await,
+    )
+    .await;
+    assert!(
+        matches!(outcome.main, MainEnd::Stopped),
+        "{:?}",
+        outcome.main
+    );
+    assert_eq!(outcome.exit(), Exit::Success);
+    assert_eq!(start.elapsed(), secs(60.0));
+}
+
+#[rstest]
+#[case::returned(End::Returns, "task-returned")]
+#[case::failed(End::Fails, "task-failed")]
+#[case::panicked(End::Panics, "task-panicked")]
+#[tokio::test(start_paused = true)]
+async fn a_task_end_stays_a_failure_when_pings_fail(#[case] end: End, #[case] kind: &str) {
+    let mut daemon = testing::daemon(FailingNotifier, Some(secs(10.0)).into());
+    spawn_ending(&mut daemon, end, secs(1.0));
+    let unsent = daemon.ping(Instant::now());
+    assert!(matches!(unsent, Ok(Pinged::Unsent { .. })), "{unsent:?}");
+    sleep(secs(2.0)).await;
     let refused = daemon.ping(Instant::now()).map(drop).map_err(|e| e.kind());
-    assert_eq!(refused, Err("notify"));
+    assert_eq!(refused, Err(kind));
 }
 
 #[tokio::test(start_paused = true)]

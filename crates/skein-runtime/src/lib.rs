@@ -11,6 +11,8 @@
 //!   whether it stopped cleanly.
 //! - [`Daemon`]: what the main loop holds of it: its [`Supervisor`], its [`Stop`] and its watchdog,
 //!   which only the loop pings, and only while every task runs ([`Daemon::ping`], ADR-192 item 1).
+//!   A ping that cannot be sent is logged and ends nothing, as systemd's watchdog decides (owner
+//!   decision of 2027-01-01, #840); a task's end stays the daemon's failure.
 //! - [`Task`]: one supervised work, with its [`Stop`]; its end is kept once seen. A daemon's single
 //!   job, or a work on a runtime of its own ([`Task::spawn_on`], skein-sim's recorders, ADR-157
 //!   item 3).
@@ -34,7 +36,7 @@ mod task;
 pub mod testing;
 mod watchdog;
 
-pub use daemon::{Daemon, Exit, HasKind, MainEnd, Outcome, Unhealthy, run};
+pub use daemon::{Daemon, Exit, HasKind, MainEnd, Outcome, run};
 pub use notify::{Notice, Notifier, NotifyError, SdNotify};
 pub use stop::Stop;
 pub(crate) use supervisor::Healthy;
