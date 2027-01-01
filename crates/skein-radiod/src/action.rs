@@ -5,6 +5,7 @@
 //! S3.02, the units' jobs with S3.04. Each band with actions fails at its first, with the
 //! [`ActionError`] that says why.
 
+use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::PerBand;
 use skein_radio_core::{BandActionKind, BandResult, BandSteps, Plan};
@@ -15,7 +16,7 @@ use thiserror::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error, EnumDiscriminants)]
 #[strum_discriminants(
     name(ActionErrorKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Hash, Display, EnumString, IntoStaticStr, VariantArray),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of an [`ActionError`]. The text form is its label, the run report's error."
 )]
@@ -30,12 +31,16 @@ impl TextForm for ActionErrorKind {
     const WHAT: &'static str = "action error";
 }
 
-impl ActionError {
-    /// Its kind, whose text form is its label.
-    pub(crate) fn kind(self) -> ActionErrorKind {
+impl HasKind for ActionError {
+    type Kind = ActionErrorKind;
+
+    /// Its strum discriminant (ADR-216).
+    fn kind(&self) -> ActionErrorKind {
         self.into()
     }
+}
 
+impl ActionError {
     /// The action that failed.
     pub(crate) const fn action(self) -> BandActionKind {
         match self {

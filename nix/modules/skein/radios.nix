@@ -19,7 +19,8 @@ let
   commandBound = "200ms";
   # The template of the bands' wpa_supplicant units (ADR-186 item 1, 03 §5), one instance per band.
   supplicantTemplate = "wpa_supplicant@";
-  # skein-common's bands, by their text forms, which name their interfaces and their units' instances.
+  # skein-common's bands, by their text forms, which name their interfaces and their units' instances;
+  # one list for every Nix file is #939.
   bands = [
     "mesh24"
     "mesh5"
@@ -38,8 +39,6 @@ in
     description = "Wi-Fi card; selects the driver quirk module. aw7916-npd is the provisional reference until WPR.1 (ADR-061).";
   };
 
-  # The wpa_supplicant of both meshes: 2.12.2 with the patches of 04 §4.2 (ADR-084). Its first user
-  # is the sim platform's static mesh (ADR-100); skein-radiod runs it on every platform (S3.04).
   options.skein.radios.supplicantUnits = mkOption {
     type = types.attrsOf types.str;
     internal = true;
@@ -48,6 +47,8 @@ in
     description = "Each band's wpa_supplicant unit, the template's instance named by the band: the units radiod reads and starts; its test reads them (nix/fixtures.nix).";
   };
 
+  # The wpa_supplicant of both meshes: 2.12.2 with the patches of 04 §4.2 (ADR-084). Its first user
+  # is the sim platform's static mesh (ADR-100); skein-radiod runs it on every platform (S3.04).
   options.skein.wpaSupplicant.package = lib.mkPackageOption skeinPkgs "wpa-supplicant" {
     pkgsText = "skeinPkgs";
   };

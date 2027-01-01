@@ -24,7 +24,7 @@ use skein_common::name::{TextForm, UnknownName};
 use skein_config::{Loaded, Paths};
 use skein_runtime::{Daemon, Notifier, NotifyError, TaskEnd};
 use skein_systemd::{Bound, COMMAND_BOUND, Systemd, SystemdError};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::sync::watch;
 use tokio::task::{self, JoinError};
@@ -77,25 +77,37 @@ async fn life<U: UnitStates, N: Notifier>(
 
 /// Why radiod ended before its stop, by its leaf cause, each its own label: systemd then restarts
 /// it (`Restart=always`, 07 §8.1).
-#[derive(Debug, Error)]
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(FailureKind),
+    derive(Hash, Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`Failure`]. The text form is its label (ADR-216)."
+)]
 enum Failure {
     /// The configuration's load was cancelled, as the runtime shut down.
     #[error("loading the configuration was cancelled")]
+    #[strum_discriminants(strum(to_string = "config-load-cancelled"))]
     Load(#[source] JoinError),
     /// systemd's bus could not be reached.
     #[error("connecting to systemd")]
+    #[strum_discriminants(strum(to_string = "systemd-unreachable"))]
     Systemd(#[source] SystemdError),
     /// The core asked for no observe at its start, against its contract (ADR-183 item 1; #845).
     #[error("the core asked for no observe at its start")]
+    #[strum_discriminants(strum(to_string = "no-start-observe"))]
     NoStartObserve,
     /// The first plan is none `/state` can carry: skein-api and the core disagree.
     #[error("a first plan /state cannot carry")]
+    #[strum_discriminants(strum(to_string = "first-plan-invalid"))]
     FirstPlan(#[source] BodyError),
     /// `READY=1` could not be sent.
     #[error("READY=1")]
+    #[strum_discriminants(strum(to_string = "not-ready"))]
     Ready(#[from] NotifyError),
     /// A supervised task ended before the stop (ADR-206 item 1).
     #[error(transparent)]
+    #[strum_discriminants(strum(to_string = "task-ended"))]
     Task(#[from] TaskEnd),
 }
 
@@ -109,31 +121,6 @@ impl From<StartError> for Failure {
     }
 }
 
-/// The kind of a [`Failure`]. The text form is its label (ADR-216).
-#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FailureKind {
-    /// [`Failure::Load`].
-    #[strum(to_string = "config-load-cancelled")]
-    Load,
-    /// [`Failure::Systemd`].
-    #[strum(to_string = "systemd-unreachable")]
-    Systemd,
-    /// [`Failure::NoStartObserve`].
-    #[strum(to_string = "no-start-observe")]
-    NoStartObserve,
-    /// [`Failure::FirstPlan`].
-    #[strum(to_string = "first-plan-invalid")]
-    FirstPlan,
-    /// [`Failure::Ready`].
-    #[strum(to_string = "not-ready")]
-    Ready,
-    /// [`Failure::Task`].
-    #[strum(to_string = "task-ended")]
-    Task,
-}
-
 impl TextForm for FailureKind {
     const WHAT: &'static str = "failure";
 }
@@ -141,15 +128,9 @@ impl TextForm for FailureKind {
 impl HasKind for Failure {
     type Kind = FailureKind;
 
+    /// Its strum discriminant (ADR-216).
     fn kind(&self) -> FailureKind {
-        match self {
-            Self::Load(_) => FailureKind::Load,
-            Self::Systemd(_) => FailureKind::Systemd,
-            Self::NoStartObserve => FailureKind::NoStartObserve,
-            Self::FirstPlan(_) => FailureKind::FirstPlan,
-            Self::Ready(_) => FailureKind::Ready,
-            Self::Task(_) => FailureKind::Task,
-        }
+        self.into()
     }
 }
 

@@ -153,17 +153,22 @@ proptest! {
         let stop = start.checked_add(run_for).expect("a later instant");
         let reads = units.reads();
         prop_assert_eq!(pinged(&sent(&notifier, Notice::Watchdog), &reads, ping_interval(), start, stop), Ok(()));
-        let windows = trigger_windows(&reads);
-        prop_assert!(windows.iter().all(|&count| count <= 4), "{:?}", windows);
-        let triggers = usize::try_from(periods.saturating_add(1)).expect("a few");
-        prop_assert!((1..=triggers).contains(&windows.len()), "{:?}", windows);
+        // One window per trigger, at the trigger: the start and each periodic observe, which the
+        // core sets from the instant it asks for an observe (ADR-183 item 4).
+        let windows: Vec<(Duration, usize)> = trigger_windows(&reads)
+            .into_iter()
+            .map(|(opened, count)| (opened.duration_since(start), count))
+            .collect();
+        let triggers: Vec<Duration> = (0..=periods).map(|period| PERIODIC_OBSERVE.saturating_mul(period)).collect();
+        prop_assert_eq!(windows.iter().map(|&(at, _)| at).collect::<Vec<_>>(), triggers, "{:?}", windows);
+        prop_assert!(windows.iter().all(|&(_, count)| (2..=4).contains(&count)), "{:?}", windows);
     }
 }
 
 /// The reads of `reads` by trigger: each window starts at a read after the last window and lasts
-/// as long as four reads at radiod's bound, an observe's two and its run's two (ADR-208); the
-/// count of reads in each.
-fn trigger_windows(reads: &[(Instant, UnitName)]) -> Vec<usize> {
+/// as long as four reads at radiod's bound, an observe's two and its run's two (ADR-208); each
+/// window's start and the count of reads in it.
+fn trigger_windows(reads: &[(Instant, UnitName)]) -> Vec<(Instant, usize)> {
     let span = COMMAND_BOUND.get().saturating_mul(4);
     let mut windows: Vec<(Instant, usize)> = Vec::new();
     for &(at, _) in reads {
@@ -174,7 +179,7 @@ fn trigger_windows(reads: &[(Instant, UnitName)]) -> Vec<usize> {
             Some(_) | None => windows.push((at, 1)),
         }
     }
-    windows.into_iter().map(|(_, count)| count).collect()
+    windows
 }
 
 /// ADR-189: a band that fails at every trigger runs once per trigger, with no backoff and no spin.

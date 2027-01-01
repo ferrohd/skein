@@ -10,7 +10,7 @@ use std::future::{self, Future};
 use std::time;
 
 use skein_api::radiod::{Assessment, BodyError, LastPlan, Revision, State};
-use skein_common::error::ErrorChain;
+use skein_common::error::{ErrorChain, HasKind as _};
 use skein_common::radio::{Band, PerBand};
 use skein_config::Loaded;
 use skein_radio_core::{
