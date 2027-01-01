@@ -68,7 +68,6 @@ in
           "vm-simhost"
         ] (_: "vm-platform")
         // {
-          regulatory-checks = "eval-tests";
           # The eval tests' nix-unit suites (ADR-221 item 4, nix-unit.nix).
           nix-unit = "eval-tests";
         };
@@ -179,13 +178,11 @@ in
           sim-node = self.nixosConfigurations.sim-node.config.system.build.toplevel;
         };
         # The slowest evaluations, which a job starts first (CI run 51925018944: regulatory-checks
-        # 45 s, eval-pending 38 s, flake-outputs 34 s, eval-profiles-readonly 23 s, eval-options 19 s,
-        # which nix-unit's build now evaluates: 12.5 s locally, 2027-01-01).
+        # 45 s, eval-pending 38 s, flake-outputs 34 s, eval-profiles-readonly 23 s, eval-options 19 s;
+        # nix-unit's build evaluates all those suites now, in 36 s locally, 2027-01-01).
         slowFirst = [
-          "regulatory-checks"
-          "flake-outputs"
-          "eval-profiles-readonly"
           "nix-unit"
+          "flake-outputs"
         ];
       };
 

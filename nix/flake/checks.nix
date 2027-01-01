@@ -109,7 +109,6 @@ in
             };
             eval-defaults = callTest ../tests/eval/defaults.nix { };
             eval-profiles = callTest ../tests/eval/profiles.nix { };
-            regulatory-checks = callTest ../tests/regulatory { };
             rust-fixtures =
               let
                 fixtures = callTest ../checks/rust-fixtures/fixtures.nix { };

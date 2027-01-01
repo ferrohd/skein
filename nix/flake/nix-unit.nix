@@ -48,6 +48,7 @@
           eval-pending = suite ../tests/eval/pending.nix;
           eval-platforms = suite ../tests/eval/platforms.nix;
           eval-profiles-readonly = suite ../tests/eval/profiles-readonly.nix;
+          regulatory-checks = suite ../tests/regulatory;
         };
       };
     };
