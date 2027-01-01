@@ -30,10 +30,12 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   power, a start or `mesh_nolearn` planned (ADR-217): unread is not absent, and a creation over an interface that
   exists fails at every trigger. A stop that is due and the card's settings still come; a band left nothing else is
   `link-unread`, a running one too. A band with an interface whose unit may run and whose formula level is below the
-  level radiod knows to be in force (the one it set last on the interface, or the bound its shell kept, ADR-226, or,
-  on a band adopted while the shell hands no bounds, the formula's level of its plan) is stopped while its link is
-  unread, as the lower level cannot be set (ADR-225, risk:high); so is an adopted band whose level radiod cannot know,
-  as its shell keeps bounds and none bounds the band's interface, or none is readable (`tx-power-unknown`, ADR-226).
+  level radiod knows to be in force (the one it set last on the interface, the bound of a set that did not report
+  done, ADR-227, or the bound its shell kept, ADR-226, or, on a band adopted while the shell hands no bounds, the
+  formula's level of its plan) is stopped while its link is unread, as the lower level cannot be set (ADR-225,
+  risk:high); so is a band whose level radiod cannot know (`tx-power-unknown`): adopted while its shell keeps bounds,
+  with none for the band's interface or none readable (ADR-226), or an estimated level whose set did not report done
+  (`set-failed`, ADR-227).
   A record whose level is not exact (a bound, `KnownLevel::AtMost`; an estimate; an unknown level) is no level set: a
   running band whose link is read is set the formula's level once, even where its read-back shows that level, so its
   record becomes exact (ADR-226 item 4). A TX power set names the interface the band's link reading names, the one the
@@ -58,7 +60,9 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   periodic observe, with no backoff and no state kept for it (ADR-189).
 - A run's report (`Ran`) is built only from the plan that ran (`Plan::ran`, which consumes it; a `Plan` is not
   `Clone`): the shell says of each band `Done` or `Failed { at, error }`, and the core records that band's own actions
-  before the failed one, never the failed one. Only the planner builds a `BandAction` (its variants are
+  before the failed one, and never the failed one as done. A failed TX power set may have applied, whatever its error
+  (ADR-192), so it leaves the record a bound at the highest of its level, the one before and the level read back
+  before it, or an estimated level unknown (ADR-227). Only the planner builds a `BandAction` (its variants are
   `#[non_exhaustive]`), and a band has one action of each kind at most (`plan::in_order`).
 - A `Step` has at most one command, the one its outcome asks for; only the core's constructors make one.
 - The core acts on each band's unit (ADR-196 item 5): a band that should run never settles with its unit read

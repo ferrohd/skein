@@ -117,10 +117,11 @@ pub enum StopReason {
     /// the formula's level, set before the join (ADR-193), once the link is read (ADR-225 item 3).
     #[strum_discriminants(strum(to_string = "tx-power-lowered"))]
     TxPowerLowered(TxLevelDrop),
-    /// Its unit may run on an interface the shell adopted it on, its link is unread, and radiod
-    /// cannot know the TX power in force: its shell keeps levels, and none bounds that interface
-    /// (owner decision of 2027-01-01, ADR-226 item 6). The band starts again, its level set before
-    /// the join, once the link is read.
+    /// Its unit may run, its link is unread, and radiod cannot know the TX power in force: on an
+    /// interface the shell adopted it on, its shell keeps bounds and none bounds that interface
+    /// (ADR-226 item 6), or a set on its estimated level did not report done (ADR-227); owner
+    /// decisions of 2027-01-01. The band starts again, its level set before the join, once the
+    /// link is read.
     #[strum_discriminants(strum(to_string = "tx-power-unknown"))]
     TxPowerUnknown(LevelUnknown),
 }

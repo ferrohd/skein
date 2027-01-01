@@ -1,4 +1,4 @@
-# ADR-226 radiod's shell keeps an upper bound of each band's TX level across radiod's restarts; an adopted band takes the higher of it and radiod's own level, or is stopped where it cannot know
+# ADR-226 radiod's shell keeps an upper bound of each band's TX level across radiod's restarts; an adopted band takes the higher of it and radiod's own level, or is stopped where it cannot know **[Amended by ADR-227: items 4 and 6, a TX power set that does not report done leaves a bound, or an estimated level unknown]**
 
 - **Status:** Accepted
 - **Date:** 2027-01-01

@@ -500,7 +500,8 @@ fn before_its_first_plan_the_status_has_no_steps() {
 
 /// ADR-193: the TX power is set before the start, and the shell runs none of a band's actions
 /// after one that fails, so a band whose TX power cannot be set is not started, and the next
-/// wake-up tries both again, on the interface radiod created (ADR-196).
+/// wake-up tries both again, on the interface radiod created (ADR-196). The set may have applied,
+/// so the record bounds the interface's level at its level (ADR-227).
 #[test]
 fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
     let t0 = testing::start();
@@ -515,8 +516,10 @@ fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
     let mesh24 = &core.status().bands[Band::Mesh24];
     assert_eq!(
         mesh24.applied,
-        Applied::InterfaceCreated { tx_power: None },
-        "not started, and no level set"
+        Applied::InterfaceCreated {
+            tx_power: Some(KnownLevel::AtMost(TxLevel::from_dbm(15)))
+        },
+        "not started, and the level it may have set a bound"
     );
     assert_eq!(
         mesh24.failure.map(|failure| failure.action),
@@ -531,11 +534,13 @@ fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
     assert_eq!(run_of(step).to_string(), MESH24_STARTS);
 }
 
-/// A `SetTxPower` that failed on a running band is not recorded as set: the record keeps the
-/// level radiod did set, so the next wake-up sets the formula's again, rather than trust a level
-/// that never reached the driver (before the join no read-back is compared, ADR-193 item 1).
+/// A `SetTxPower` that failed on a running band is not recorded as set: it may have applied or
+/// not (ADR-192), so the record is a bound at the higher of the level radiod did set and the
+/// failed one (ADR-227), and the next wake-up sets the formula's again, rather than trust a level
+/// that may never have reached the driver (before the join no read-back is compared, ADR-193
+/// item 1).
 #[test]
-fn a_failed_set_tx_power_on_a_running_band_is_not_recorded_and_the_next_wake_up_sets_it() {
+fn a_failed_set_tx_power_on_a_running_band_leaves_a_bound_and_the_next_wake_up_sets_it() {
     let t0 = testing::start();
     let mut core = converged(GROUND, t0);
     let card = Readings {
@@ -545,6 +550,8 @@ fn a_failed_set_tx_power_on_a_running_band_is_not_recorded_and_the_next_wake_up_
     let read = PerBand::new(card, JOINED);
     let expected = "mesh24: set-tx-power 12 dBm: recorded-differs (15 dBm)\n\
                     mesh5: nothing to do: runs\n";
+    let again = "mesh24: set-tx-power 12 dBm: not-set\n\
+                 mesh5: nothing to do: runs\n";
     observes(
         &core.handle(Input::Event(EventSource::Nl80211), t0),
         Wake::Event(EventSource::Nl80211),
@@ -560,9 +567,9 @@ fn a_failed_set_tx_power_on_a_running_band_is_not_recorded_and_the_next_wake_up_
         core.status().bands[Band::Mesh24].applied,
         Applied::Started {
             plan: (),
-            tx_power: StartedLevel::Known(KnownLevel::Set(TxLevel::from_dbm(15)))
+            tx_power: StartedLevel::Known(KnownLevel::AtMost(TxLevel::from_dbm(15)))
         },
-        "the level radiod set, not the one that failed"
+        "a bound at the level radiod set, above the one that failed, never that one as set"
     );
 
     observes(
@@ -570,7 +577,7 @@ fn a_failed_set_tx_power_on_a_running_band_is_not_recorded_and_the_next_wake_up_
         Wake::Event(EventSource::Nl80211),
     );
     let step = core.handle(Input::Observed(read.into()), t0);
-    assert_eq!(run_of(step).to_string(), expected);
+    assert_eq!(run_of(step).to_string(), again);
 }
 
 #[rstest]

@@ -368,8 +368,9 @@ impl KnownLevel {
     }
 }
 
-/// Why radiod cannot know the TX power in force on a band it adopted, while its shell keeps bounds
-/// (ADR-226 item 6). The text form is its label.
+/// Why radiod cannot know the TX power in force on a band: one it adopted while its shell keeps
+/// bounds (ADR-226 item 6), or one whose estimated level a set that did not report done may have
+/// changed (ADR-227). The text form is its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,6 +382,10 @@ pub enum LevelUnknown {
     /// The shell could not read its bounds.
     #[strum(to_string = "unreadable")]
     Unreadable,
+    /// A set on a band whose level radiod only estimated did not report done: it may have applied,
+    /// and the estimate bounds nothing (ADR-227).
+    #[strum(to_string = "set-failed")]
+    SetFailed,
 }
 
 impl TextForm for LevelUnknown {
@@ -397,9 +402,9 @@ pub enum StartedLevel {
     /// It knows this of it.
     Known(KnownLevel),
     /// It cannot know it: an adoption while the shell keeps bounds, with none for the band's
-    /// interface, or none readable (ADR-226 item 6). While its link is unread and its unit may
-    /// run, the band is stopped; once the link is read, the formula's level is set, as for a
-    /// bound.
+    /// interface, or none readable (ADR-226 item 6), or a set that did not report done on an
+    /// estimated level (ADR-227). While its link is unread and its unit may run, the band is
+    /// stopped; once the link is read, the formula's level is set, as for a bound.
     Unknown(LevelUnknown),
 }
 
@@ -487,6 +492,32 @@ impl<P> Applied<P> {
         }
     }
 
+    /// The record after a set of `level` on the band's interface did not report done, with the
+    /// level read back before it, `read`, if its reason has one (ADR-227): the set may have
+    /// applied, as no failure tells a timeout from a refusal (ADR-192). An exact level or a bound
+    /// becomes a bound at the highest of it, `read` and `level`; an estimate becomes unknown, as
+    /// it bounds nothing; an unknown level stays unknown; radiod's own interface with no level
+    /// yet is bounded at `level` and `read`. A band radiod stopped has no level.
+    fn with_failed_tx_power(self, level: TxLevel, read: Option<TxLevel>) -> Self {
+        let bound = |old: Option<TxLevel>| {
+            KnownLevel::AtMost([old, read].into_iter().flatten().fold(level, Ord::max))
+        };
+        match self {
+            Self::Started { plan, tx_power } => Self::Started {
+                plan,
+                tx_power: match tx_power {
+                    StartedLevel::Known(known) => StartedLevel::Known(bound(Some(known.ceiling()))),
+                    StartedLevel::Estimated => StartedLevel::Unknown(LevelUnknown::SetFailed),
+                    StartedLevel::Unknown(why) => StartedLevel::Unknown(why),
+                },
+            },
+            Self::InterfaceCreated { tx_power } => Self::InterfaceCreated {
+                tx_power: Some(bound(tx_power.map(KnownLevel::ceiling))),
+            },
+            Self::Stopped => Self::Stopped,
+        }
+    }
+
     /// The record with the TX power set to `level` on the band's interface, a set that reported
     /// done, which a band radiod stopped has none of.
     fn with_tx_power(self, level: TxLevel) -> Self {
@@ -508,7 +539,8 @@ impl<P> Applied<P> {
 /// level. If the start does not report done, the set did, so the record keeps its level as the
 /// interface's, in force for the TX-power stop (ADR-225 item 3): a start that timed out may have
 /// come up all the same (ADR-192). It never lets a start skip its set: a band is set its level
-/// again before every start (ADR-193 item 2).
+/// again before every start (ADR-193 item 2). A TX power set that did not report done may have
+/// applied too, so its level bounds the one in force (ADR-227).
 enum Recording<P> {
     /// What radiod applied.
     Applied(Applied<P>),
@@ -570,6 +602,44 @@ impl<P> Recording<P> {
         }
     }
 
+    /// The record after `action`, the one that failed after the run's others (ADR-227). A TX power
+    /// set that did not report done may have applied, so its level bounds the one in force
+    /// ([`Applied::with_failed_tx_power`]); any other failed action leaves no record, as before.
+    fn after_failed(self, action: &BandAction<()>) -> Self {
+        match action {
+            BandAction::SetTxPower {
+                power,
+                interface: _,
+                reason,
+            } => {
+                let read = match *reason {
+                    TxPowerReason::ReadBack(read) => Some(read),
+                    TxPowerReason::BeforeStart
+                    | TxPowerReason::NotSet
+                    | TxPowerReason::Recorded(_) => None,
+                };
+                Self::Applied(self.into_record().with_failed_tx_power(power.level(), read))
+            }
+            BandAction::Stop { reason: _ }
+            | BandAction::SetRegdomain {
+                regdomain: _,
+                reason: _,
+            }
+            | BandAction::SetCoverageClass {
+                class: _,
+                reason: _,
+            }
+            | BandAction::CreateInterface { reason: _ }
+            | BandAction::Ipv6Off { reason: _ }
+            | BandAction::Start {
+                plan: (),
+                ipv6_off: _,
+                reason: _,
+            }
+            | BandAction::SetMeshNolearn { reason: _ } => self,
+        }
+    }
+
     /// The record once the run's actions are in. A level set for a start that did not report done
     /// is the interface's: the set reported done, whether the start came up or not.
     fn into_record(self) -> Applied<P> {
@@ -609,13 +679,22 @@ impl<P> ObservedBand<P> {
         &self.applied
     }
 
-    /// Records the actions that ran, in their order.
-    fn record(&mut self, done: impl IntoIterator<Item = BandAction<P>>) {
+    /// Records the actions that ran, in their order, and the one that failed after them, if one
+    /// did (ADR-227).
+    fn record(
+        &mut self,
+        done: impl IntoIterator<Item = BandAction<P>>,
+        failed: Option<&BandAction<()>>,
+    ) {
         let record = std::mem::replace(&mut self.applied, Applied::Stopped);
-        self.applied = done
+        let recording = done
             .into_iter()
-            .fold(Recording::Applied(record), Recording::after)
-            .into_record();
+            .fold(Recording::Applied(record), Recording::after);
+        self.applied = match failed {
+            Some(action) => recording.after_failed(action),
+            None => recording,
+        }
+        .into_record();
     }
 
     /// Records a band the shell adopted as radiod's record would be after starting it itself
@@ -869,10 +948,12 @@ impl Observed {
     pub(crate) fn record(
         &mut self,
         mesh24: impl IntoIterator<Item = BandAction<Mesh24Plan>>,
+        mesh24_failed: Option<&BandAction<()>>,
         mesh5: impl IntoIterator<Item = BandAction<Mesh5Plan>>,
+        mesh5_failed: Option<&BandAction<()>>,
     ) {
-        self.mesh24.record(mesh24);
-        self.mesh5.record(mesh5);
+        self.mesh24.record(mesh24, mesh24_failed);
+        self.mesh5.record(mesh5, mesh5_failed);
     }
 }
 
