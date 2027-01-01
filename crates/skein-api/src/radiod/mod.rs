@@ -36,9 +36,10 @@ use skein_common::error::ErrorChain;
 use skein_common::name::UnknownName;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Band, Mounting, PerBand, ProfileName};
+pub use skein_config::RevisionError;
 use skein_config::{
     self as config, BandVerdict, CheckId, ConfigError, ConfigErrorKind, DownReasonKind,
-    MissingItemKind, NodeConfig, PlanMesh, RevisionError,
+    MissingItemKind, NodeConfig, PlanMesh,
 };
 use skein_http::{Precondition, StrongETag};
 use skein_radio_core::{
@@ -348,9 +349,16 @@ impl From<&ConfigError> for ConfigProblem {
 /// on the wire its 64 lowercase hex digits and nothing else (#844, 07 §7.6). Every revision is a
 /// strong entity tag's opaque-tag, converted here alone (ADR-222): `From<&Revision> for
 /// StrongETag` and `TryFrom<&StrongETag>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Revision(skein_config::Revision);
+
+impl fmt::Debug for Revision {
+    /// skein-config's, `Revision(<hex>)`: the body's revision is the validator's.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 impl FromStr for Revision {
     type Err = RevisionError;

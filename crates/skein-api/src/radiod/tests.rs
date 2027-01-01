@@ -274,6 +274,15 @@ fn a_sha_256_digest_in_lowercase_hex_is_a_revision() {
 
 /// A body refuses a revision that is not a digest in lowercase hex (skein-config's `FromStr`).
 #[test]
+fn a_revisions_debug_is_the_validators() {
+    let revision = Revision::from(skein_config::Revision::of(b""));
+    assert_eq!(
+        format!("{revision:?}"),
+        "Revision(e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855)"
+    );
+}
+
+#[test]
 fn a_body_with_a_revision_other_than_a_digest_is_refused() {
     let short = serde_json::from_value::<Revision>(json!("9f86d081884c7d65"));
     assert!(short.is_err(), "{short:?}");
@@ -647,10 +656,10 @@ fn an_outcome_its_cores_steps_contradict_is_no_last_plan(
 }
 
 proptest! {
-    /// The validator's revision of any `node.toml` is a revision the checked constructor takes too:
+    /// The validator's revision of any `node.toml` reads back from its text, as a client sends it:
     /// the conversion never makes one a client would refuse.
     #[test]
-    fn the_validators_revision_of_any_file_is_an_opaque_tag(bytes: Vec<u8>) {
+    fn every_validators_revision_reads_back_from_its_text(bytes: Vec<u8>) {
         let revision = Revision::from(skein_config::Revision::of(&bytes));
         prop_assert_eq!(Revision::try_from(revision.to_string()), Ok(revision));
     }
