@@ -19,7 +19,8 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
 - No clock read but tokio's, which paused tests control; no environment read but `sd-notify`'s, behind the
   `Notifier` port and `WatchdogTimeout::from_env`.
 - No detached task (ADR-157 item 4): a `Task` dropped requests its work's stop, and a `Supervisor` dropped aborts its
-  tasks; no `TaskTracker`, which reports no end.
+  tasks (tokio-util's `JoinMap`, keyed by the tasks' names, ADR-219); no `TaskTracker`, which reports no end. Two
+  tasks of one name on a supervisor are a bug: `spawn` panics.
 - No `tokio-util` type in its API: the stop is `Stop`, which a work can only wait for.
 - No global subscriber or panic hook but the ones `run` sets, once, for a binary's `main` (`obs-library-facade`).
 

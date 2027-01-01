@@ -4,7 +4,6 @@
 //! [`Supervisor`]: a daemon's long-lived tasks, every one of which runs until the stop; the end of
 //! one before it is the daemon's failure (ADR-206).
 
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::{self, Future};
 use std::marker::PhantomData;
@@ -15,8 +14,9 @@ use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
-use tokio::task::{Id, JoinError, JoinSet};
+use tokio::task::JoinError;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::JoinMap;
 use tracing::Instrument as _;
 
 use crate::Stop;
@@ -30,12 +30,12 @@ type TaskError = Arc<dyn Error + Send + Sync + 'static>;
 /// supervisor: each runs until the stop, and an end before it, an error or a panic is the daemon's
 /// failure, which [`ended`](Self::ended) reports with the task's name. The first failure stays
 /// reported: every later ask returns it at once, so a daemon that missed it cannot ping again. On
-/// tokio's `JoinSet`, which reports each end with its task and aborts what still runs when dropped,
-/// so no task outlives its supervisor (ADR-157 item 4); no `TaskTracker`, which reports no end.
+/// tokio-util's `JoinMap` keyed by the tasks' names (ADR-219), which reports each end with its
+/// name and, a `JoinSet` underneath, aborts what still runs when dropped, so no task outlives its
+/// supervisor (ADR-157 item 4); no `TaskTracker`, which reports no end.
 #[derive(Debug)]
 pub struct Supervisor {
-    tasks: JoinSet<Result<(), TaskError>>,
-    names: BTreeMap<Id, TaskName>,
+    tasks: JoinMap<TaskName, Result<(), TaskError>>,
     stop: CancellationToken,
     /// The first failure, once seen: the end every later ask returns.
     failed: Option<TaskEnd>,
@@ -46,8 +46,7 @@ impl Supervisor {
     /// makes.
     pub(crate) fn new() -> Self {
         Self {
-            tasks: JoinSet::new(),
-            names: BTreeMap::new(),
+            tasks: JoinMap::new(),
             stop: CancellationToken::new(),
             failed: None,
         }
@@ -62,17 +61,23 @@ impl Supervisor {
     /// Runs `task` on this runtime until the stop, in its span (`task{name=…}`).
     ///
     /// # Panics
-    /// Outside a tokio runtime, as `tokio::spawn` does.
+    /// Outside a tokio runtime, as `tokio::spawn` does; and if a task of this name is on the
+    /// supervisor already, running or ended but not yet reported: `JoinMap::spawn` would abort it
+    /// without a report, and two tasks of one name are a daemon's bug.
+    #[track_caller]
     pub fn spawn<F, Fut, E>(&mut self, name: TaskName, task: F)
     where
         F: FnOnce(Stop) -> Fut,
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: Error + Send + Sync + 'static,
     {
+        assert!(
+            !self.tasks.contains_key(&name),
+            "a task named {name} is on the supervisor already"
+        );
         let work = task(self.stop());
         let shared = async move { work.await.map_err(|error| -> TaskError { Arc::new(error) }) };
-        let id = self.tasks.spawn(shared.instrument(name.span())).id();
-        self.names.insert(id, name);
+        self.tasks.spawn(name, shared.instrument(name.span()));
     }
 
     /// The first end of a task that is a failure: any end before the stop, an error or a panic.
@@ -83,10 +88,10 @@ impl Supervisor {
             return end.clone();
         }
         loop {
-            let Some(joined) = self.tasks.join_next_with_id().await else {
+            let Some((task, joined)) = self.tasks.join_next().await else {
                 return future::pending().await;
             };
-            if let Some(end) = self.end_of(joined) {
+            if let Some(end) = self.end_of(task, joined) {
                 return self.failed.insert(end).clone();
             }
         }
@@ -98,8 +103,8 @@ impl Supervisor {
         if let Some(end) = &self.failed {
             return Err(end.clone());
         }
-        while let Some(joined) = self.tasks.try_join_next_with_id() {
-            if let Some(end) = self.end_of(joined) {
+        while let Some((task, joined)) = self.tasks.try_join_next() {
+            if let Some(end) = self.end_of(task, joined) {
                 return Err(self.failed.insert(end).clone());
             }
         }
@@ -112,41 +117,26 @@ impl Supervisor {
     pub async fn shut_down(mut self) -> Drained {
         self.stop.cancel();
         let mut failed = Vec::new();
-        while let Some(joined) = self.tasks.join_next_with_id().await {
-            failed.extend(self.end_of(joined));
+        while let Some((task, joined)) = self.tasks.join_next().await {
+            failed.extend(self.end_of(task, joined));
         }
         NonEmpty::try_from_vec(failed).map_or(Drained::Clean, Drained::Failed)
     }
 
-    /// What the end `joined` of a task is: a failure, or nothing for a task that returned after
+    /// What the end `joined` of `task` is: a failure, or nothing for a task that returned after
     /// the stop.
     fn end_of(
-        &mut self,
-        joined: Result<(Id, Result<(), TaskError>), JoinError>,
+        &self,
+        task: TaskName,
+        joined: Result<Result<(), TaskError>, JoinError>,
     ) -> Option<TaskEnd> {
-        let (id, end) = match joined {
-            Ok((id, returned)) => (id, Ended::Returned(returned)),
-            Err(error) => (error.id(), Ended::of(Err(error))),
-        };
-        let task = self.name_of(id);
-        match end {
+        match Ended::of(joined) {
             Ended::Returned(Ok(())) if self.stop.is_cancelled() => None,
             Ended::Returned(Ok(())) => Some(TaskEnd::Returned { task }),
             Ended::Returned(Err(error)) => Some(TaskEnd::Failed { task, error }),
             Ended::Panicked(message) => Some(TaskEnd::Panicked { task, message }),
             Ended::Aborted => Some(TaskEnd::Aborted { task }),
         }
-    }
-
-    /// The name of task `id`, which ended.
-    #[expect(
-        clippy::expect_used,
-        reason = "spawn records every task's name before the set can report its end"
-    )]
-    fn name_of(&mut self, id: Id) -> TaskName {
-        self.names
-            .remove(&id)
-            .expect("a task the supervisor spawned")
     }
 }
 
