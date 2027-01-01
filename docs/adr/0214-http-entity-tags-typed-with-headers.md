@@ -1,4 +1,4 @@
-# ADR-214 HTTP entity tags are typed values of hyperium's `headers` crate
+# ADR-214 HTTP entity tags are typed values of hyperium's `headers` crate **[Amended by ADR-221: items 2–4, skein-http's `StrongETag` and `Precondition` over `headers`]**
 
 - **Status:** Accepted
 - **Date:** 2027-01-01
@@ -16,7 +16,7 @@ conditional request fields.
 2. **Comparison as RFC 9110 says:** `If-Match` compares strongly (§13.1.1, `IfMatch::precondition_passes`),
    `If-None-Match` weakly (§13.1.2, `IfNoneMatch::precondition_passes`), and `*` is `any()`. radiod's revision is a
    strong tag (ADR-182 item 4).
-3. **skein-api's `EntityTag` converts to and from `headers::ETag`:** a `Revision` becomes a strong tag, and a tag
+3. **skein-api's `Revision` converts to and from `headers::ETag`:** a `Revision` becomes a strong tag, and a tag
    becomes a `Revision` only when it is strong; a weak tag is refused with its reason. The conversions are skein-api's,
    so its dependency list gains `headers` (`checks.crate-deps`); it still has no async runtime and no I/O crate.
 4. **`headers = "0.4.2"`** in `[workspace.dependencies]`, with no features (its only one is `nightly`). Its types stay
@@ -27,15 +27,21 @@ conditional request fields.
 
 ## Why
 - **The fields have a grammar with traps:** a quoted opaque tag, a `W/` weakness prefix, lists and `*` in the
-  conditional fields, and two comparison functions (RFC 9110 §8.8.3, §13.1.1–§13.1.2). headers implements and tests
-  them: strong equality requires neither tag weak, weak equality compares the opaque tags alone
-  (`src/util/entity.rs:68-85`, tests in `src/common/etag.rs`, `if_match.rs` and `if_none_match.rs`).
-- **Invalid states unrepresentable:** a field value that is not an entity tag never becomes one, and a weak tag cannot
-  pass a strong comparison.
+  conditional fields, and two comparison functions (RFC 9110 §8.8.3, §13.1.1–§13.1.2). headers implements the
+  encoding and both comparisons: strong equality requires neither tag weak, weak equality compares the opaque tags
+  alone (`src/util/entity.rs:68-85`). Its tests are in that file's `mod tests` and in `src/common/if_match.rs` and
+  `if_none_match.rs`; those of `src/common/etag.rs` are commented out.
+- **Invalid states unrepresentable, with a type of our own on top:** headers alone lets a value that is not a strict
+  entity tag through (*Correctness*, below), so ADR-221 puts skein-http's `StrongETag` and `Precondition` over it.
 - **Vetting** (ADR-081 item 2; crates.io, the source and a scratch workspace on main and on PR #829, 2027-01-01):
   - **Fit:** `ETag` parses with `FromStr` and tells weak from strong (`is_weak`); `IfMatch` and `IfNoneMatch` give
     `precondition_passes(&ETag)` and `any()`; `HeaderMapExt` reads and writes them on a server's request and a
-    client's response alike.
+    client's response alike. `ETag` has no accessor for its opaque tag (`EntityTag::tag` is crate-private,
+    `src/util/entity.rs:50-61`), so a tag reads back into a `Revision` only through its encoded field.
+  - **Correctness** (the strict review of #885): `ETag` refuses only `"` in the opaque tag (`:210-221`), so it accepts
+    SP and HTAB in release builds and panics on them in debug builds (`debug_assert!`, `:217`); `If-Match` and
+    `If-None-Match` keep any comma-separated text (`:250-260`), so `If-Match: junk` decodes. ADR-221 checks both
+    itself; #909 reports them upstream.
   - **Guarantees:** the 0.4 line since 0.4.0 (2023-11-24), 0.4.2 on 2026-09-24; semver; minimum Rust 1.57.
   - **Our rules:** no async code and no I/O; its types stay behind our boundary.
   - **Health:** hyperium's, published by hyper's maintainer; MIT; 199 M downloads; `cargo deny check licenses sources
@@ -56,14 +62,14 @@ conditional request fields.
   (ADR-081 item 1), with the weakness prefix, lists and both comparisons to get right.
 - **axum-extra's `TypedHeader`:** another crate around the same `headers`, for the server only; `HeaderMapExt` serves
   the server and the client.
-- **Strings, as `EntityTag`'s `Display` writes today:** every client parses `ETag` by hand, and a weak tag can pass as
-  strong.
+- **Strings, as skein-api's `EntityTag` display helper wrote them** (removed by #885): every client parses `ETag` by
+  hand, and a weak tag can pass as strong.
 - **Waiting for headers to take sha1 0.11:** it would hold S3.01l and S3.01w; the skips go with the update.
 
 ## Consequences
 - `[workspace.dependencies]`: `headers`; `deny.toml`: item 5's four skips, in the PR that adds the crate; #847 tracks
   their removal.
-- skein-api: `headers` on its list (`nix/rust.nix`); `EntityTag` to and from `headers::ETag`, tested with a strong tag
+- skein-api: `headers` on its list (`nix/rust.nix`); `Revision` to and from `headers::ETag`, tested with a strong tag
   and a refused weak one.
 - skein-runtime (S3.01l, #658): `headers` on its list; the client hands back a reply's `ETag` as `headers::ETag`, not
   as text.
