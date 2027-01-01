@@ -1,0 +1,9 @@
+---
+source: crates/skein-runtime/src/retry/tests.rs
+expression: opening
+---
+open failure | idempotent | plain POST
+socket-missing | again (no-listener) | again (no-listener)
+connection-refused | again (no-listener) | again (no-listener)
+socket-busy | again (unserved) | never (plain-post)
+connect | never (final) | never (final)
