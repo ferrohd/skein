@@ -79,5 +79,8 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   starts every running band again (05 §5.3, ADR-115's follow-up).
 - Readings are compared exactly, in their units' own rounding (ADR-183 item 5).
 - Every action's reason, a settled band's reason and every outcome has a `kind()` whose text form round-trips in a
-  test.
+  test. Every label enum (each with a `TextForm` impl: the reasons' and the actions' kinds, `PlanChange`,
+  `OutcomeKind`, the wake-ups, the unit readings, `Adoption`, `LevelUnknown`) meets skein-common's `Kind` contract,
+  pinned beside its impl with `const _: () = is_kind::<…>();` (ADR-216): none is an error's kind, so no `HasKind`
+  names it.
 - The periodic full observe (`PERIODIC_OBSERVE`, ADR-183 item 4) is the core's one deadline until DFS (S3.06).

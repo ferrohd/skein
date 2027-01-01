@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use skein_common::error::is_kind;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{CoverageClass, Regdomain, TxLevel};
@@ -21,7 +22,7 @@ use crate::observed::{LevelUnknown, MayRun};
 /// request are not among them: they only change the TX power. The text form names the part.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PlanChange {
     /// The node ID, and with it the band's MAC (04 §9).
     #[strum(to_string = "node-id")]
@@ -43,6 +44,8 @@ pub enum PlanChange {
 impl TextForm for PlanChange {
     const WHAT: &'static str = "plan change";
 }
+
+const _: () = is_kind::<PlanChange>();
 
 /// The parts in which a band's desired plan differs from the one it started with: at least one,
 /// each once, in [`PlanChange::VARIANTS`] order.
@@ -86,7 +89,7 @@ impl fmt::Display for Changes {
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(StopReasonKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`StopReason`]. The text form is its label."
 )]
@@ -186,6 +189,8 @@ impl TextForm for StopReasonKind {
     const WHAT: &'static str = "stop reason";
 }
 
+const _: () = is_kind::<StopReasonKind>();
+
 impl fmt::Display for StopReason {
     /// Its label, with the down reason's label or the changed parts.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -206,7 +211,7 @@ impl fmt::Display for StopReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(CreateInterfaceReasonKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`CreateInterfaceReason`]. The text form is its label."
 )]
@@ -239,6 +244,8 @@ impl TextForm for CreateInterfaceReasonKind {
     const WHAT: &'static str = "create-interface reason";
 }
 
+const _: () = is_kind::<CreateInterfaceReasonKind>();
+
 impl fmt::Display for CreateInterfaceReason {
     /// Its label.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -252,7 +259,7 @@ impl fmt::Display for CreateInterfaceReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(Ipv6OffReasonKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of an [`Ipv6OffReason`]. The text form is its label."
 )]
@@ -280,6 +287,8 @@ impl TextForm for Ipv6OffReasonKind {
     const WHAT: &'static str = "IPv6-off reason";
 }
 
+const _: () = is_kind::<Ipv6OffReasonKind>();
+
 impl fmt::Display for Ipv6OffReason {
     /// Its label.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -291,7 +300,7 @@ impl fmt::Display for Ipv6OffReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(CoverageClassReasonKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`CoverageClassReason`]. The text form is its label."
 )]
@@ -313,6 +322,8 @@ impl TextForm for CoverageClassReasonKind {
     const WHAT: &'static str = "coverage-class reason";
 }
 
+const _: () = is_kind::<CoverageClassReasonKind>();
+
 impl fmt::Display for CoverageClassReason {
     /// Its label, with the class read back.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -328,7 +339,7 @@ impl fmt::Display for CoverageClassReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(MeshNolearnReasonKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`MeshNolearnReason`]. The text form is its label."
 )]
@@ -350,6 +361,8 @@ impl TextForm for MeshNolearnReasonKind {
     const WHAT: &'static str = "mesh-nolearn reason";
 }
 
+const _: () = is_kind::<MeshNolearnReasonKind>();
+
 impl fmt::Display for MeshNolearnReason {
     /// Its label.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -362,7 +375,7 @@ impl fmt::Display for MeshNolearnReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(StartReasonKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`StartReason`]. The text form is its label."
 )]
@@ -391,6 +404,8 @@ impl TextForm for StartReasonKind {
     const WHAT: &'static str = "start reason";
 }
 
+const _: () = is_kind::<StartReasonKind>();
+
 impl fmt::Display for StartReason {
     /// Its label.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -402,7 +417,7 @@ impl fmt::Display for StartReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(TxPowerReasonKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`TxPowerReason`]. The text form is its label."
 )]
@@ -441,6 +456,8 @@ impl TextForm for TxPowerReasonKind {
     const WHAT: &'static str = "TX power reason";
 }
 
+const _: () = is_kind::<TxPowerReasonKind>();
+
 impl fmt::Display for TxPowerReason {
     /// Its label, with the level it differs from.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -456,7 +473,7 @@ impl fmt::Display for TxPowerReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(RegdomainReasonKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`RegdomainReason`]. The text form is its label."
 )]
@@ -478,6 +495,8 @@ impl TextForm for RegdomainReasonKind {
     const WHAT: &'static str = "regdomain reason";
 }
 
+const _: () = is_kind::<RegdomainReasonKind>();
+
 impl fmt::Display for RegdomainReason {
     /// Its label, with the regdomain read back.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -492,7 +511,7 @@ impl fmt::Display for RegdomainReason {
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(SettledKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     doc = "The kind of a [`Settled`]. The text form is its label."
 )]
@@ -524,6 +543,8 @@ impl Settled {
 impl TextForm for SettledKind {
     const WHAT: &'static str = "settled reason";
 }
+
+const _: () = is_kind::<SettledKind>();
 
 impl fmt::Display for Settled {
     /// Its label, with the down reason's label.
