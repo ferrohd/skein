@@ -31,6 +31,6 @@ and plots. The root `AGENTS.md` applies; this file adds to it.
   round-trips in a test (`assert_text_forms`). A text form that carries a value or joins others (e.g. `Aggregation`'s
   `p(N)`, `Percentile`, `Threshold`, `Bound`, `MetricKind`) writes `Display` and `FromStr` by hand, with a round-trip
   test; some labels are still written by hand until #890 derives them (e.g. `Verdict`'s, `CompareVerdict`'s,
-  `Method`'s and the sessions' `outcome`). An error that reaches logs or metrics has a `…Kind` enum (ADR-216).
+  `Method`'s and the sessions' `outcome`). An error that reaches logs or metrics has a `…Kind` enum, its `HasKind::Kind` (ADR-216).
 - **Tests:** other crates' tests build this crate's values with `testing` and take the example scenarios from
   `examples`, both behind `test-util`.

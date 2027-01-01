@@ -20,6 +20,7 @@
 use std::time::Duration;
 
 use futures::TryStreamExt as _;
+use skein_common::error::HasKind;
 use skein_common::identity::MacAddress;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{
@@ -416,10 +417,10 @@ impl TextForm for StationErrorKind {
     const WHAT: &'static str = "station error kind";
 }
 
-impl StationError {
-    /// Its kind, its label in logs and metrics: its discriminant.
-    #[must_use]
-    pub fn kind(&self) -> StationErrorKind {
+impl HasKind for StationError {
+    type Kind = StationErrorKind;
+
+    fn kind(&self) -> StationErrorKind {
         self.into()
     }
 }

@@ -39,6 +39,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use skein_common::error::HasKind;
 use skein_common::identity::NodeId;
 use skein_common::radio::{Khz, TxLevel};
 use skein_systemd::SystemdError;

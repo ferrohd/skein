@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rstest::rstest;
+use skein_common::error::HasKind;
 use skein_common::radio::{Band, Mounting};
 use skein_common::testing::node_id;
 use skein_common::units::Dbm;

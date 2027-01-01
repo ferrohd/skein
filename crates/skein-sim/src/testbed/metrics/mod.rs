@@ -22,6 +22,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use futures::future::join_all;
+use skein_common::error::HasKind;
 use skein_common::identity::NodeId;
 use thiserror::Error;
 use tokio::time::Instant;

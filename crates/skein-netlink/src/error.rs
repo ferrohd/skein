@@ -12,6 +12,7 @@ use std::io;
 use genetlink::GenetlinkError;
 use netlink_packet_core::ErrorMessage;
 use nix::errno::Errno;
+use skein_common::error::HasKind;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -101,13 +102,15 @@ enum Exchange {
     Rtnetlink(#[source] rtnetlink::Error),
 }
 
-impl NetlinkError {
-    /// Its kind, its label in logs and metrics: its discriminant.
-    #[must_use]
-    pub fn kind(&self) -> NetlinkErrorKind {
+impl HasKind for NetlinkError {
+    type Kind = NetlinkErrorKind;
+
+    fn kind(&self) -> NetlinkErrorKind {
         self.into()
     }
+}
 
+impl NetlinkError {
     /// The socket of `socket` whose system call failed with `error`.
     pub(crate) const fn socket(socket: NetlinkSocket, error: io::Error) -> Self {
         Self::Socket(SocketError(SocketCause::Io { socket, error }))
