@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A node's mesh interfaces and their stations from wl-nl80211's messages, checked once, here
-//! (checked against the kernel's replies recorded in the tests). wl-nl80211's attributes grow with
-//! the kernel's: each is taken with `if let`.
+//! (checked against the kernel's replies recorded in the tests); and the wiphys ([`Wiphy`],
+//! [`wiphy_dump`], [`move_wiphy`]). wl-nl80211's attributes grow with the kernel's and its enums
+//! are `#[non_exhaustive]`: a `match` takes the ones wanted, and its `_` arm leaves the others.
 //!
 //! - **Interfaces:** an interface counts if its name is a band's, as Skein names its mesh
 //!   interfaces (07, ADR-085); any other is left out.
@@ -88,12 +89,20 @@ pub struct Channel {
     pub center1: Option<Khz>,
 }
 
-/// A mesh station: a peer heard on an interface, as nl80211 reports it. A field the kernel left out
-/// is `None`; the counters are cumulative, as the kernel keeps them.
+/// A mesh station: a peer heard on an interface, as nl80211 reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Station {
     /// The peer's address on the band.
     pub address: MacAddress,
+    /// What the kernel reports of it.
+    pub info: StationInfo,
+}
+
+/// What the kernel reports of a station. The kernel puts each counter and measure only once it has
+/// one (`sinfo->filled`), so each may be `None`, and a station it has measured nothing of yet has
+/// them all `None`: the default. The counters are cumulative, as the kernel keeps them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StationInfo {
     /// The peer link's state.
     pub plink: Option<Plink>,
     /// The last frame's signal.
@@ -125,14 +134,15 @@ pub struct Station {
 /// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Exchange`] if
 /// wl-nl80211 could not send it or decode a reply.
 pub async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, NetlinkError> {
-    let replies: Vec<_> = handle
+    let messages: Vec<Nl80211Message> = handle
         .interface()
         .get(Vec::new())
         .execute()
         .await
+        .map_ok(|reply| reply.payload)
         .try_collect()
         .await?;
-    Ok(interfaces(replies.iter().map(|reply| &reply.payload)))
+    Ok(interfaces(&messages))
 }
 
 /// The station dump of `interface` over `handle`, which only [`StationDump::read`] reads.
@@ -145,16 +155,15 @@ pub async fn station_dump(
     handle: &Nl80211Handle,
     interface: Interface,
 ) -> Result<StationDump, NetlinkError> {
-    let replies: Vec<_> = handle
+    let messages = handle
         .station()
         .dump(interface.index().into())
         .execute()
         .await
+        .map_ok(|reply| reply.payload)
         .try_collect()
         .await?;
-    Ok(StationDump(
-        replies.into_iter().map(|reply| reply.payload).collect(),
-    ))
+    Ok(StationDump(messages))
 }
 
 /// Every entry of an interface's station dump ([`station_dump`]).
@@ -188,6 +197,10 @@ fn interfaces<'m>(replies: impl IntoIterator<Item = &'m Nl80211Message>) -> Vec<
 /// is left out as a width this code does not know is, its column empty (ADR-111 item 6). Such a
 /// frequency leaves out the interface, and with it its stations, and is logged: without it, the
 /// interface's row would say it is on no channel.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "wl-nl80211's attributes grow with the kernel's: a match takes the ones wanted"
+)]
 fn interface(reply: &Nl80211Message) -> Option<Interface> {
     let mut band = None;
     let mut index = None;
@@ -195,16 +208,13 @@ fn interface(reply: &Nl80211Message) -> Option<Interface> {
     let mut width = None;
     let mut center1 = None;
     for attribute in &reply.attributes {
-        if let Nl80211Attr::IfName(name) = attribute {
-            band = name.parse::<Band>().ok();
-        } else if let Nl80211Attr::IfIndex(i) = attribute {
-            index = IfIndex::try_from(*i).ok();
-        } else if let Nl80211Attr::WiphyFreq(mhz) = attribute {
-            frequency = Some(*mhz);
-        } else if let Nl80211Attr::ChannelWidth(w) = attribute {
-            width = self::width(*w);
-        } else if let Nl80211Attr::CenterFreq1(mhz) = attribute {
-            center1 = Khz::checked_from_mhz(*mhz);
+        match attribute {
+            Nl80211Attr::IfName(name) => band = name.parse::<Band>().ok(),
+            Nl80211Attr::IfIndex(i) => index = IfIndex::try_from(*i).ok(),
+            Nl80211Attr::WiphyFreq(mhz) => frequency = Some(*mhz),
+            Nl80211Attr::ChannelWidth(w) => width = self::width(*w),
+            Nl80211Attr::CenterFreq1(mhz) => center1 = Khz::checked_from_mhz(*mhz),
+            _ => {}
         }
     }
     let (band, index) = (band?, index?);
@@ -271,8 +281,11 @@ fn stations<'m>(
     replies.into_iter().map(station).collect()
 }
 
-/// The station of `reply`: its address and what the kernel reports of it. The kernel puts each
-/// counter and measure only once it has one (`sinfo->filled`), so each may be missing.
+/// The station of `reply`: its address and what the kernel reports of it.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "wl-nl80211's attributes grow with the kernel's: a match takes the ones wanted"
+)]
 fn station(reply: &Nl80211Message) -> Result<Station, StationError> {
     if reply.cmd != Nl80211Command::NewStation {
         return Err(StationError::Command(u8::from(reply.cmd)));
@@ -280,52 +293,49 @@ fn station(reply: &Nl80211Message) -> Result<Station, StationError> {
     let mut address = None;
     let mut info = None;
     for attribute in &reply.attributes {
-        if let Nl80211Attr::Mac(octets) = attribute {
-            address = Some(MacAddress::new(*octets));
-        } else if let Nl80211Attr::StaInfo(attributes) = attribute {
-            info = Some(attributes);
+        match attribute {
+            Nl80211Attr::Mac(octets) => address = Some(MacAddress::new(*octets)),
+            Nl80211Attr::StaInfo(attributes) => info = Some(attributes),
+            _ => {}
         }
     }
-    let mut station = Station {
+    Ok(Station {
         address: address.ok_or(StationError::NoAddress)?,
-        plink: None,
-        signal: None,
-        signal_avg: None,
-        expected_throughput: None,
-        tx_bitrate: None,
-        rx_bitrate: None,
-        inactive: None,
-        tx_packets: None,
-        tx_retries: None,
-        tx_failed: None,
-        rx_packets: None,
-    };
-    for attribute in info.ok_or(StationError::NoInfo)? {
-        if let Nl80211StaInfo::PeerLinkState(state) = attribute {
-            station.plink = Some(plink(*state).ok_or(StationError::Plink(u8::from(*state)))?);
-        } else if let Nl80211StaInfo::Signal(dbm) = attribute {
-            station.signal = Some(Signal::from_dbm(*dbm));
-        } else if let Nl80211StaInfo::SignalAvg(dbm) = attribute {
-            station.signal_avg = Some(Signal::from_dbm(*dbm));
-        } else if let Nl80211StaInfo::ExpectedThroughput(kbps) = attribute {
-            station.expected_throughput = Some(Throughput::from_kbps(*kbps));
-        } else if let Nl80211StaInfo::TxBitrate(rate) = attribute {
-            station.tx_bitrate = bitrate(rate);
-        } else if let Nl80211StaInfo::RxBitrate(rate) = attribute {
-            station.rx_bitrate = bitrate(rate);
-        } else if let Nl80211StaInfo::InactiveTime(ms) = attribute {
-            station.inactive = Some(Duration::from_millis(u64::from(*ms)));
-        } else if let Nl80211StaInfo::TxPackets(count) = attribute {
-            station.tx_packets = Some(*count);
-        } else if let Nl80211StaInfo::TxRetries(count) = attribute {
-            station.tx_retries = Some(*count);
-        } else if let Nl80211StaInfo::TxFailed(count) = attribute {
-            station.tx_failed = Some(*count);
-        } else if let Nl80211StaInfo::RxPackets(count) = attribute {
-            station.rx_packets = Some(*count);
+        info: station_info(info.ok_or(StationError::NoInfo)?)?,
+    })
+}
+
+/// What a station's information, `NL80211_ATTR_STA_INFO`'s `attributes`, reports of it: each
+/// counter and measure the kernel put, the others `None`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "wl-nl80211's attributes grow with the kernel's: a match takes the ones wanted"
+)]
+fn station_info(attributes: &[Nl80211StaInfo]) -> Result<StationInfo, StationError> {
+    let mut info = StationInfo::default();
+    for attribute in attributes {
+        match attribute {
+            Nl80211StaInfo::PeerLinkState(state) => {
+                info.plink = Some(plink(*state).ok_or(StationError::Plink(u8::from(*state)))?);
+            }
+            Nl80211StaInfo::Signal(dbm) => info.signal = Some(Signal::from_dbm(*dbm)),
+            Nl80211StaInfo::SignalAvg(dbm) => info.signal_avg = Some(Signal::from_dbm(*dbm)),
+            Nl80211StaInfo::ExpectedThroughput(kbps) => {
+                info.expected_throughput = Some(Throughput::from_kbps(*kbps));
+            }
+            Nl80211StaInfo::TxBitrate(rate) => info.tx_bitrate = bitrate(rate),
+            Nl80211StaInfo::RxBitrate(rate) => info.rx_bitrate = bitrate(rate),
+            Nl80211StaInfo::InactiveTime(ms) => {
+                info.inactive = Some(Duration::from_millis(u64::from(*ms)));
+            }
+            Nl80211StaInfo::TxPackets(count) => info.tx_packets = Some(*count),
+            Nl80211StaInfo::TxRetries(count) => info.tx_retries = Some(*count),
+            Nl80211StaInfo::TxFailed(count) => info.tx_failed = Some(*count),
+            Nl80211StaInfo::RxPackets(count) => info.rx_packets = Some(*count),
+            _ => {}
         }
     }
-    Ok(station)
+    Ok(info)
 }
 
 /// A peer link's state; `None` for one past the kernel's `enum nl80211_plink_state`.
@@ -345,13 +355,14 @@ const fn plink(state: Nl80211PeerLinkState) -> Option<Plink> {
 
 /// The rate of a rate's attributes. The kernel puts the 32-bit rate whenever it knows the rate, the
 /// 16-bit one only with it (`nl80211_put_sta_rate`).
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "wl-nl80211's attributes grow with the kernel's: a match takes the one wanted"
+)]
 fn bitrate(rate: &[Nl80211RateInfo]) -> Option<Bitrate> {
-    rate.iter().find_map(|attribute| {
-        if let Nl80211RateInfo::Bitrate32(rate) = attribute {
-            Some(Bitrate::from_100kbps(*rate))
-        } else {
-            None
-        }
+    rate.iter().find_map(|attribute| match attribute {
+        Nl80211RateInfo::Bitrate32(rate) => Some(Bitrate::from_100kbps(*rate)),
+        _ => None,
     })
 }
 

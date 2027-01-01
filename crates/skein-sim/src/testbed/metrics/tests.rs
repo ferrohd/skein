@@ -15,7 +15,7 @@ use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::fakes::Transcript;
 use skein_netlink::NetlinkError;
-use skein_netlink::nl80211::Channel;
+use skein_netlink::nl80211::{Channel, StationInfo};
 use skein_netlink::testing::interface;
 
 /// What a fake node reports, and how.
@@ -136,17 +136,19 @@ impl NodeState for FakeState {
         Ok(on
             .then(|| Station {
                 address: self.peer(MacRole::Mesh24),
-                plink: Some(Plink::Established),
-                signal: Some(Signal::from_dbm(-61)),
-                signal_avg: Some(Signal::from_dbm(-62)),
-                expected_throughput: Some(Throughput::from_kbps(52_000)),
-                tx_bitrate: Some(Bitrate::from_100kbps(1440)),
-                rx_bitrate: Some(Bitrate::from_100kbps(1300)),
-                inactive: Some(Duration::from_millis(40)),
-                tx_packets: Some(10),
-                tx_retries: Some(1),
-                tx_failed: Some(0),
-                rx_packets: Some(12),
+                info: StationInfo {
+                    plink: Some(Plink::Established),
+                    signal: Some(Signal::from_dbm(-61)),
+                    signal_avg: Some(Signal::from_dbm(-62)),
+                    expected_throughput: Some(Throughput::from_kbps(52_000)),
+                    tx_bitrate: Some(Bitrate::from_100kbps(1440)),
+                    rx_bitrate: Some(Bitrate::from_100kbps(1300)),
+                    inactive: Some(Duration::from_millis(40)),
+                    tx_packets: Some(10),
+                    tx_retries: Some(1),
+                    tx_failed: Some(0),
+                    rx_packets: Some(12),
+                },
             })
             .into_iter()
             .collect())

@@ -251,18 +251,20 @@ fn the_kernels_station_dump_gives_the_peer_and_what_the_kernel_measured() {
         stations([&entry]).expect("a station"),
         [Station {
             address: "02:73:00:04:00:24".parse().expect("a MAC"),
-            plink: Some(Plink::Established),
-            signal: Some(Signal::from_dbm(-68)),
-            signal_avg: Some(Signal::from_dbm(-68)),
-            expected_throughput: Some(Throughput::from_kbps(44_812)),
-            // 120.0 Mb/s (MCS 5, 40 MHz, short GI) and 36.0 Mb/s.
-            tx_bitrate: Some(Bitrate::from_100kbps(1200)),
-            rx_bitrate: Some(Bitrate::from_100kbps(360)),
-            inactive: Some(Duration::from_millis(91)),
-            tx_packets: Some(510),
-            tx_retries: Some(1087),
-            tx_failed: Some(69),
-            rx_packets: Some(2099),
+            info: StationInfo {
+                plink: Some(Plink::Established),
+                signal: Some(Signal::from_dbm(-68)),
+                signal_avg: Some(Signal::from_dbm(-68)),
+                expected_throughput: Some(Throughput::from_kbps(44_812)),
+                // 120.0 Mb/s (MCS 5, 40 MHz, short GI) and 36.0 Mb/s.
+                tx_bitrate: Some(Bitrate::from_100kbps(1200)),
+                rx_bitrate: Some(Bitrate::from_100kbps(360)),
+                inactive: Some(Duration::from_millis(91)),
+                tx_packets: Some(510),
+                tx_retries: Some(1087),
+                tx_failed: Some(69),
+                rx_packets: Some(2099),
+            },
         }]
     );
 }
@@ -283,17 +285,19 @@ fn a_station_the_kernel_has_measured_nothing_of_yet_has_its_address_alone() {
         stations([&fresh]).expect("a station"),
         [Station {
             address: MacAddress::new(ADDRESS),
-            plink: None,
-            signal: None,
-            signal_avg: None,
-            expected_throughput: None,
-            tx_bitrate: None,
-            rx_bitrate: None,
-            inactive: None,
-            tx_packets: None,
-            tx_retries: None,
-            tx_failed: None,
-            rx_packets: None,
+            info: StationInfo {
+                plink: None,
+                signal: None,
+                signal_avg: None,
+                expected_throughput: None,
+                tx_bitrate: None,
+                rx_bitrate: None,
+                inactive: None,
+                tx_packets: None,
+                tx_retries: None,
+                tx_failed: None,
+                rx_packets: None,
+            },
         }]
     );
 }
@@ -322,17 +326,19 @@ fn each_station_attribute_goes_to_its_own_field() {
         stations([&entry(Some(ADDRESS), Some(info))]).expect("a station"),
         [Station {
             address: MacAddress::new(ADDRESS),
-            plink: Some(Plink::OpenReceived),
-            signal: Some(Signal::from_dbm(-50)),
-            signal_avg: Some(Signal::from_dbm(-51)),
-            expected_throughput: Some(Throughput::from_kbps(18)),
-            tx_bitrate: Some(Bitrate::from_100kbps(12)),
-            rx_bitrate: Some(Bitrate::from_100kbps(17)),
-            inactive: Some(Duration::from_millis(11)),
-            tx_packets: Some(14),
-            tx_retries: Some(15),
-            tx_failed: Some(16),
-            rx_packets: Some(13),
+            info: StationInfo {
+                plink: Some(Plink::OpenReceived),
+                signal: Some(Signal::from_dbm(-50)),
+                signal_avg: Some(Signal::from_dbm(-51)),
+                expected_throughput: Some(Throughput::from_kbps(18)),
+                tx_bitrate: Some(Bitrate::from_100kbps(12)),
+                rx_bitrate: Some(Bitrate::from_100kbps(17)),
+                inactive: Some(Duration::from_millis(11)),
+                tx_packets: Some(14),
+                tx_retries: Some(15),
+                tx_failed: Some(16),
+                rx_packets: Some(13),
+            },
         }]
     );
 }
@@ -343,7 +349,7 @@ fn a_rate_without_its_32_bit_form_is_no_rate() {
         12,
     )])];
     let read = stations([&entry(Some(ADDRESS), Some(info))]).expect("a station");
-    assert_eq!(read[0].tx_bitrate, None);
+    assert_eq!(read[0].info.tx_bitrate, None);
 }
 
 #[rstest]
@@ -358,7 +364,7 @@ fn a_rate_without_its_32_bit_form_is_no_rate() {
 fn every_peer_link_state_of_the_kernels_enum_is_read(#[case] value: u8, #[case] expected: Plink) {
     let info = vec![Nl80211StaInfo::PeerLinkState(value.into())];
     let read = stations([&entry(Some(ADDRESS), Some(info))]).expect("a station");
-    assert_eq!(read[0].plink, Some(expected));
+    assert_eq!(read[0].info.plink, Some(expected));
 }
 
 #[test]

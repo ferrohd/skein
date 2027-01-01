@@ -252,7 +252,7 @@ impl Radios for Genl {
     type Created = NewRadio;
 
     async fn create(&self, radio: Radio) -> Result<NewRadio, RadioError> {
-        acknowledged(self.socket(radio.node())?, new_radio(radio)).await?;
+        acknowledged(&self.socket(radio.node())?, new_radio(radio)).await?;
         // The kernel names a radio whose name is taken `phy<N>` without an error, so the radio of
         // this name must be the one just made: it has this radio's address. It is still in
         // skein-sim's namespace, whose wiphys skein-sim's sysfs lists.
@@ -289,7 +289,7 @@ impl Radios for Genl {
     async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), RadioError> {
         let (radio, into) = radio.into_parts();
         let handle = self.socket(radio.radio.node())?;
-        move_wiphy(handle, radio.wiphy, into.as_fd()).await?;
+        move_wiphy(&handle, radio.wiphy, into.as_fd()).await?;
         Ok(())
     }
 

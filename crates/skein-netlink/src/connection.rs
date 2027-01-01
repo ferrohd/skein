@@ -20,6 +20,8 @@ use std::os::fd::{AsFd as _, OwnedFd};
 use genetlink::{GenetlinkHandle, RawGenlMessage};
 use rtnetlink::packet_route::RouteNetlinkMessage;
 use rtnetlink::proto::{self, NetlinkProtoError};
+use skein_common::name::{TextForm, UnknownName};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 // netlink-sys, the socket layer genetlink shares with rtnetlink, which re-exports it.
 use rtnetlink::sys::AsyncSocket as _;
 use tokio::runtime::Handle;
@@ -28,22 +30,21 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::NetlinkError;
 
-/// A netlink socket this crate opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
+/// A netlink socket this crate opens, as its errors and log name it.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetlinkSocket {
     /// Generic netlink, for hwsim and nl80211.
+    #[strum(to_string = "generic netlink")]
     Generic,
     /// rtnetlink, for links.
+    #[strum(to_string = "rtnetlink")]
     Route,
 }
 
-impl fmt::Display for NetlinkSocket {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Generic => "generic netlink",
-            Self::Route => "rtnetlink",
-        })
-    }
+impl TextForm for NetlinkSocket {
+    const WHAT: &'static str = "netlink socket";
 }
 
 /// A netlink protocol whose sockets this crate opens, named by the handle its requests go through:

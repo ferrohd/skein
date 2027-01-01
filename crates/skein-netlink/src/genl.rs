@@ -235,7 +235,7 @@ fn attributes_of(bytes: &[u8]) -> Result<Vec<DefaultNla>, DecodeError> {
 /// could not be sent or its acknowledgement received, and [`NetlinkError::NoReply`] if the kernel
 /// acknowledged nothing.
 pub async fn acknowledged<F: Family>(
-    handle: GenetlinkHandle,
+    handle: &GenetlinkHandle,
     request: Message<F>,
 ) -> Result<u32, NetlinkError> {
     let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));

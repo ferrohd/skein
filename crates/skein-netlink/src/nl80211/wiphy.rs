@@ -54,17 +54,16 @@ impl FromStr for Wiphy {
 /// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Exchange`] if
 /// wl-nl80211 could not send it or decode a reply.
 pub async fn wiphy_dump(handle: &Nl80211Handle, wiphy: Wiphy) -> Result<WiphyDump, NetlinkError> {
-    let replies: Vec<_> = handle
+    let messages = handle
         .wiphy()
         .get()
         .wiphy_index(wiphy.0)
         .execute()
         .await
+        .map_ok(|reply| reply.payload)
         .try_collect()
         .await?;
-    Ok(WiphyDump(
-        replies.into_iter().map(|reply| reply.payload).collect(),
-    ))
+    Ok(WiphyDump(messages))
 }
 
 /// Every message of a wiphy dump ([`wiphy_dump`]).
@@ -122,29 +121,26 @@ impl NoChannelMax {
 /// `NL80211_FREQUENCY_ATTR_MAX_TX_POWER`, rounded down to whole dBm, since the card allows no
 /// more. A split dump spreads a band's channels over several messages, so every message is
 /// searched.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "wl-nl80211's attributes grow with the kernel's: a match takes the one wanted"
+)]
 fn card_max<'m>(
     messages: impl IntoIterator<Item = &'m Nl80211Message>,
     frequency: Khz,
 ) -> Result<TxLevel, NoChannelMax> {
-    // wl-nl80211's enums grow with the kernel's attributes: `if let` takes the one wanted.
     messages
         .into_iter()
         .flat_map(|message| &message.attributes)
-        .filter_map(|attribute| {
-            if let Nl80211Attr::WiphyBands(bands) = attribute {
-                Some(bands)
-            } else {
-                None
-            }
+        .filter_map(|attribute| match attribute {
+            Nl80211Attr::WiphyBands(bands) => Some(bands),
+            _ => None,
         })
         .flatten()
         .flat_map(|band| &band.attributes)
-        .filter_map(|attribute| {
-            if let Nl80211BandAttr::Freqs(channels) = attribute {
-                Some(channels)
-            } else {
-                None
-            }
+        .filter_map(|attribute| match attribute {
+            Nl80211BandAttr::Freqs(channels) => Some(channels),
+            _ => None,
         })
         .flatten()
         .find(|channel| centre(channel) == Some(frequency))
@@ -154,14 +150,18 @@ fn card_max<'m>(
 
 /// A channel's centre: its MHz (`NL80211_FREQUENCY_ATTR_FREQ`) and its kHz offset (`_OFFSET`);
 /// none without its MHz, or past `u32` kHz.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "wl-nl80211's attributes grow with the kernel's: a match takes the ones wanted"
+)]
 fn centre(channel: &Nl80211Frequency) -> Option<Khz> {
     let mut mhz = None;
     let mut offset = 0;
     for attribute in &channel.attributes {
-        if let Nl80211FrequencyAttr::Freq(f) = attribute {
-            mhz = Some(*f);
-        } else if let Nl80211FrequencyAttr::Offset(khz) = attribute {
-            offset = *khz;
+        match attribute {
+            Nl80211FrequencyAttr::Freq(f) => mhz = Some(*f),
+            Nl80211FrequencyAttr::Offset(khz) => offset = *khz,
+            _ => {}
         }
     }
     mhz.and_then(Khz::checked_from_mhz)
@@ -170,6 +170,10 @@ fn centre(channel: &Nl80211Frequency) -> Option<Khz> {
 }
 
 /// What a channel allows: nothing if it is disabled or has no power, else its power in whole dBm.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "wl-nl80211's attributes grow with the kernel's: a match takes the one wanted"
+)]
 fn allowed(channel: &Nl80211Frequency) -> Result<TxLevel, NoChannelMax> {
     let disabled = channel
         .attributes
@@ -181,12 +185,9 @@ fn allowed(channel: &Nl80211Frequency) -> Result<TxLevel, NoChannelMax> {
     let mbm = channel
         .attributes
         .iter()
-        .find_map(|attribute| {
-            if let Nl80211FrequencyAttr::MaxTxPower(mbm) = attribute {
-                Some(*mbm)
-            } else {
-                None
-            }
+        .find_map(|attribute| match attribute {
+            Nl80211FrequencyAttr::MaxTxPower(mbm) => Some(*mbm),
+            _ => None,
         })
         .ok_or(NoChannelMax::NoPower)?;
     Ok(TxLevel::from_mbm_floor(mbm))
@@ -208,7 +209,7 @@ impl Family for Nl80211 {
 /// # Errors
 /// As [`acknowledged`]'s.
 pub async fn move_wiphy(
-    handle: GenetlinkHandle,
+    handle: &GenetlinkHandle,
     wiphy: Wiphy,
     netns: BorrowedFd<'_>,
 ) -> Result<(), NetlinkError> {
