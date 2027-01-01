@@ -10,10 +10,11 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Unexpected, Visitor};
 use skein_common::identity::NodeId;
+use skein_common::radio::groups::Talkgroup;
 
 use crate::scenario::targets::{NodeRef, Resolve, SenderRef, TargetProblem, member_of_table};
 use crate::scenario::values::{
-    DatagramSize, FlowName, IntOr, IntOrKeyword, ResponseSize, Talkgroup, TrafficKind, Transport,
+    DatagramSize, FlowName, IntOr, IntOrKeyword, ResponseSize, TrafficKind, Transport,
 };
 use crate::units::{PositiveSeconds, Rate, Seconds};
 

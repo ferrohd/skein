@@ -18,6 +18,8 @@ use std::ops::RangeInclusive;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::radio::nonzero_in;
+
 mod address;
 mod callsign;
 mod mac;
@@ -50,9 +52,9 @@ impl NodeId {
     /// The value `n`, if it is in range.
     #[must_use]
     pub const fn new(n: u8) -> Option<Self> {
-        match NonZeroU8::new(n) {
-            Some(id) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => Some(Self(id)),
-            _ => None,
+        match nonzero_in(n, &Self::RANGE) {
+            Some(id) => Some(Self(id)),
+            None => None,
         }
     }
 
@@ -74,9 +76,7 @@ impl TryFrom<i64> for NodeId {
     fn try_from(value: i64) -> Result<Self, Self::Error> {
         u8::try_from(value)
             .ok()
-            .filter(|n| Self::RANGE.contains(n))
-            .and_then(NonZeroU8::new)
-            .map(Self)
+            .and_then(Self::new)
             .ok_or(NodeIdError(value))
     }
 }

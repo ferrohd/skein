@@ -14,8 +14,8 @@
 //! power formula and the node configuration take its types, not it theirs.
 
 use std::fmt;
-use std::num::NonZeroU32;
-use std::ops::Index;
+use std::num::{NonZeroU8, NonZeroU32};
+use std::ops::{Index, RangeInclusive};
 
 use serde::Deserialize;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
@@ -33,6 +33,16 @@ pub use rate::{Bitrate, Throughput};
 
 /// Hundredths of a dBm (mBm) per dBm.
 const MBM_PER_DBM: u32 = 100;
+
+/// `n`, if `range` holds it: the one range check of skein-common's numbers in a range that leaves
+/// out 0 (the channels, [`Talkgroup`](groups::Talkgroup), [`NodeId`](crate::identity::NodeId)).
+pub(crate) const fn nonzero_in(n: u8, range: &RangeInclusive<u8>) -> Option<NonZeroU8> {
+    if n >= *range.start() && n <= *range.end() {
+        NonZeroU8::new(n)
+    } else {
+        None
+    }
+}
 
 /// A mesh band of the Wi-Fi card. The text form is the interface name, also the key in `node.toml`
 /// (`[radio.mesh24]`).

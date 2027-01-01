@@ -6,10 +6,9 @@
 use rstest::rstest;
 use skein_common::identity::MESH_BROADCAST;
 use skein_common::radio::groups::SA_GROUP;
-use skein_common::testing::{ms, node_id};
+use skein_common::testing::{ms, node_id, talkgroup as tg};
 
 use skein_sim_model::ids::FlowIndex;
-use skein_sim_model::testing;
 
 use super::*;
 
@@ -27,7 +26,7 @@ fn talkgroup_n_sends_rtp_to_port_40000_plus_2n_and_rtcp_to_the_next(
     #[case] rtp: SocketAddrV4,
     #[case] rtcp: SocketAddrV4,
 ) {
-    assert_eq!(talkgroup(testing::talkgroup(number)), (rtp, rtcp));
+    assert_eq!(talkgroup(tg(number)), (rtp, rtcp));
 }
 
 #[test]

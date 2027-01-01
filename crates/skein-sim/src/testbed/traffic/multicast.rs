@@ -38,8 +38,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
-use skein_common::radio::groups::{TALKGROUP_BASE_PORT, TALKGROUP_NETWORK};
-use skein_sim_model::scenario::Talkgroup;
+use skein_common::radio::groups::{Talkgroup, talkgroup_rtcp, talkgroup_rtp};
 use zerocopy::byteorder::network_endian::{U16, U32};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -188,15 +187,8 @@ const _: () = {
 };
 
 /// The RTP and RTCP groups and ports of `talkgroup` (04 §9).
-pub(super) fn talkgroup(talkgroup: Talkgroup) -> (SocketAddrV4, SocketAddrV4) {
-    let number = talkgroup.get();
-    let [a, b, c] = TALKGROUP_NETWORK;
-    let group = Ipv4Addr::new(a, b, c, number);
-    let rtp = TALKGROUP_BASE_PORT.saturating_add(u16::from(number).saturating_mul(2));
-    (
-        SocketAddrV4::new(group, rtp),
-        SocketAddrV4::new(group, rtp.saturating_add(1)),
-    )
+pub(super) const fn talkgroup(talkgroup: Talkgroup) -> (SocketAddrV4, SocketAddrV4) {
+    (talkgroup_rtp(talkgroup), talkgroup_rtcp(talkgroup))
 }
 
 /// How a flow's packets are marked.

@@ -83,8 +83,7 @@ pub use traffic::{
 pub use values::{
     DATAGRAM_HEADER_BYTES, DATAGRAM_MAX_BYTES, DatagramSize, DatagramSizeError, FlowName,
     FlowNameError, NodeCount, NodeCountError, PROBE_SIZE, ResponseSize, ResponseSizeError,
-    RouteFile, RouteFileError, ScenarioName, ScenarioNameError, Talkgroup, TalkgroupError,
-    TrafficKind,
+    RouteFile, RouteFileError, ScenarioName, ScenarioNameError, TrafficKind,
 };
 pub(crate) use values::{NAME_MAX_BYTES, Names, default_name, is_word_list};
 
