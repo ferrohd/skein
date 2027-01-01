@@ -22,6 +22,7 @@
 # (nix/flake/experiments.nix).
 {
   pkgs,
+  lib,
   skeinSim,
   simhostModule,
   nodeSystem,
@@ -29,7 +30,6 @@
   only ? null,
 }:
 let
-  inherit (pkgs) lib;
   # Probes from node 7's namespace: `ping -b` to the mesh subnet's broadcast address (04 §9), or a
   # ping to 224.0.0.1 out of br0; `count` of them, `interval` s apart, from `start` s of the run.
   bcast = start: count: interval: {

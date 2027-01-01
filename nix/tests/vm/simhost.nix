@@ -7,11 +7,11 @@
 # must boot. Script: simhost.py.
 {
   pkgs,
+  lib,
   linuxSkein,
   simhostModule,
 }:
 let
-  inherit (pkgs) lib;
   # Three nodes' radios, two each (08 §2.1).
   radios = 6;
   # The MAC hwsim gives the interface of radio i it makes at load: 02:00:00:00:<i>:00.

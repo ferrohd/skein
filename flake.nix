@@ -48,6 +48,7 @@
         ./nix/flake/devshell.nix
         ./nix/flake/packages.nix
         ./nix/flake/reference-node.nix
+        ./nix/flake/tests.nix
         ./nix/flake/checks.nix
         ./nix/flake/experiments.nix
         ./nix/flake/reports.nix

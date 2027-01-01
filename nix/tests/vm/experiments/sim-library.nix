@@ -7,6 +7,7 @@
 # sim-library.py.
 {
   pkgs,
+  lib,
   skeinSim,
   simhostModule,
   nodeSystem,
@@ -14,9 +15,6 @@
   # The library; another directory runs a subset or a changed copy, e.g. a planted bug.
   scenarios ? ../../../../sim/scenarios,
 }:
-let
-  inherit (pkgs) lib;
-in
 pkgs.testers.runNixOSTest {
   name = "sim-library";
   imports = [ ../lib/defaults.nix ];

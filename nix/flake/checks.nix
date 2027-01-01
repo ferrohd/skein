@@ -5,10 +5,7 @@
 # comes from nix/flake/formatting.nix, `checks.ci-tool` from nix/flake/ci.nix.
 {
   self,
-  inputs,
   lib,
-  referenceNode,
-  flakeNixpkgs,
   ...
 }:
 let
@@ -32,9 +29,26 @@ in
       pkgs,
       rust,
       skeinPkgs,
+      callTest,
       system,
       ...
     }:
+    let
+      # The simulator's VM tests (08 §4, ADR-090): each takes skein-sim, simhost's module and the
+      # sim-node system through `callTest`.
+      simTests = [
+        "mesh-3"
+        "sim-testbed"
+        "sim-links"
+        "sim-airtime"
+        "sim-multicast"
+        "sim-events"
+        "sim-power"
+        "sim-routes"
+        "sim-tls"
+        "sim-traffic"
+      ];
+    in
     {
       checks =
         rust.checks
@@ -43,19 +57,8 @@ in
           devshell = config.devShells.default;
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
           kernel-config = skeinPkgs.linuxSkein.check;
-          header-numbers = import ../checks/header-numbers.nix {
-            inherit pkgs;
-            inherit (skeinPkgs)
-              linux-skein
-              mac80211-hwsim
-              batman-adv
-              wmediumd
-              ;
-          };
-          vm-smoke = import ../tests/vm/smoke.nix {
-            inherit pkgs;
-            kernelModule = self.nixosModules.linux-skein;
-          };
+          header-numbers = callTest ../checks/header-numbers.nix { };
+          vm-smoke = callTest ../tests/vm/smoke.nix { };
           # Internal links and anchors in all Markdown files (S0.11); external links are not fetched.
           docs-links = pkgs.runCommand "docs-links" { nativeBuildInputs = [ pkgs.lychee ]; } ''
             export HOME=$TMPDIR SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
@@ -70,185 +73,66 @@ in
           '';
           # The rules of checks.test-util-dev-only and checks.passphrase-binaries, and the binaries'
           # closures, on seeded manifests (ADR-176, ADR-190, ADR-198).
-          eval-crates = import ../tests/eval/crates.nix {
-            inherit pkgs;
-            inherit (pkgs) lib;
-          };
+          eval-crates = callTest ../tests/eval/crates.nix { };
         }
         # VM tests need KVM; the eval tests read the x86_64 reference node.
-        // lib.optionalAttrs (system == "x86_64-linux") {
-          vm-kernel = import ../tests/vm/kernel.nix {
-            inherit pkgs;
-            inherit (skeinPkgs) linuxSkein;
-            kernelModule = self.nixosModules.linux-skein;
-          };
-          vm-batman = import ../tests/vm/batman.nix {
-            inherit pkgs;
-            modules = [
-              self.nixosModules.linux-skein
-              self.nixosModules.batman-adv
-            ];
-          };
-          vm-wpa-supplicant = import ../tests/vm/wpa-supplicant.nix {
-            inherit pkgs;
-            kernelModule = self.nixosModules.linux-skein;
-            wpaSupplicant = skeinPkgs.wpa-supplicant;
-          };
-          vm-wmediumd = import ../tests/vm/wmediumd.nix {
-            inherit pkgs;
-            inherit (skeinPkgs) wmediumd;
-            wpaSupplicant = skeinPkgs.wpa-supplicant;
-            modules = [
-              self.nixosModules.linux-skein
-              self.nixosModules.mac80211-hwsim
-            ];
-          };
-          vm-simhost = import ../tests/vm/simhost.nix {
-            inherit pkgs;
-            inherit (skeinPkgs) linuxSkein;
-            simhostModule = self.nixosModules.simhost;
-          };
-          vm-sim-testbed = import ../tests/vm/sim-testbed.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          vm-mesh-3 = import ../tests/vm/mesh-3.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          vm-sim-links = import ../tests/vm/sim-links.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          vm-sim-airtime = import ../tests/vm/sim-airtime.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          vm-sim-multicast = import ../tests/vm/sim-multicast.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          vm-sim-events = import ../tests/vm/sim-events.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          vm-sim-power = import ../tests/vm/sim-power.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          vm-sim-routes = import ../tests/vm/sim-routes.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          vm-sim-tls = import ../tests/vm/sim-tls.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          vm-sim-traffic = import ../tests/vm/sim-traffic.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simhostModule = self.nixosModules.simhost;
-            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
-          };
-          # The scenario library (S2.14a, ADR-187): no VM, the link budget alone.
-          sim-scenarios = import ../checks/sim-scenarios.nix {
-            inherit pkgs;
-            skeinSim = skeinPkgs.rust.packages.skein-sim;
-            simNode = self.nixosConfigurations.sim-node;
-          };
-          # ADR-099: a node builds the crates from its own nixpkgs, which here is the flake's, so its
-          # binaries are the very derivations CI builds and caches.
-          node-rust-packages = import ../checks/node-rust-packages.nix {
-            inherit pkgs lib;
-            pairs = {
-              "sim-node's skein-static-mesh" = {
-                node = self.nixosConfigurations.sim-node.config.skein.staticMesh.package;
-                flake = skeinPkgs.rust.packages.skein-static-mesh;
-              };
-              "simhost's skein-sim" = {
-                node = self.nixosConfigurations.simhost.config.skein.simhost.package;
-                flake = skeinPkgs.rust.packages.skein-sim;
+        // lib.optionalAttrs (system == "x86_64-linux") (
+          lib.genAttrs' simTests (name: lib.nameValuePair "vm-${name}" (callTest ../tests/vm/${name}.nix { }))
+          // {
+            vm-kernel = callTest ../tests/vm/kernel.nix { };
+            vm-batman = callTest ../tests/vm/batman.nix {
+              modules = [
+                self.nixosModules.linux-skein
+                self.nixosModules.batman-adv
+              ];
+            };
+            vm-wpa-supplicant = callTest ../tests/vm/wpa-supplicant.nix { };
+            vm-wmediumd = callTest ../tests/vm/wmediumd.nix {
+              modules = [
+                self.nixosModules.linux-skein
+                self.nixosModules.mac80211-hwsim
+              ];
+            };
+            vm-simhost = callTest ../tests/vm/simhost.nix { };
+            # The scenario library (S2.14a, ADR-187): no VM, the link budget alone.
+            sim-scenarios = callTest ../checks/sim-scenarios.nix { };
+            # ADR-099: a node builds the crates from its own nixpkgs, which here is the flake's, so its
+            # binaries are the very derivations CI builds and caches.
+            node-rust-packages = callTest ../checks/node-rust-packages.nix {
+              pairs = {
+                "sim-node's skein-static-mesh" = {
+                  node = self.nixosConfigurations.sim-node.config.skein.staticMesh.package;
+                  flake = skeinPkgs.rust.packages.skein-static-mesh;
+                };
+                "simhost's skein-sim" = {
+                  node = self.nixosConfigurations.simhost.config.skein.simhost.package;
+                  flake = skeinPkgs.rust.packages.skein-sim;
+                };
               };
             };
-          };
-          eval-disabled = import ../tests/eval/disabled.nix {
-            inherit pkgs flakeNixpkgs;
-            inherit (inputs.nixpkgs.lib) nixosSystem;
-            skeinModule = self.nixosModules.skein;
-          };
-          eval-defaults = import ../tests/eval/defaults.nix {
-            inherit pkgs;
-            nixosConfiguration = referenceNode;
-          };
-          eval-profiles = import ../tests/eval/profiles.nix {
-            inherit pkgs;
-            nixosConfiguration = referenceNode;
-          };
-          eval-options = import ../tests/eval/options.nix {
-            inherit pkgs;
-            inherit (pkgs) lib;
-            nixosConfiguration = referenceNode;
-          };
-          eval-pending = import ../tests/eval/pending.nix {
-            inherit pkgs referenceNode;
-            inherit (pkgs) lib;
-            hosts = self.nixosConfigurations;
-          };
-          eval-platforms = import ../tests/eval/platforms.nix {
-            inherit pkgs referenceNode flakeNixpkgs;
-            inherit (pkgs) lib;
-            inherit (inputs.nixpkgs.lib) nixosSystem;
-            skeinModule = self.nixosModules.skein;
-            simNode = self.nixosConfigurations.sim-node;
-          };
-          eval-profiles-readonly = import ../tests/eval/profiles-readonly.nix {
-            inherit pkgs;
-            inherit (pkgs) lib;
-            nixosConfiguration = referenceNode;
-          };
-          regulatory-checks = import ../tests/regulatory {
-            inherit pkgs;
-            inherit (pkgs) lib;
-            nixosConfiguration = referenceNode;
-          };
-          rust-fixtures =
-            let
-              fixtures = import ../checks/rust-fixtures/fixtures.nix {
-                inherit pkgs;
-                nixosConfiguration = referenceNode;
+            eval-disabled = callTest ../tests/eval/disabled.nix { };
+            eval-defaults = callTest ../tests/eval/defaults.nix { };
+            eval-profiles = callTest ../tests/eval/profiles.nix { };
+            eval-options = callTest ../tests/eval/options.nix { };
+            eval-pending = callTest ../tests/eval/pending.nix { };
+            eval-platforms = callTest ../tests/eval/platforms.nix { };
+            eval-profiles-readonly = callTest ../tests/eval/profiles-readonly.nix { };
+            regulatory-checks = callTest ../tests/regulatory { };
+            rust-fixtures =
+              let
+                fixtures = callTest ../checks/rust-fixtures/fixtures.nix { };
+              in
+              callTest ../checks/rust-fixtures {
+                inherit fixtures;
+                # The committed fixtures alone, so the check re-runs when one of them or what generates it changes, not
+                # on every commit.
+                src = lib.fileset.toSource {
+                  root = ../..;
+                  fileset = lib.fileset.unions (map (f: ../.. + "/${f.path}") fixtures);
+                };
               };
-            in
-            import ../checks/rust-fixtures {
-              inherit pkgs fixtures;
-              # The committed fixtures alone, so the check re-runs when one of them or what generates it changes, not
-              # on every commit.
-              src = lib.fileset.toSource {
-                root = ../..;
-                fileset = lib.fileset.unions (map (f: ../.. + "/${f.path}") fixtures);
-              };
-            };
-          regdb-dfs = import ../checks/regdb-dfs.nix {
-            inherit pkgs;
-            inherit (pkgs) lib;
-          };
-        };
+            regdb-dfs = callTest ../checks/regdb-dfs.nix { };
+          }
+        );
     };
 }

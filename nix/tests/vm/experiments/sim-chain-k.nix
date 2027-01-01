@@ -11,6 +11,7 @@
 # driver, which keeps $out whatever the result (nix/flake/experiments.nix).
 {
   pkgs,
+  lib,
   skeinSim,
   simhostModule,
   nodeSystem,
@@ -23,9 +24,6 @@
     3
   ],
 }:
-let
-  inherit (pkgs) lib;
-in
 assert lib.assertMsg (size >= 3 && size <= 9) "sim-chain-k: a chain of 3 to 9 nodes (ADR-195)";
 pkgs.testers.runNixOSTest {
   name = "sim-chain-k";

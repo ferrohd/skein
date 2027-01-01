@@ -7,6 +7,7 @@
 # the air; a reboot is both. Script: sim-power.py.
 {
   pkgs,
+  lib,
   skeinSim,
   simhostModule,
   nodeSystem,
@@ -78,7 +79,7 @@ let
     id = 7
     trajectory = { kind = "static", pos = [200.0, 0.0], height_m = 1.5 }
 
-    ${pkgs.lib.concatMapStringsSep "\n" power events}
+    ${lib.concatMapStringsSep "\n" power events}
   '';
 in
 pkgs.testers.runNixOSTest {
