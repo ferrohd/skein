@@ -21,12 +21,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 mod air;
 mod airtime;
 mod announce;
-mod batman;
 mod clock;
 mod containers;
 mod csv;
 mod events;
-mod genl;
 mod hwsim;
 mod lifecycle;
 mod links;
@@ -34,7 +32,6 @@ mod lock;
 pub mod measured;
 mod medium;
 mod metrics;
-mod netlink;
 mod netns;
 mod node_system;
 mod passphrase;
@@ -48,6 +45,8 @@ mod units;
 mod wire;
 mod wmediumd;
 mod wserver;
+
+pub(crate) use skein_netlink as netlink; // shim: removed by S3.02d
 
 pub use airtime::AirtimeError;
 pub use airtime::phy::UnknownBasicRate;

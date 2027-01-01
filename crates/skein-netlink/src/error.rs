@@ -16,7 +16,7 @@ use super::NetlinkSocket;
 
 /// The refusal that says the interface asked about is not there (`ENODEV`): a node that is off or
 /// booting, or an interface gone since a dump found it.
-pub(crate) const GONE: Errno = Errno::ENODEV;
+pub const GONE: Errno = Errno::ENODEV;
 
 /// Why a netlink request failed, or its socket could not be opened.
 #[derive(Debug, Error)]
@@ -49,7 +49,7 @@ pub enum NetlinkError {
 impl NetlinkError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub const fn kind(&self) -> &'static str {
         match self {
             Self::Refused(_) => "refused",
             Self::Socket(..) | Self::GenericSocket(_) => "socket",
@@ -73,7 +73,7 @@ pub(crate) const fn errno(code: i32) -> Errno {
 
 /// The error of an rtnetlink request: the kernel's refusal is its errno
 /// ([`NetlinkError::Refused`]), anything else the exchange's failure ([`NetlinkError::Rtnetlink`]).
-pub(crate) fn refused(e: rtnetlink::Error) -> NetlinkError {
+pub fn refused(e: rtnetlink::Error) -> NetlinkError {
     if let rtnetlink::Error::NetlinkError(message) = &e {
         NetlinkError::nack(message)
     } else {

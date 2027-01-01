@@ -10,9 +10,8 @@ use rstest::rstest;
 use skein_common::testing::mac;
 
 use super::*;
-use crate::testbed::genl::testing::{changed, recorded, recorded_bytes, reply_of};
-use crate::testbed::genl::text_attr;
-use crate::testbed::netlink::testing::if_index;
+use crate::genl::text_attr;
+use crate::testing::{changed, if_index, recorded, recorded_bytes, reply_of};
 
 /// Node 1's originators dump in the VM test `sim-events` (2026-12-22, batman-adv 2026.4, captured
 /// with nlmon in its namespace at about t = 139 s): node 4 through its `mesh5`, then the best route,

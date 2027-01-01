@@ -1,0 +1,25 @@
+# skein-netlink
+
+Skein's netlink requests and their parsing (ADR-178): the generic netlink codec, nl80211's wiphys, interfaces and
+stations, batman-adv's dumps, one `Connection` per socket and one `NetlinkError`. skein-sim's testbed uses it now,
+radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
+
+- **Not here:** no skein-sim or skein-sim-model, no D-Bus (zbus), TLS (rustls) or plotting (plotters): what radiod
+  links must not carry the simulator (ADR-178). No hwsim, network namespaces, EUD links or CSV rows: the simulator's
+  own netlink stays in skein-sim (item 2). No port trait of a consumer: radiod's, linkd's and skein-sim's ports are
+  theirs, implemented for this crate's connections in their crates, with their fakes (ADR-175 item 6). No clock read:
+  a caller bounds a request (`tokio::time::timeout`, ADR-192 item 2).
+- **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`, ADR-178 item 5): the rust-netlink
+  stack, pinned exactly and moved together (ADR-168), `nix` for the errnos, `skein-common`; `hex`, `proptest` and
+  `tracing-subscriber` only behind `test-util`, which only dev-dependencies turn on (`checks.test-util-dev-only`).
+- **Replies are parsed where they enter**, once, into skein-common's `radio` types; a dump's replies are read by that
+  dump's reader alone (`Dump`, `Replies`), and a reply to another command is an error, not a guess.
+- **Refusals are errnos, read once:** a refusal a caller acts on is a named constant (`GONE`, `batman::INACTIVE`),
+  never a number at the call site.
+- **Errors:** every error a caller logs or counts has a `kind()`, a stable label (`NetlinkError`, `BatmanError`);
+  `ReplyError`'s, a test's alone for now, and `StationError`'s come with #770. A refusal keeps the kernel's errno as
+  its source.
+- **Numbers from C headers** (`nl80211.h`, `batman_adv.h`) are one-line constants whose doc comment starts with the C
+  name; `checks.header-numbers` asserts each against the pinned header.
+- **Test code** sits in `tests.rs` and `testing.rs` (`checks.test-code-placement`); recorded replies keep the hex
+  the kernel sent, with where they were recorded.

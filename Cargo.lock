@@ -1646,6 +1646,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "skein-netlink"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "genetlink",
+ "hex",
+ "netlink-packet-core",
+ "netlink-packet-generic",
+ "nix",
+ "proptest",
+ "rstest",
+ "rtnetlink",
+ "skein-common",
+ "strum",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "wl-nl80211",
+]
+
+[[package]]
 name = "skein-passphrase"
 version = "0.0.0"
 dependencies = [
@@ -1747,6 +1770,7 @@ dependencies = [
  "serde_json",
  "skein-common",
  "skein-config",
+ "skein-netlink",
  "skein-passphrase",
  "skein-profiles",
  "skein-settings",

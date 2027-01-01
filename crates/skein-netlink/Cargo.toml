@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-netlink"
+description = "Skein's netlink requests and their parsing: the generic netlink codec, nl80211's wiphys, interfaces and stations, batman-adv's dumps (ADR-178)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Only the dependencies on its list in `nix/rust.nix` (ADR-178 item 5, `checks.crate-deps`).
+[dependencies]
+futures.workspace = true
+genetlink.workspace = true
+netlink-packet-core.workspace = true
+netlink-packet-generic.workspace = true
+# The kernel's errnos, read once (ADR-178 item 5); in the graph through rtnetlink (ADR-168 item 1).
+nix.workspace = true
+rtnetlink.workspace = true
+skein-common.workspace = true
+# `NetlinkSocket`'s `VariantArray` (ADR-094; on the list by ADR-212); no package skein-common does not build already.
+strum.workspace = true
+thiserror.workspace = true
+# `rt`: a connection's task on the runtime it is opened for.
+tokio = { workspace = true, features = ["rt"] }
+tokio-util.workspace = true
+tracing.workspace = true
+wl-nl80211.workspace = true
+# `test-util` alone (ADR-178 item 6): the recorded replies, the byte mutations, the logs (`testing`).
+hex = { workspace = true, features = ["alloc"], optional = true }
+proptest = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, features = [
+  "fmt",
+  "std",
+], optional = true }
+
+[features]
+# Test helpers for other crates' tests: the recorded replies, the byte mutations, the logs and an interface index
+# (`testing`), and a connection's stand-in (`Connection::stand_in`).
+test-util = ["dep:hex", "dep:proptest", "dep:tracing-subscriber"]
+
+[dev-dependencies]
+# What `test-util` turns on, for this crate's own tests, which compile `testing` without the feature.
+hex = { workspace = true, features = ["alloc"] }
+proptest.workspace = true
+rstest.workspace = true
+skein-common = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+tracing-subscriber = { workspace = true, features = ["fmt", "std"] }

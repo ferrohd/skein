@@ -111,7 +111,7 @@ fn is(attribute: &DefaultNla, kind: u16) -> bool {
 
 /// Why a generic netlink reply is not what the request asked for.
 #[derive(Debug, Error)]
-pub(crate) enum ReplyError {
+pub enum ReplyError {
     /// A reply to another command.
     #[error("a reply to command {got}, not {expected}")]
     Command {
