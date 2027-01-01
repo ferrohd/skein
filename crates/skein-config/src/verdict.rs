@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use skein_common::identity::{MacAddress, MacRole, MeshId, NodeId};
@@ -15,7 +16,7 @@ use skein_common::radio::{Band, Khz, Mounting, Regdomain};
 use skein_common::units::{Db, Dbi, Dbm};
 use skein_passphrase::{Passphrase, PassphraseProblem};
 use skein_profiles::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
-use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumCount, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use super::checks::Provisioned;
 use super::mounting::Ground;
@@ -118,16 +119,17 @@ pub enum DownReason {
 }
 
 impl DownReason {
-    /// Stable, low-cardinality label for logs, status and metrics: its [`DownReasonKind`]'s text.
+    /// Its kind, whose text form is its label in logs, status and metrics (ADR-216): its
+    /// discriminant.
     #[must_use]
-    pub fn kind(&self) -> &'static str {
-        DownReasonKind::from(self).into()
+    pub fn kind(&self) -> DownReasonKind {
+        self.into()
     }
 
     /// The check of 05 §4 behind the reason, if it is one: its [kind's](DownReasonKind::check).
     #[must_use]
     pub fn check(&self) -> Option<CheckId> {
-        DownReasonKind::from(self).check()
+        self.kind().check()
     }
 }
 
@@ -160,13 +162,13 @@ pub enum BandVerdict<P> {
 }
 
 impl<P> BandVerdict<P> {
-    /// Stable, low-cardinality label for logs, status and metrics: `run`, or why the band stays
-    /// down ([`DownReason::kind`]).
+    /// Its kind, whose text form is its label in logs, status and metrics (ADR-216): `run`, or why
+    /// the band stays down ([`DownReason::kind`]).
     #[must_use]
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> VerdictKind {
         match self {
-            Self::Run(_) => "run",
-            Self::Down(reason) => reason.kind(),
+            Self::Run(_) => VerdictKind::Run,
+            Self::Down(reason) => VerdictKind::Down(reason.kind()),
         }
     }
 
@@ -174,9 +176,10 @@ impl<P> BandVerdict<P> {
     /// [`kind`](Self::kind).
     #[must_use]
     pub fn label(&self) -> Cow<'static, str> {
-        match self {
-            Self::Run(_) => Cow::Borrowed(self.kind()),
-            Self::Down(_) => Cow::Owned(format!("down ({})", self.kind())),
+        let kind = self.kind();
+        match kind {
+            VerdictKind::Run => Cow::Borrowed(kind.into()),
+            VerdictKind::Down(_) => Cow::Owned(format!("down ({kind})")),
         }
     }
 
@@ -195,6 +198,75 @@ impl<P> BandVerdict<P> {
             Self::Down(reason) => BandVerdict::Down(reason),
         }
     }
+}
+
+/// What a [`BandVerdict`] says, without its plan or its reason's data: its label in logs, status and
+/// metrics (ADR-216), `run` or the [`DownReasonKind`]'s label, so the kinds and the labels go one to
+/// one. strum derives no text form for a variant with data: [`VARIANTS`](Self::VARIANTS), built
+/// from the down reasons' kinds, is the one list that printing, parsing and the round-trip test
+/// take, as [`ConfigErrorKind`]'s.
+///
+/// [`ConfigErrorKind`]: crate::ConfigErrorKind
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumCount)]
+pub enum VerdictKind {
+    /// The band runs.
+    Run,
+    /// The band stays down, for a reason of this kind.
+    Down(DownReasonKind),
+}
+
+impl VariantArray for VerdictKind {
+    /// `run`, then `Down` with every down reason's kind in theirs. It is built from
+    /// [`DownReasonKind::VARIANTS`], which strum derives, so no reason's kind can be left out.
+    const VARIANTS: &'static [Self] = &{
+        // A new kind fails the build here until the list below takes it.
+        assert!(
+            <VerdictKind as EnumCount>::COUNT == 2,
+            "the kinds are `Run` and `Down`"
+        );
+        let reasons = DownReasonKind::VARIANTS;
+        let mut kinds = [Self::Run; DownReasonKind::VARIANTS.len().saturating_add(1)];
+        let mut i = 0;
+        while i < reasons.len() {
+            kinds[i.saturating_add(1)] = Self::Down(reasons[i]);
+            i = i.saturating_add(1);
+        }
+        kinds
+    };
+}
+
+// `cargo check` and clippy evaluate `VARIANTS`, and so its assertion, as a build does.
+const _: &[VerdictKind] = VerdictKind::VARIANTS;
+
+impl From<VerdictKind> for &'static str {
+    fn from(kind: VerdictKind) -> Self {
+        match kind {
+            VerdictKind::Run => "run",
+            VerdictKind::Down(reason) => reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for VerdictKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str((*self).into())
+    }
+}
+
+impl FromStr for VerdictKind {
+    type Err = UnknownName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|&kind| <&str>::from(kind) == text)
+            .ok_or_else(|| UnknownName::of::<Self>(text))
+    }
+}
+
+impl TextForm for VerdictKind {
+    const WHAT: &'static str = "verdict";
 }
 
 // The links go to the aliases' pages: rustdoc (1.100) resolves `Mesh5Plan::band_plan` to the

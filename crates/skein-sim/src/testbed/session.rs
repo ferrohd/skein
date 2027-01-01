@@ -110,8 +110,8 @@ pub fn prepare(run: &Run, paths: &Paths) -> Result<Plan, RunError> {
     for (node, _, assessment) in run.assess(&image) {
         info!(
             %node,
-            mesh24 = assessment.mesh24().kind(),
-            mesh5 = assessment.mesh5().kind(),
+            mesh24 = %assessment.mesh24().kind(),
+            mesh5 = %assessment.mesh5().kind(),
             "node checks"
         );
         assessment
@@ -482,7 +482,7 @@ impl RunError {
         match self {
             Self::NodeSystem(e) => e.kind(),
             Self::Image(e) => e.kind().into(),
-            Self::NodeConfig { source, .. } => source.kind(),
+            Self::NodeConfig { source, .. } => source.kind().into(),
             Self::Random(_) => "random-failed",
             Self::Lock(e) => e.kind(),
             Self::Clean(e) => e.kind(),

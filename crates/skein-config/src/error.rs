@@ -9,7 +9,7 @@ use std::io;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use strum::VariantArray;
+use strum::{EnumCount, VariantArray};
 use thiserror::Error;
 
 use skein_common::name::{TextForm, UnknownName};
@@ -42,19 +42,14 @@ pub enum ConfigError {
 }
 
 impl ConfigError {
-    /// Stable, low-cardinality label for logs, status and metrics: its [`ConfigErrorKind`]'s text.
+    /// What failed, as a closed set whose text form is its label in logs, status and metrics
+    /// (ADR-216), and which an API body carries (ADR-198): the settings' own kind, or the
+    /// profiles'; a file that could not be read is [`SettingsErrorKind::Io`] whichever file it is
+    /// (owner decision of 2026-12-31 on #779).
     #[must_use]
-    pub fn kind(&self) -> &'static str {
-        self.error_kind().into()
-    }
-
-    /// What failed, as a closed set (an API body carries it, ADR-198): the settings' own kind, or
-    /// the profiles'; a file that could not be read is [`SettingsErrorKind::Io`] whichever file it
-    /// is (owner decision of 2026-12-31 on #779).
-    #[must_use]
-    pub const fn error_kind(&self) -> ConfigErrorKind {
+    pub fn kind(&self) -> ConfigErrorKind {
         match self {
-            Self::Settings(e) => ConfigErrorKind::Settings(e.error_kind()),
+            Self::Settings(e) => ConfigErrorKind::Settings(e.kind()),
             Self::Profiles(_) => ConfigErrorKind::Profiles,
             Self::ProfileNotShipped(_) => ConfigErrorKind::ProfileNotShipped,
             Self::Io { .. } => ConfigErrorKind::Settings(SettingsErrorKind::Io),
@@ -63,11 +58,11 @@ impl ConfigError {
 }
 
 /// What makes the configuration unreadable: a [`ConfigError`]'s kind, whose text form is its label
-/// (the settings' kinds by their own text). The six kinds and the six labels go one to one, so a
-/// kind written as its text reads back as itself. strum derives no text form for a variant with
-/// data: [`VARIANTS`](Self::VARIANTS) is the one list that printing, parsing and the round-trip
-/// test take.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// (the settings' kinds by their own text). The kinds and the labels go one to one, so a kind
+/// written as its text reads back as itself. strum derives no text form for a variant with data:
+/// [`VARIANTS`](Self::VARIANTS), built from the settings' kinds, is the one list that printing,
+/// parsing and the round-trip test take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumCount)]
 pub enum ConfigErrorKind {
     /// The node settings' kinds: `defaults.toml` or `node.toml` not valid, a value missing, or a
     /// configuration file that could not be read ([`SettingsErrorKind::Io`], `profiles.json` and
@@ -79,16 +74,43 @@ pub enum ConfigErrorKind {
     ProfileNotShipped,
 }
 
-impl VariantArray for ConfigErrorKind {
-    const VARIANTS: &'static [Self] = &[
-        Self::Settings(SettingsErrorKind::Defaults),
-        Self::Settings(SettingsErrorKind::Node),
-        Self::Profiles,
-        Self::Settings(SettingsErrorKind::Missing),
-        Self::ProfileNotShipped,
-        Self::Settings(SettingsErrorKind::Io),
-    ];
+impl ConfigErrorKind {
+    /// The kinds that nest none, in their order after the settings' in
+    /// [`VARIANTS`](Self::VARIANTS).
+    const OWN: [Self; 2] = [Self::Profiles, Self::ProfileNotShipped];
 }
+
+impl VariantArray for ConfigErrorKind {
+    /// The kinds in the order of the variants, `Settings` as every settings kind in theirs. It is
+    /// built from [`SettingsErrorKind::VARIANTS`], which strum derives, so no settings kind can be
+    /// left out.
+    const VARIANTS: &'static [Self] = &{
+        // A new kind that nests none fails the build here until it joins `OWN`.
+        assert!(
+            ConfigErrorKind::OWN.len().saturating_add(1) == <ConfigErrorKind as EnumCount>::COUNT,
+            "every kind but `Settings` is in `OWN`"
+        );
+        let settings = SettingsErrorKind::VARIANTS;
+        let mut kinds = [Self::Profiles;
+            SettingsErrorKind::VARIANTS
+                .len()
+                .saturating_add(ConfigErrorKind::OWN.len())];
+        let mut i = 0;
+        while i < settings.len() {
+            kinds[i] = Self::Settings(settings[i]);
+            i = i.saturating_add(1);
+        }
+        let mut j = 0;
+        while j < Self::OWN.len() {
+            kinds[settings.len().saturating_add(j)] = Self::OWN[j];
+            j = j.saturating_add(1);
+        }
+        kinds
+    };
+}
+
+// `cargo check` and clippy evaluate `VARIANTS`, and so its assertion, as a build does.
+const _: &[ConfigErrorKind] = ConfigErrorKind::VARIANTS;
 
 impl From<ConfigErrorKind> for &'static str {
     fn from(kind: ConfigErrorKind) -> Self {

@@ -49,8 +49,11 @@ pub use revision::Revision;
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
     LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind, Plan,
-    PlanMesh,
+    PlanMesh, VerdictKind,
 };
+
+// `ConfigErrorKind::Settings` nests it, so a caller names it through this crate.
+pub use skein_settings::SettingsErrorKind;
 
 use checks::provisioning;
 use verdict::{Assumed, FromProvisioning};

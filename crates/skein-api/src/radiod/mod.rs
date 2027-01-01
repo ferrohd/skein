@@ -327,7 +327,7 @@ pub struct ConfigProblem {
 impl From<&ConfigError> for ConfigProblem {
     fn from(error: &ConfigError) -> Self {
         Self {
-            kind: error.error_kind(),
+            kind: error.kind(),
             message: ErrorChain(error).to_string(),
         }
     }

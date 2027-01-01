@@ -9,25 +9,37 @@ use std::path::PathBuf;
 
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::node_toml::NodeTomlError;
 
 /// The node settings cannot be read.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, EnumDiscriminants)]
+#[strum_discriminants(
+    name(SettingsErrorKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "What makes the node settings unreadable: a [`SettingsError`]'s kind, its label in logs, \
+           status and metrics (ADR-216). Each label is written here alone; the validator's kinds \
+           nest these."
+)]
 pub enum SettingsError {
     /// `defaults.toml` does not match the schema (an image bug).
     #[error("defaults.toml is not valid")]
+    #[strum_discriminants(strum(to_string = "defaults-toml-invalid"))]
     Defaults(#[source] toml::de::Error),
     /// `node.toml` has a syntax error, an unknown key, or a value of the wrong type or range.
     #[error(transparent)]
+    #[strum_discriminants(strum(to_string = "node-toml-invalid"))]
     Node(#[from] NodeTomlError),
     /// A value that the merged configuration must have is in neither file.
     #[error("{0} is missing from both defaults.toml and node.toml")]
+    #[strum_discriminants(strum(to_string = "config-value-missing"))]
     Missing(Setting),
-    /// A file could not be read.
+    /// A configuration file could not be read.
     #[error("cannot read {}", path.display())]
+    #[strum_discriminants(strum(to_string = "config-io"))]
     Io {
         /// The file.
         path: PathBuf,
@@ -38,43 +50,12 @@ pub enum SettingsError {
 }
 
 impl SettingsError {
-    /// Stable, low-cardinality label for logs, status and metrics: its [`SettingsErrorKind`]'s
-    /// text.
+    /// What failed, as a closed set, whose text form is its label in logs, status and metrics
+    /// (ADR-216): its discriminant. The validator's `ConfigErrorKind` nests it (ADR-198).
     #[must_use]
-    pub fn kind(&self) -> &'static str {
-        self.error_kind().into()
+    pub fn kind(&self) -> SettingsErrorKind {
+        self.into()
     }
-
-    /// What failed, as a closed set (the validator's `ConfigErrorKind` nests it, ADR-198).
-    #[must_use]
-    pub const fn error_kind(&self) -> SettingsErrorKind {
-        match self {
-            Self::Defaults(_) => SettingsErrorKind::Defaults,
-            Self::Node(_) => SettingsErrorKind::Node,
-            Self::Missing(_) => SettingsErrorKind::Missing,
-            Self::Io { .. } => SettingsErrorKind::Io,
-        }
-    }
-}
-
-/// What makes the node settings unreadable: a [`SettingsError`]'s kind, whose text form is its
-/// label. Each label is written here alone; the validator's kinds nest these.
-#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SettingsErrorKind {
-    /// `defaults.toml` does not match the schema (an image bug).
-    #[strum(to_string = "defaults-toml-invalid")]
-    Defaults,
-    /// `node.toml` is not valid.
-    #[strum(to_string = "node-toml-invalid")]
-    Node,
-    /// A value the merged configuration must have is in neither file.
-    #[strum(to_string = "config-value-missing")]
-    Missing,
-    /// A configuration file could not be read.
-    #[strum(to_string = "config-io")]
-    Io,
 }
 
 impl TextForm for SettingsErrorKind {

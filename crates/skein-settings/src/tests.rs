@@ -101,7 +101,10 @@ fn load_reads_both_files_takes_no_node_toml_as_a_fresh_node_and_names_the_file_i
     };
     assert_eq!(
         unreadable(&node_is_a_directory),
-        Err(("config-io", format!("cannot read {}", dir.display())))
+        Err((
+            SettingsErrorKind::Io,
+            format!("cannot read {}", dir.display())
+        ))
     );
     let no_defaults = Paths {
         defaults: dir.join("absent.toml"),
@@ -110,7 +113,7 @@ fn load_reads_both_files_takes_no_node_toml_as_a_fresh_node_and_names_the_file_i
     assert_eq!(
         unreadable(&no_defaults),
         Err((
-            "config-io",
+            SettingsErrorKind::Io,
             format!("cannot read {}", Path::new(&no_defaults.defaults).display())
         )),
         "defaults.toml is read first"
@@ -119,7 +122,7 @@ fn load_reads_both_files_takes_no_node_toml_as_a_fresh_node_and_names_the_file_i
     assert_eq!(
         unreadable(&paths),
         Err((
-            "config-io",
+            SettingsErrorKind::Io,
             format!("cannot read {}", Path::new(&paths.node).display())
         )),
         "a node.toml that is not UTF-8"
@@ -136,7 +139,7 @@ fn node_toml_is_read_as_its_bytes_and_their_text() {
     let node = read_node(&path).expect("read").expect("a node.toml");
     assert_eq!(node.as_bytes(), b"id = \xff");
     let error = node.to_str().expect_err("not UTF-8");
-    assert_eq!(error.error_kind(), SettingsErrorKind::Io);
+    assert_eq!(error.kind(), SettingsErrorKind::Io);
     std::fs::write(&path, "[node]\nid = 7\n").expect("write");
     let node = read_node(&path).expect("read").expect("a node.toml");
     assert_eq!(node.to_str().ok(), Some("[node]\nid = 7\n"));

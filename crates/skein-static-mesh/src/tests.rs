@@ -3,6 +3,8 @@
 
 //! Tests of a whole run: a node's files and radios in a temporary directory.
 
+use skein_common::testing::assert_text_forms;
+use skein_config::SettingsErrorKind;
 use skein_config::fixtures::DEFAULTS_TOML;
 use skein_profiles::fixtures::PROFILES_JSON;
 use tempfile::TempDir;
@@ -145,7 +147,7 @@ fn a_running_band_without_its_radio_is_an_error() {
         error.to_string(),
         "no radio has the address of mesh5, 02:73:00:07:00:05"
     );
-    assert_eq!(error.kind(), "no-radio");
+    assert_eq!(error.kind(), ErrorKind::NoRadio);
     assert_eq!(node.written(), Vec::<String>::new(), "nothing written");
 }
 
@@ -157,7 +159,7 @@ fn plink_timeouts_wpa_supplicant_cannot_read_write_nothing() {
     assert_ne!(profiles, PROFILES_JSON, "the fixture sets plinkTimeouts");
     fs::write(&node.paths.profiles, profiles).expect("profiles");
     let error = node.run().expect_err("more than a C int");
-    assert_eq!(error.kind(), "plink-timeout-range");
+    assert_eq!(error.kind(), ErrorKind::PlinkTimeout);
     let printed = ErrorChain(&error).to_string();
     let message = "peer-link timeouts of 2147483648 ms are more than wpa_supplicant reads";
     assert!(printed.starts_with(message), "{printed}");
@@ -211,7 +213,10 @@ fn files_are_replaced_whole_and_a_symlink_at_their_path_is_not_followed() {
 fn a_node_that_cannot_read_its_configuration_runs_nothing() {
     let node = Node::new("[node]\nno_such_key = 1\n");
     let error = node.run().expect_err("unreadable");
-    assert_eq!(error.kind(), "node-toml-invalid");
+    assert_eq!(
+        error.kind(),
+        ErrorKind::Config(ConfigErrorKind::Settings(SettingsErrorKind::Node))
+    );
     let printed = ErrorChain(&error).to_string();
     assert!(
         printed.starts_with("the node cannot read its configuration: node.toml is not valid: "),
@@ -221,5 +226,27 @@ fn a_node_that_cannot_read_its_configuration_runs_nothing() {
         printed.matches("node.toml is not valid").count(),
         1,
         "{printed}"
+    );
+}
+
+/// Every kind, the configuration's nested ones included, in their order, then the static mesh's
+/// own.
+#[test]
+fn error_kinds_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<ErrorKind>(&[
+        "defaults-toml-invalid",
+        "node-toml-invalid",
+        "config-value-missing",
+        "config-io",
+        "profiles-json-invalid",
+        "profile-not-shipped",
+        "no-radio",
+        "plink-timeout-range",
+        "report",
+        "io",
+    ]);
+    assert_eq!(
+        "radio".parse::<ErrorKind>().map_err(|e| e.to_string()),
+        Err(r#"unknown static-mesh error "radio""#.to_owned())
     );
 }
