@@ -191,7 +191,7 @@ pub struct Status {
 /// # Examples
 /// ```
 /// use skein_common::radio::PerBand;
-/// use skein_radio_core::testing::{self, GROUND, IPV6_OFF};
+/// use skein_radio_core::testing::{self, GROUND, READY_TO_START};
 /// use skein_radio_core::{
 ///     BandResult, Command, EventSource, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore, Readings,
 /// };
@@ -218,8 +218,7 @@ pub struct Status {
 /// // such as the link events of the shell's own actions.
 /// let step = core.handle(Input::Event(EventSource::Rtnetlink), t0);
 /// assert_eq!(step.outcome().kind(), OutcomeKind::Observe);
-/// let ipv6_off = Readings { ipv6: IPV6_OFF, ..Readings::UNKNOWN };
-/// let read = PerBand::new(ipv6_off, ipv6_off);
+/// let read = PerBand::new(READY_TO_START, READY_TO_START);
 /// let step = core.handle(Input::Observed(read.into()), t0);
 /// let Some(Command::Run(plan)) = step.into_command() else {
 ///     panic!("a run")

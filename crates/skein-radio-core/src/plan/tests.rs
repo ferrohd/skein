@@ -7,7 +7,9 @@
 
 use insta::assert_snapshot;
 use rstest::rstest;
-use skein_common::radio::{Band, Mounting, TxLevel};
+use std::num::NonZeroU32;
+
+use skein_common::radio::{Band, IfIndex, Mounting, TxLevel};
 use skein_config::{DownReason, MissingItem};
 
 use super::*;
@@ -295,7 +297,7 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
     &["create-interface: gone", "ipv6-off: new-interface"]
 )]
 #[case::the_mesh_is_not_joined_yet(
-    Readings { link: Reading::Known(MeshLink::NotJoined), ..Readings::UNKNOWN },
+    Readings { link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)), ..Readings::UNKNOWN },
     RUNS
 )]
 #[case::the_tx_power_read_back_differs(
@@ -317,12 +319,12 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
 // mac80211 reports no level before the join (ADR-193 item 1): what a driver gives then is no
 // read-back, and its absence changes nothing.
 #[case::a_read_back_before_the_join_is_not_compared(
-    Readings { link: Reading::Known(MeshLink::NotJoined), ..joined_at(18) },
+    Readings { link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)), ..joined_at(18) },
     RUNS
 )]
 #[case::no_read_back_before_the_join_changes_nothing(
     Readings {
-        link: Reading::Known(MeshLink::NotJoined),
+        link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
         tx_power: Reading::Unknown,
         ..joined_at(15)
     },
@@ -381,7 +383,7 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
 // Before the join the kernel reads its defaults and refuses a change (`ENOLINK`).
 #[case::mesh_nolearn_read_off_before_the_join_waits_for_it(
     Readings {
-        link: Reading::Known(MeshLink::NotJoined),
+        link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
         nolearn: Reading::Known(MeshNolearn::Off),
         ..joined_at(15)
     },
@@ -438,8 +440,8 @@ fn a_uas_node_sets_the_coverage_class_of_the_longer_distance_on_mesh24_alone() {
 }
 
 #[rstest]
-#[case::joined(MeshLink::Joined)]
-#[case::not_joined(MeshLink::NotJoined)]
+#[case::joined(MeshLink::Joined(testing::INTERFACE))]
+#[case::not_joined(MeshLink::NotJoined(testing::INTERFACE))]
 fn a_band_radiod_has_no_record_of_starts_again_from_a_clean_slate(#[case] link: MeshLink) {
     let readings = Readings {
         link: Reading::Known(link),
@@ -529,7 +531,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
 )]
 #[case::an_unrecorded_interface(
     Before::Nothing,
-    link_and_unit(Reading::Known(MeshLink::Joined), RUNNING),
+    link_and_unit(Reading::Known(MeshLink::Joined(testing::INTERFACE)), RUNNING),
     &[
         "stop: unrecorded",
         "create-interface: after-stop",
@@ -538,7 +540,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
 )]
 #[case::a_changed_plan(
     Before::StartedWithAnotherPassphrase,
-    link_and_unit(Reading::Known(MeshLink::Joined), RUNNING),
+    link_and_unit(Reading::Known(MeshLink::Joined(testing::INTERFACE)), RUNNING),
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
@@ -576,7 +578,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
 )]
 #[case::the_interface_radiod_created(
     Before::InterfaceCreated,
-    link_and_unit(Reading::Known(MeshLink::NotJoined), RUNNING),
+    link_and_unit(Reading::Known(MeshLink::NotJoined(testing::INTERFACE)), RUNNING),
     &["ipv6-off: unread"]
 )]
 fn every_start_comes_right_after_its_interface_and_tx_power_and_no_unit_may_run_on_a_new_interface(
@@ -622,10 +624,18 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
             }
         }
     }
-    // Every combination: 4 records × 4 links × 4 unit states × 2 card maxima × 3 IPv6 states
-    // × 3 `mesh_nolearn` readings × 5 coverage-class readings × 2 verdicts.
-    assert_eq!(cases, 11_520);
+    // Every combination: 4 records × 4 links × 4 unit states × 2 card maxima × 5 IPv6 readings
+    // (of the band's interface, or of the one a driver reload replaced) × 3 `mesh_nolearn`
+    // readings × 5 coverage-class readings × 2 verdicts.
+    assert_eq!(cases, 19_200);
 }
+
+/// The index of the interface an IPv6 reading from before a driver reload names: not the one the
+/// band has now ([`testing::INTERFACE`]).
+const REPLACED: IfIndex = match NonZeroU32::new(4) {
+    Some(index) => IfIndex::new(index),
+    None => panic!("an interface index is never 0"),
+};
 
 /// The reference node's coverage class with `GROUND`: its 5000 m `mesh24` distance (04 §4.2).
 const GROUND_COVERAGE: CoverageClass = CoverageClass::new(12);
@@ -635,15 +645,21 @@ fn every_reading() -> Vec<Readings> {
     let links = [
         Reading::Unknown,
         NO_INTERFACE,
-        Reading::Known(MeshLink::NotJoined),
-        Reading::Known(MeshLink::Joined),
+        Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
+        Reading::Known(MeshLink::Joined(testing::INTERFACE)),
     ];
     let units: Vec<_> = [Reading::Unknown]
         .into_iter()
         .chain(UnitState::VARIANTS.iter().copied().map(Reading::Known))
         .collect();
     let card_maxima = [Reading::Unknown, Reading::Known(TxLevel::from_dbm(23))];
-    let ipv6 = [Reading::Unknown, IPV6_ON, IPV6_OFF];
+    let ipv6 = [
+        Reading::Unknown,
+        IPV6_ON,
+        IPV6_OFF,
+        Reading::Known(Ipv6::On(REPLACED)),
+        Reading::Known(Ipv6::Off(REPLACED)),
+    ];
     let nolearn = [
         Reading::Unknown,
         Reading::Known(MeshNolearn::On),
@@ -772,10 +788,15 @@ fn assert_each_action<P>(
                         "a start right after its TX power: {case}"
                     );
                 }
-                assert_eq!(
-                    readings.ipv6,
-                    Reading::Known(Ipv6::Off(ipv6_off.interface())),
-                    "a start only with the proof of IPv6 read off on its interface: {case}"
+                let interface = ipv6_off.interface();
+                assert!(
+                    readings.ipv6 == Reading::Known(Ipv6::Off(interface))
+                        && matches!(
+                            readings.link,
+                            Reading::Known(MeshLink::NotJoined(link) | MeshLink::Joined(link))
+                                if link == interface
+                        ),
+                    "a start only with the proof of IPv6 read off on the interface it has: {case}"
                 );
             }
             BandAction::SetTxPower {
@@ -826,14 +847,14 @@ fn interfaces_created(node_toml: &str) -> Observed {
 #[case::the_interface_read(
     GROUND,
     Band::Mesh24,
-    Readings { link: Reading::Known(MeshLink::NotJoined), ..Readings::UNKNOWN },
+    Readings { link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)), ..Readings::UNKNOWN },
     &["ipv6-off: unread"]
 )]
 #[case::the_interface_read_with_ipv6_off(
     GROUND,
     Band::Mesh24,
     Readings {
-        link: Reading::Known(MeshLink::NotJoined),
+        link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
         ipv6: IPV6_OFF,
         ..Readings::UNKNOWN
     },
@@ -843,11 +864,28 @@ fn interfaces_created(node_toml: &str) -> Observed {
     GROUND,
     Band::Mesh24,
     Readings {
-        link: Reading::Known(MeshLink::NotJoined),
+        link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
         ipv6: IPV6_ON,
         ..Readings::UNKNOWN
     },
     &["ipv6-off: read-on"]
+)]
+// A reading of the interface a driver reload replaced says nothing of the one the band has now.
+#[case::ipv6_read_off_on_another_interface(
+    GROUND,
+    Band::Mesh24,
+    Readings {
+        link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
+        ipv6: Reading::Known(Ipv6::Off(REPLACED)),
+        ..Readings::UNKNOWN
+    },
+    &["ipv6-off: unread"]
+)]
+#[case::ipv6_read_off_with_the_interface_unread(
+    GROUND,
+    Band::Mesh24,
+    Readings { ipv6: IPV6_OFF, ..Readings::UNKNOWN },
+    &["ipv6-off: unread"]
 )]
 #[case::the_interface_gone(
     GROUND,
@@ -889,7 +927,7 @@ fn a_band_starts_on_the_interface_radiod_created_for_it(
 #[case::its_unit_inactive(
     GROUND,
     Before::Started,
-    link_and_unit(Reading::Known(MeshLink::Joined), INACTIVE),
+    link_and_unit(Reading::Known(MeshLink::Joined(testing::INTERFACE)), INACTIVE),
     &["ipv6-off: unread"]
 )]
 #[case::its_unit_failed_its_interface_unread(
@@ -901,13 +939,13 @@ fn a_band_starts_on_the_interface_radiod_created_for_it(
 #[case::its_unit_running(
     GROUND,
     Before::Started,
-    link_and_unit(Reading::Known(MeshLink::Joined), RUNNING),
+    link_and_unit(Reading::Known(MeshLink::Joined(testing::INTERFACE)), RUNNING),
     RUNS
 )]
 #[case::its_unit_unread(
     GROUND,
     Before::Started,
-    link_and_unit(Reading::Known(MeshLink::Joined), Reading::Unknown),
+    link_and_unit(Reading::Known(MeshLink::Joined(testing::INTERFACE)), Reading::Unknown),
     RUNS
 )]
 #[case::down_its_unit_running(
@@ -958,9 +996,8 @@ fn a_bands_actions_come_in_the_order_of_05_section_5_2() {
         },
         joined_at(22),
     );
-    assert_snapshot!(this_plan_and_the_next(&desired, observed, |_| Readings {
-        ipv6: IPV6_OFF,
-        ..Readings::UNKNOWN
+    assert_snapshot!(this_plan_and_the_next(&desired, observed, |_| {
+        testing::READY_TO_START
     }));
 }
 
@@ -997,7 +1034,7 @@ fn a_fresh_node_in_the_wrong_regdomain_sets_it_before_it_starts_its_bands() {
         &testing::desired(GROUND),
         observed,
         |before| Readings {
-            link: Reading::Known(MeshLink::NotJoined),
+            link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
             regdomain: Reading::Known(testing::regdomain("IT")),
             ipv6: IPV6_OFF,
             ..before
@@ -1011,11 +1048,10 @@ fn a_fresh_node_in_the_wrong_regdomain_sets_it_before_it_starts_its_bands() {
 fn a_start_carries_the_validators_own_plan_and_its_proofs() {
     let assessment = testing::assessment(GROUND, PASSPHRASE);
     let mut observed = interfaces_created(GROUND);
-    let ipv6_off = Readings {
-        ipv6: IPV6_OFF,
-        ..Readings::UNKNOWN
-    };
-    observed.read(PerBand::new(ipv6_off, ipv6_off));
+    observed.read(PerBand::new(
+        testing::READY_TO_START,
+        testing::READY_TO_START,
+    ));
     let plan = plan_of(&Desired::from(&assessment), &observed);
     let (
         Some(BandAction::Start {
@@ -1079,12 +1115,7 @@ fn the_kinds_of_actions_are_listed_in_the_order_a_band_runs_them() {
         Some((power, TxPowerReason::BeforeStart)),
         Some((
             (),
-            Readings {
-                ipv6: IPV6_OFF,
-                ..Readings::UNKNOWN
-            }
-            .ipv6_off()
-            .expect("IPv6 read off"),
+            testing::READY_TO_START.ipv6_off().expect("IPv6 read off"),
             StartReason::NotStarted,
         )),
         Some(MeshNolearnReason::ReadOff),

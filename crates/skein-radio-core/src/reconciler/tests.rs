@@ -92,13 +92,9 @@ fn units_as_desired(desired: &Desired) -> PerBand<Readings> {
     PerBand::new(unit(desired.mesh24()), unit(desired.mesh5()))
 }
 
-/// IPv6 read off on each band's interface, nothing else read.
+/// Each band's new interface, IPv6 read off on it, nothing else read.
 const fn ipv6_read_off() -> PerBand<Readings> {
-    let off = Readings {
-        ipv6: IPV6_OFF,
-        ..Readings::UNKNOWN
-    };
-    PerBand::new(off, off)
+    PerBand::new(testing::READY_TO_START, testing::READY_TO_START)
 }
 
 /// A core of `GROUND` at `t0` whose first plan gave each band a new interface with IPv6 off, and
@@ -581,7 +577,7 @@ fn mesh24_lines(step: Step) -> Vec<String> {
 #[case::before_its_join(
     Found::Adopted,
     Readings {
-        link: Reading::Known(MeshLink::NotJoined),
+        link: Reading::Known(MeshLink::NotJoined(testing::INTERFACE)),
         tx_power: Reading::Unknown,
         ..joined_at(15)
     },
@@ -690,7 +686,7 @@ fn an_adopted_band_is_recorded_as_started_with_no_tx_power() {
     let t0 = testing::start();
     let desired = testing::desired(GROUND);
     let joined = Readings {
-        link: Reading::Known(MeshLink::Joined),
+        link: Reading::Known(MeshLink::Joined(testing::INTERFACE)),
         unit: Reading::Known(UnitState::Running),
         ..Readings::UNKNOWN
     };
@@ -717,7 +713,7 @@ fn an_adopted_band_its_verdict_keeps_down_is_stopped() {
     let t0 = testing::start();
     let ground = testing::desired(GROUND);
     let joined = Readings {
-        link: Reading::Known(MeshLink::Joined),
+        link: Reading::Known(MeshLink::Joined(testing::INTERFACE)),
         unit: Reading::Known(UnitState::Running),
         ..Readings::UNKNOWN
     };

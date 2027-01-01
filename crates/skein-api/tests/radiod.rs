@@ -209,7 +209,7 @@ fn ground_after_the_first_run(t0: Instant) -> (config::Assessment, RadioCore, St
 
 /// Each band's new interface, not joined, its unit inactive, as [`applied`] has it.
 const fn interfaces_ready() -> PerBand<Readings> {
-    let ready = applied(MeshLink::NotJoined, UnitState::Inactive);
+    let ready = applied(MeshLink::NotJoined(testing::INTERFACE), UnitState::Inactive);
     PerBand::new(ready, ready)
 }
 
@@ -235,9 +235,9 @@ fn ground_joined_state() -> State {
     let after = PerBand::new(
         Readings {
             nolearn: Reading::Known(MeshNolearn::Off),
-            ..applied(MeshLink::Joined, UnitState::Running)
+            ..applied(MeshLink::Joined(testing::INTERFACE), UnitState::Running)
         },
-        applied(MeshLink::NotJoined, UnitState::Failed),
+        applied(MeshLink::NotJoined(testing::INTERFACE), UnitState::Failed),
     );
     let ran = plan
         .ran(BandResult::Done, BandResult::Done, after)

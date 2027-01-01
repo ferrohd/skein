@@ -29,6 +29,15 @@ pub const IPV6_OFF: Reading<Ipv6> = Reading::Known(Ipv6::Off(INTERFACE));
 /// IPv6 read on on [`INTERFACE`].
 pub const IPV6_ON: Reading<Ipv6> = Reading::Known(Ipv6::On(INTERFACE));
 
+/// What the shell reads of a band's new interface before the band starts: [`INTERFACE`], not
+/// joined, with IPv6 read off on it, and nothing else; a start takes the proof it mints (ADR-180
+/// item 9).
+pub const READY_TO_START: Readings = Readings {
+    link: Reading::Known(MeshLink::NotJoined(INTERFACE)),
+    ipv6: IPV6_OFF,
+    ..Readings::UNKNOWN
+};
+
 /// The test node's passphrase file.
 pub const PASSPHRASE: &[u8] = b"correct horse battery\n";
 
@@ -67,11 +76,7 @@ pub fn desired(node_toml: &str) -> Desired {
 pub fn applied(desired: &Desired) -> Observed {
     let mut observed = Observed::at_start();
     ran_all(plan(desired, &observed, start())).record(&mut observed);
-    let ipv6_off = Readings {
-        ipv6: IPV6_OFF,
-        ..Readings::UNKNOWN
-    };
-    observed.read(PerBand::new(ipv6_off, ipv6_off));
+    observed.read(PerBand::new(READY_TO_START, READY_TO_START));
     ran_all(plan(desired, &observed, start())).record(&mut observed);
     observed
 }
@@ -127,7 +132,7 @@ pub const fn link_and_unit(link: Reading<MeshLink>, unit: Reading<UnitState>) ->
 #[must_use]
 pub fn joined_at(level: u8) -> Readings {
     Readings {
-        link: Reading::Known(MeshLink::Joined),
+        link: Reading::Known(MeshLink::Joined(INTERFACE)),
         tx_power: Reading::Known(TxLevel::from_dbm(level)),
         card_max: Reading::Known(TxLevel::from_dbm(23)),
         regdomain: Reading::Known(regdomain("IT")),

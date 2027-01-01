@@ -516,7 +516,7 @@ fn run_steps<R: BandRules>(
         Reading::Known(_) | Reading::Unknown => None,
     };
     let set_coverage_class = coverage_class_to_set(plan.link(), readings.coverage);
-    let ipv6_off = ipv6_off_reason(&lifecycle, readings.ipv6);
+    let ipv6_off = ipv6_off_reason(&lifecycle, readings.ipv6_of_interface());
     // The start and the TX power before it wait for the proof that IPv6 is off (ADR-180 item 9).
     let proof = match &lifecycle {
         Lifecycle::Start { .. } => readings.ipv6_off(),
@@ -585,6 +585,7 @@ fn coverage_class_to_set(
             Reading::Known(Coverage::Class(_) | Coverage::Unsupported | Coverage::Unverified)
             | Reading::Unknown,
         )
+        // Unreachable for a profile the node trusts (ADR-076): A18 refuses it at build time.
         | (Err(_), Reading::Known(_) | Reading::Unknown) => None,
     }
 }
@@ -592,7 +593,9 @@ fn coverage_class_to_set(
 /// Why IPv6 is turned off on a band's interface, if it is (ADR-180 items 3 and 9, ADR-210): on
 /// every new interface, and on one the band starts on that is not read with IPv6 off, so the
 /// interface never comes up with it: the start waits for the reading. On a band that runs,
-/// whenever it is read on (a move into another network namespace turns it on again).
+/// whenever it is read on (a move into another network namespace turns it on again). `ipv6` is
+/// the reading of the interface the band has now ([`Readings::ipv6_of_interface`]): one of
+/// another index is no reading of it.
 const fn ipv6_off_reason(lifecycle: &Lifecycle, ipv6: Reading<Ipv6>) -> Option<Ipv6OffReason> {
     match lifecycle {
         Lifecycle::NewInterface { .. } => Some(Ipv6OffReason::NewInterface),

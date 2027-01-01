@@ -262,7 +262,7 @@ impl fmt::Display for TxLevel {
 }
 
 /// The link distance in metres one coverage class covers: 3 µs of air propagation time per class
-/// (IEEE 802.11-2007 table 7-27), there and back at 300 m/µs; iw 6.17 `phy.c:678-685`.
+/// (IEEE 802.11-2007 table 7-27), there and back at 300 m/µs (04 §4.2; iw 6.17 `phy.c:678-685`).
 const METRES_PER_COVERAGE_CLASS: u64 = 450;
 
 /// A card's coverage class, which sets its ACK and CCA timeouts for a link distance: 0 to 255, as
@@ -278,8 +278,9 @@ impl CoverageClass {
         Self(class)
     }
 
-    /// The class for a link `metres` long, as `iw phy <phy> set distance` computes it (ADR-210):
-    /// the distance over 450 m, rounded up, `(distance + 449) / 450` (iw 6.17 `phy.c:685`).
+    /// The class for a link `metres` long, as `iw phy <phy> set distance` computes it (04 §4.2,
+    /// ADR-210): the distance over 450 m, rounded up, `(distance + 449) / 450` (iw 6.17
+    /// `phy.c:685`).
     ///
     /// # Errors
     /// [`DistanceTooLong`] beyond class 255, 114 750 m, which iw refuses too (`phy.c:686-687`).

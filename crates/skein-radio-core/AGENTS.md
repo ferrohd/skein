@@ -32,8 +32,9 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   nothing.
 - IPv6 is turned off on every new interface, on one a band starts on that is not read with it off, and on a band that
   runs whenever it is read on (ADR-180 item 3, ADR-210). A start takes an `Ipv6Off`, which only `observed` mints, from
-  IPv6 read off on the interface (ADR-180 item 9): so a start and the `ipv6-off` before it are never in one plan, and a
-  new interface starts a trigger later, its TX power right before the start in that plan. The node's coverage class (04
+  IPv6 read off on the interface the link reading names by its index (ADR-180 item 9; a reading of another index, as
+  from before a driver reload, mints none): so a start and the `ipv6-off` before it are never in one plan, and a new
+  interface starts a trigger later, its TX power right before the start in that plan. The node's coverage class (04
   §4.2: one value for the card, the longer of the profile's two distances, as `iw phy set distance` computes it; A18
   refuses a longer distance than class 255 covers at build time) is set only on a card read with another, never on one
   its quirk module rules out (`Coverage::Unsupported`, hwsim; `Coverage::Unverified`, ADR-211) or unread. `mesh_nolearn`

@@ -21,15 +21,16 @@ pub enum Reading<T> {
     Known(T),
 }
 
-/// A band's mesh interface, as the shell reads it (rtnetlink, `wpa_supplicant`).
+/// A band's mesh interface, as the shell reads it (rtnetlink, `wpa_supplicant`), with its index:
+/// the device it is now, which a driver reload or radiod's own stop and creation change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeshLink {
     /// The band has no mesh interface.
     NoInterface,
-    /// The interface exists, and has not joined a mesh.
-    NotJoined,
-    /// The interface has joined a mesh.
-    Joined,
+    /// The interface with this index exists, and has not joined a mesh.
+    NotJoined(IfIndex),
+    /// The interface with this index has joined a mesh.
+    Joined(IfIndex),
 }
 
 /// A band's `wpa_supplicant@<band>` unit, as the shell reads its `ActiveState` (skein-systemd's
@@ -69,9 +70,11 @@ pub enum Ipv6 {
 
 /// Proof that the shell read IPv6 off on a band's interface (ADR-180 item 9), which a start takes:
 /// radiod starts a band, whose supplicant brings the interface up, only once it has read IPv6 off
-/// on it. Only this module mints one, from that reading ([`Readings`]' `ipv6`). It names the
-/// interface by its index, so a proof of an interface since deleted or moved away names a device
-/// the shell no longer finds, and the start fails with its reason rather than bring up another.
+/// on it. Only this module mints one, from that reading ([`Readings`]' `ipv6`), and only where it
+/// names the interface the link reading names: a reading of another index, as one from before a
+/// driver reload, mints none. It names the interface by its index, so a proof of an interface
+/// since deleted or moved away names a device the shell no longer finds, and the start fails with
+/// its reason rather than bring up another.
 ///
 /// ```compile_fail,E0624
 /// use std::num::NonZeroU32;
@@ -163,7 +166,8 @@ pub struct Readings {
     /// The state of the band's `wpa_supplicant@<band>` unit (ADR-196 item 4): its unit outlives
     /// a driver reload and radiod's restarts, and brings a reappearing interface up.
     pub unit: Reading<UnitState>,
-    /// IPv6 on the band's interface (ADR-180 item 3); unread while it has none.
+    /// IPv6 on the band's interface, with the index it was read on (ADR-180 items 3 and 9); it
+    /// counts only where it names the interface `link` names.
     pub ipv6: Reading<Ipv6>,
     /// The band's `mesh_nolearn` (04 §4.2), which the core takes after the join alone.
     pub nolearn: Reading<MeshNolearn>,
@@ -186,9 +190,29 @@ impl Readings {
 
     /// Whether the band has a mesh interface, as far as the shell read it.
     pub(crate) const fn has_interface(self) -> bool {
+        self.interface().is_some()
+    }
+
+    /// The index of the band's mesh interface, if the shell read one.
+    const fn interface(self) -> Option<IfIndex> {
         match self.link {
-            Reading::Known(MeshLink::NotJoined | MeshLink::Joined) => true,
-            Reading::Known(MeshLink::NoInterface) | Reading::Unknown => false,
+            Reading::Known(MeshLink::NotJoined(index) | MeshLink::Joined(index)) => Some(index),
+            Reading::Known(MeshLink::NoInterface) | Reading::Unknown => None,
+        }
+    }
+
+    /// IPv6 on the band's interface: the IPv6 reading where it names the interface the link
+    /// reading names (ADR-180 item 9). A reading of another index, as one from before a driver
+    /// reload, or with the interface unread or gone, says nothing of the interface the band has
+    /// now.
+    pub(crate) fn ipv6_of_interface(self) -> Reading<Ipv6> {
+        let read = match self.ipv6 {
+            Reading::Known(Ipv6::On(index) | Ipv6::Off(index)) => Some(index),
+            Reading::Unknown => None,
+        };
+        match (self.interface(), read) {
+            (Some(link), Some(read)) if link == read => self.ipv6,
+            (Some(_) | None, Some(_) | None) => Reading::Unknown,
         }
     }
 
@@ -208,10 +232,10 @@ impl Readings {
         self.unit_may_run().is_none()
     }
 
-    /// The proof that IPv6 is off on the band's interface, if the shell read it off (ADR-180
-    /// item 9).
-    pub(crate) const fn ipv6_off(self) -> Option<Ipv6Off> {
-        match self.ipv6 {
+    /// The proof that IPv6 is off on the band's interface, if the shell read it off on the
+    /// interface the link reading names (ADR-180 item 9).
+    pub(crate) fn ipv6_off(self) -> Option<Ipv6Off> {
+        match self.ipv6_of_interface() {
             Reading::Known(Ipv6::Off(interface)) => Some(Ipv6Off::read(interface)),
             Reading::Known(Ipv6::On(_)) | Reading::Unknown => None,
         }
@@ -220,8 +244,10 @@ impl Readings {
     /// Whether the band has joined its mesh, as far as the shell read it.
     pub(crate) const fn has_joined(self) -> bool {
         match self.link {
-            Reading::Known(MeshLink::Joined) => true,
-            Reading::Known(MeshLink::NoInterface | MeshLink::NotJoined) | Reading::Unknown => false,
+            Reading::Known(MeshLink::Joined(_)) => true,
+            Reading::Known(MeshLink::NoInterface | MeshLink::NotJoined(_)) | Reading::Unknown => {
+                false
+            }
         }
     }
 }
@@ -406,7 +432,7 @@ impl<P> ObservedBand<P> {
     /// item 1's "active" would refuse; ADR-197's check in S3.04 takes the full `ActiveState`.
     fn adopt(&mut self, adopted: Adopted<P>) -> Adoption {
         let interface = match self.readings.link {
-            Reading::Known(MeshLink::NotJoined | MeshLink::Joined) => Ok(()),
+            Reading::Known(MeshLink::NotJoined(_) | MeshLink::Joined(_)) => Ok(()),
             Reading::Known(MeshLink::NoInterface) => Err(Adoption::NoInterface),
             Reading::Unknown => Err(Adoption::InterfaceUnread),
         };
