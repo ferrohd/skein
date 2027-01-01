@@ -8,16 +8,11 @@
 # sim-multicast.py.
 {
   pkgs,
+  scenarioLib,
   simTest,
   nodeSystem,
 }:
 let
-  node = id: x: eud: ''
-    [[nodes]]
-    id = ${toString id}
-    trajectory = { kind = "static", pos = [${x}, 0.0], height_m = 1.5 }
-    eud = ${eud}
-  '';
   # Nodes 1, 4 and 7, 150 m apart in a line (seed 1, `skein-sim check --links`): 1–4 and 4–7 above
   # both bands' peering thresholds, 1–7 below them (−87 dBm on mesh24, −95 dBm on mesh5, against
   # −80 and −82, 04 §4.1), so what goes between 1 and 7 crosses node 4. Node 7's EUD never sends
@@ -30,68 +25,87 @@ let
   # EUD 1 to EUD 7, appended too, runs while the script sends node 1's datagrams to talkgroup 2
   # after the broadcasts: the bands node 4 relays its packets on, beside those of the multicast
   # packets (S2.25, #435).
-  scenario = pkgs.writeText "sim-multicast.toml" ''
-    name = "sim-multicast"
-    duration_s = 3600
-    seed = 1
-
-    [settings]
-    node.profile = "etsi"
-    node.mounting = "ground"
-    mesh.name = "a"
-
-    ${node 1 "0.0" "{ attached = true }"}
-    ${node 4 "150.0" "{ attached = true }"}
-    ${node 7 "300.0" "{ attached = true, igmp = false }"}
-
-    [[traffic]]
-    kind = "cot"
-    from = [1, 7]
-    every_s = 2
-    size_b = 578
-    start_s = 40
-    duration_s = 40
-
-    [[traffic]]
-    kind = "geochat"
-    from = [4]
-    every_s = 5
-    size_b = 141
-    start_s = 40
-    duration_s = 40
-
-    [[traffic]]
-    kind = "ptt"
-    talkgroup = 1
-    talkers = [1, 7]
-    burst_s = 2
-    every_s = 5
-    start_s = 40
-    duration_s = 40
-
-    [[traffic]]
-    kind = "broadcast"
-    from = [1, 4, 7]
-    every_s = 1
-    size_b = 64
-    start_s = 70
-    duration_s = 15
-
-    [[traffic]]
-    kind = "probe"
-    from = 1
-    to = 7
-    start_s = 90
-    duration_s = 90
-
+  scenario = scenarioLib.file "sim-multicast" {
+    name = "sim-multicast";
+    duration_s = 3600;
+    seed = 1;
+    inherit (scenarioLib) settings;
+    nodes = [
+      (scenarioLib.withEud 1 0.0 0.0)
+      (scenarioLib.withEud 4 150.0 0.0)
+      (
+        scenarioLib.static 7 300.0 0.0
+        // {
+          eud = {
+            attached = true;
+            igmp = false;
+          };
+        }
+      )
+    ];
+    traffic = [
+      {
+        kind = "cot";
+        from = [
+          1
+          7
+        ];
+        every_s = 2;
+        size_b = 578;
+        start_s = 40;
+        duration_s = 40;
+      }
+      {
+        kind = "geochat";
+        from = [ 4 ];
+        every_s = 5;
+        size_b = 141;
+        start_s = 40;
+        duration_s = 40;
+      }
+      {
+        kind = "ptt";
+        talkgroup = 1;
+        talkers = [
+          1
+          7
+        ];
+        burst_s = 2;
+        every_s = 5;
+        start_s = 40;
+        duration_s = 40;
+      }
+      {
+        kind = "broadcast";
+        from = [
+          1
+          4
+          7
+        ];
+        every_s = 1;
+        size_b = 64;
+        start_s = 70;
+        duration_s = 15;
+      }
+      {
+        kind = "probe";
+        from = 1;
+        to = 7;
+        start_s = 90;
+        duration_s = 90;
+      }
+    ];
     # Judged when the test stops the run (ADR-127 item 6): every EUD gets every other EUD's
     # broadcasts (ADR-140 item 6).
-    [[assert]]
-    name = "broadcast-delivered"
-    metric = "delivered"
-    flow = "broadcast-4"
-    thresholds = ["rate == 1"]
-  '';
+    "assert" = [
+      {
+        name = "broadcast-delivered";
+        metric = "delivered";
+        flow = "broadcast-4";
+        thresholds = [ "rate == 1" ];
+      }
+    ];
+  };
 in
 pkgs.testers.runNixOSTest {
   name = "sim-multicast";

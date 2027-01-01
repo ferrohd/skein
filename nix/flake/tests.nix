@@ -40,6 +40,8 @@
         simhostModule = self.nixosModules.simhost;
         # The simulator's VM tests' shared module, a function of the node system.
         simTest = import ../tests/vm/lib/sim.nix { simhostModule = self.nixosModules.simhost; };
+        # Scenarios as Nix values (ADR-221 item 5).
+        scenarioLib = import ../tests/vm/lib/scenarios.nix { inherit pkgs; };
         hosts = self.nixosConfigurations;
         simNode = self.nixosConfigurations.sim-node;
         nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;

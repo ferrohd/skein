@@ -7,7 +7,7 @@
 # the air; a reboot is both. Script: sim-power.py.
 {
   pkgs,
-  lib,
+  scenarioLib,
   simTest,
   nodeSystem,
 }:
@@ -41,45 +41,20 @@ let
       node = 4;
     }
   ];
-  power =
-    {
-      at,
-      kind,
-      node,
-    }:
-    ''
-      [[events]]
-      at_s = ${toString at}
-      kind = "${kind}"
-      node = ${toString node}
-    '';
   # Nodes 1 (with an EUD), 4 and 7, 100 m apart in line: each hears its neighbours on both bands
   # (seed 1, `skein-sim check --links`).
-  scenario = pkgs.writeText "sim-power.toml" ''
-    name = "sim-power"
-    duration_s = 3600
-    seed = 1
-
-    [settings]
-    node.profile = "etsi"
-    node.mounting = "ground"
-    mesh.name = "a"
-
-    [[nodes]]
-    id = 1
-    trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 1.5 }
-    eud = { attached = true }
-
-    [[nodes]]
-    id = 4
-    trajectory = { kind = "static", pos = [100.0, 0.0], height_m = 1.5 }
-
-    [[nodes]]
-    id = 7
-    trajectory = { kind = "static", pos = [200.0, 0.0], height_m = 1.5 }
-
-    ${lib.concatMapStringsSep "\n" power events}
-  '';
+  scenario = scenarioLib.file "sim-power" {
+    name = "sim-power";
+    duration_s = 3600;
+    seed = 1;
+    inherit (scenarioLib) settings;
+    nodes = [
+      (scenarioLib.withEud 1 0.0 0.0)
+      (scenarioLib.static 4 100.0 0.0)
+      (scenarioLib.static 7 200.0 0.0)
+    ];
+    events = map (power: scenarioLib.event power.at power.kind { inherit (power) node; }) events;
+  };
 in
 pkgs.testers.runNixOSTest {
   name = "sim-power";
