@@ -15,7 +15,7 @@ use crate::testbed::ports::{
     Air, LeftoverMedium, Medium, MediumAlarm, MediumError, MediumLeftover, MediumWatch,
 };
 use crate::testbed::wmediumd::WmediumdConfig;
-use crate::testbed::wserver::{SnrUpdate, WserverError};
+use crate::testbed::wserver::{LinkUpdate, WserverError};
 
 /// Fake wmediumd: once started, its air ([`FakeStarted`]) takes every link set, or refuses those
 /// after the first few if told to; it can stop by itself. Its clones share its air, so a test
@@ -30,7 +30,7 @@ pub(in crate::testbed) struct FakeMedium {
 #[derive(Debug, Default)]
 struct FakeAir {
     /// Every set it took, in order, with the time it came.
-    taken: Vec<(Instant, Vec<SnrUpdate>)>,
+    taken: Vec<(Instant, Vec<LinkUpdate>)>,
     /// The link sets so far, those it refused too.
     sets: usize,
     /// How many link sets it takes before it refuses every other, if it does.
@@ -56,7 +56,7 @@ impl FakeMedium {
     }
 
     /// Every update its links took, in order.
-    pub(in crate::testbed) fn updates(&self) -> Vec<SnrUpdate> {
+    pub(in crate::testbed) fn updates(&self) -> Vec<LinkUpdate> {
         let air = self.air();
         air.taken
             .iter()
@@ -65,7 +65,7 @@ impl FakeMedium {
     }
 
     /// Every set its links took, in order, with the time it came.
-    pub(in crate::testbed) fn sets(&self) -> Vec<(Instant, Vec<SnrUpdate>)> {
+    pub(in crate::testbed) fn sets(&self) -> Vec<(Instant, Vec<LinkUpdate>)> {
         self.air().taken.clone()
     }
 
@@ -118,7 +118,7 @@ pub(in crate::testbed) struct FakeStarted {
 impl Air for FakeStarted {
     fn set(
         &mut self,
-        updates: &[SnrUpdate],
+        updates: &[LinkUpdate],
     ) -> impl Future<Output = Result<(), MediumError>> + Send {
         let made = self.log.call::<MediumError>(Call::SetLinks(updates.len()));
         let air = Arc::clone(&self.air);

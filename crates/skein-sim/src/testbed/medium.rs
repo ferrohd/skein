@@ -27,7 +27,7 @@ use super::ports::{
 };
 use super::units::{MediumUnit, Unit};
 use super::wmediumd::WmediumdConfig;
-use super::wserver::{SnrUpdate, Wserver};
+use super::wserver::{LinkUpdate, Wserver};
 use crate::as_dyn_error;
 use crate::fs::{Durability, FileMode, blocking, remove_if_there, replace};
 
@@ -81,7 +81,7 @@ pub(crate) struct StartedWmediumd {
 }
 
 impl Air for StartedWmediumd {
-    async fn set(&mut self, updates: &[SnrUpdate]) -> Result<(), MediumError> {
+    async fn set(&mut self, updates: &[LinkUpdate]) -> Result<(), MediumError> {
         Ok(self.wserver.send(updates).await?)
     }
 }

@@ -16,7 +16,8 @@ use skein_common::units::{Db, Dbi, Dbm};
 use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 
 use super::budget::{
-    Antenna, Impairment, NotFinite, Transmitter, budget, distance, path_loss, power_sum,
+    Antenna, Impairment, LinkImpairment, NotFinite, Transmitter, budget, distance, path_loss,
+    power_sum,
 };
 use super::impairments::{Effect, Impairments};
 use super::shadowing::{StandardNormal, link_draw};
@@ -328,10 +329,15 @@ fn by_hand_impaired(attenuation: Option<f64>, interference: Option<i16>) -> Budg
         &rx,
         StandardNormal::ZERO,
         Impairment {
-            attenuation: attenuation.map(|db| Attenuation::try_from(db).expect("above 0")),
+            link: attenuation.map(degraded_by),
             interference: interference.map(Dbm::from_whole),
         },
     ))
+}
+
+/// A degradation of `db`.
+fn degraded_by(db: f64) -> LinkImpairment {
+    LinkImpairment::Degraded(Attenuation::try_from(db).expect("above 0"))
 }
 
 // Noise with a jammer at −85 dBm: −91 ⊕ −85 = −84.0270 dBm, so 8.93 dB; at −91 dBm,
@@ -352,10 +358,39 @@ fn an_attenuation_lowers_the_received_power_and_a_jammer_only_the_snr(
     let got = by_hand_impaired(attenuation, interference);
     assert_eq!(got.received(), Dbm::from_hundredths(received));
     assert_eq!(got.snr().db(), snr);
-    assert_eq!(
-        got.impairment().attenuation.map(Attenuation::get),
-        attenuation.map(|db| Db::try_from(db).expect("finite"))
-    );
+    assert_eq!(got.impairment().link, attenuation.map(degraded_by));
+    assert_eq!(got.unicast_data(), UnicastData::Carried);
+}
+
+// The by-hand link's −75.10 dBm and 16 dB, as without the gray link (ADR-204); a jammer at
+// −85 dBm takes the SNR to 9 dB, as on a link that is not gray.
+#[rstest]
+#[case::alone(None, 16)]
+#[case::jammed(Some(-85), 9)]
+fn a_gray_link_keeps_its_budget_and_loses_its_unicast_data(
+    #[case] interference: Option<i16>,
+    #[case] snr: i32,
+) {
+    let tx = Transmitter {
+        antenna: antenna(position(0.0, 0.0, 1.5), 5.0, 0.0),
+        power: Dbm::from_whole(15),
+    };
+    let rx = antenna(position(100.0, 0.0, 1.5), 5.0, 0.0);
+    let impairment = Impairment {
+        link: Some(LinkImpairment::Gray),
+        interference: interference.map(Dbm::from_whole),
+    };
+    let got = finite(budget(
+        propagation(3.0, 6.0),
+        MESH24,
+        &tx,
+        &rx,
+        StandardNormal::ZERO,
+        impairment,
+    ));
+    assert_eq!(got.received(), Dbm::from_hundredths(-7510));
+    assert_eq!(got.snr().db(), snr);
+    assert_eq!(got.unicast_data(), UnicastData::Lost);
 }
 
 fn degrade(at: u64, [a, b]: [u8; 2], bands: OnBands, db: f64) -> Event {
@@ -400,7 +435,15 @@ const UNIMPAIRED: Effect = Effect::Budget(Impairment::NONE);
 /// A link's budget with an `attenuation` (dB) and a jammer of `interference` (dBm), if any.
 fn impaired(attenuation: Option<f64>, interference: Option<i16>) -> Effect {
     Effect::Budget(Impairment {
-        attenuation: attenuation.map(|db| Attenuation::try_from(db).expect("above 0")),
+        link: attenuation.map(degraded_by),
+        interference: interference.map(Dbm::from_whole),
+    })
+}
+
+/// A gray link's budget, with a jammer of `interference` (dBm) if any.
+fn gray(interference: Option<i16>) -> Effect {
+    Effect::Budget(Impairment {
+        link: Some(LinkImpairment::Gray),
         interference: interference.map(Dbm::from_whole),
     })
 }
@@ -424,6 +467,10 @@ fn in_force_at(t: f64) -> Impairments {
                 change: LinkChange::Restore,
             },
         },
+        on_link(55, [1, 9], LinkChange::Gray),
+        on_link(55, [4, 7], LinkChange::Gray),
+        on_link(60, [9, 1], LinkChange::Cut),
+        on_link(65, [1, 9], LinkChange::Restore),
     ]);
     Impairments::at(&timeline, Duration::from_secs_f64(t))
 }
@@ -484,6 +531,15 @@ fn in_force_at(t: f64) -> Impairments {
 #[case::restored_on_its_band(50.0, Mesh24, 1, 7, UNIMPAIRED)]
 #[case::restored_on_its_band_the_other_way(50.0, Mesh24, 7, 1, UNIMPAIRED)]
 #[case::still_degraded_on_the_other_band(50.0, Mesh5, 1, 7, impaired(Some(9.0), Some(-90)))]
+// A gray link: both directions, both bands, its budget kept; the jammer near node 7 on the link into
+// it; then cut, and its restore leaves it as propagation gives it (ADR-204).
+#[case::nothing_before_the_gray_link(54.9, Mesh24, 1, 9, UNIMPAIRED)]
+#[case::the_gray_link_from_its_start(55.0, Mesh24, 1, 9, gray(None))]
+#[case::the_gray_link_the_other_way_on_mesh5(55.0, Mesh5, 9, 1, gray(None))]
+#[case::the_jammer_on_a_gray_link_into_its_node(55.0, Mesh5, 4, 7, gray(Some(-90)))]
+#[case::no_jammer_on_the_gray_link_out_of_its_node(55.0, Mesh5, 7, 4, gray(None))]
+#[case::the_gray_link_cut(60.0, Mesh24, 1, 9, Effect::Cut)]
+#[case::the_gray_link_restored_after_its_cut(65.0, Mesh5, 9, 1, UNIMPAIRED)]
 #[case::a_jammer_without_an_end_until_the_end(3600.0, Mesh5, 1, 7, impaired(Some(9.0), Some(-90)))]
 #[case::a_cut_without_a_restore_until_the_end(3600.0, Mesh24, 4, 9, Effect::Cut)]
 fn the_events_in_force_at_a_time_act_on_each_direction_of_a_link(

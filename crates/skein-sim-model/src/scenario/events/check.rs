@@ -97,6 +97,7 @@ impl Event {
                 e.band,
                 LinkChange::Degrade(e.attenuation_db),
             )?,
+            RawEvent::LinkGray(e) => on_link(e.at_s, e.nodes, e.band, LinkChange::Gray)?,
             RawEvent::JamBand(e) => Self {
                 at: e.at_s.into(),
                 action: Action::Jam {

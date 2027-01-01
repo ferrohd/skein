@@ -105,27 +105,35 @@ pub(crate) enum LinkState {
     Cut,
     /// Degraded.
     Degraded,
+    /// Gray (ADR-204).
+    Gray,
 }
 
 impl fmt::Display for LinkState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Normal => "neither cut nor degraded",
+            Self::Normal => "neither cut, degraded nor gray",
             Self::Cut => "cut",
             Self::Degraded => "degraded",
+            Self::Gray => "gray",
         })
     }
 }
 
 impl LinkState {
-    /// The state after `change`; `None` when the change cannot happen in this state.
+    /// The state after `change`; `None` when the change cannot happen in this state. A gray link
+    /// can die (cut), and its restore leaves it as propagation gives it; a cut or degraded link
+    /// turns gray only once restored, and a gray one is not degraded (ADR-204).
     #[must_use]
     pub(crate) const fn after(self, change: LinkChange) -> Option<Self> {
         match (self, change) {
-            (Self::Normal | Self::Degraded, LinkChange::Cut) => Some(Self::Cut),
+            (Self::Normal | Self::Degraded | Self::Gray, LinkChange::Cut) => Some(Self::Cut),
             (Self::Normal | Self::Degraded, LinkChange::Degrade(_)) => Some(Self::Degraded),
-            (Self::Cut | Self::Degraded, LinkChange::Restore) => Some(Self::Normal),
-            (Self::Cut, LinkChange::Cut | LinkChange::Degrade(_))
+            (Self::Normal, LinkChange::Gray) => Some(Self::Gray),
+            (Self::Cut | Self::Degraded | Self::Gray, LinkChange::Restore) => Some(Self::Normal),
+            (Self::Cut, LinkChange::Cut | LinkChange::Degrade(_) | LinkChange::Gray)
+            | (Self::Degraded, LinkChange::Gray)
+            | (Self::Gray, LinkChange::Degrade(_) | LinkChange::Gray)
             | (Self::Normal, LinkChange::Restore) => None,
         }
     }

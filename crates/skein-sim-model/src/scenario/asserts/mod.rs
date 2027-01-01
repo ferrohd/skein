@@ -580,6 +580,8 @@ impl SwitchCause {
             | EventKind::EudAttach
             | EventKind::EudDetach
             | EventKind::LinkRestore
+            // Whether a gray link's routes count as taken off is S2.14g's to decide (#810).
+            | EventKind::LinkGray
             | EventKind::JamBand => None,
         }
     }

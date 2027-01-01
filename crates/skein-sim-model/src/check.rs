@@ -14,7 +14,7 @@ use skein_common::identity::NodeId;
 use skein_config::ConfigError;
 use thiserror::Error;
 
-use crate::link::{CUT_SNR, LinkTable, Outcome};
+use crate::link::{CUT_SNR, LinkImpairment, LinkTable, Outcome};
 use crate::scenario::{ImageConfig, Run};
 
 /// What the printout says of the nodes besides how they move.
@@ -135,7 +135,10 @@ fn write_links(out: &mut String, run: &Run, at: Duration, table: &LinkTable) -> 
                 );
                 let impairment = budget.impairment();
                 let events: Vec<String> = [
-                    impairment.attenuation.map(|a| format!("degraded by {a}")),
+                    impairment.link.map(|link| match link {
+                        LinkImpairment::Degraded(a) => format!("degraded by {a}"),
+                        LinkImpairment::Gray => "gray".to_owned(),
+                    }),
                     impairment.interference.map(|i| format!("jammed at {i}")),
                 ]
                 .into_iter()

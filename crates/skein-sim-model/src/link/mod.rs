@@ -14,7 +14,8 @@ mod impairments;
 mod shadowing;
 mod table;
 
-pub use budget::{Budget, Snr};
+pub(crate) use budget::LinkImpairment;
+pub use budget::{Budget, Snr, UnicastData};
 pub use impairments::CUT_SNR;
 pub use table::{
     CardMaxMissing, CardedLinkPlan, CardedOutcome, LinkPlan, LinkRow, LinkTable, Outcome,
