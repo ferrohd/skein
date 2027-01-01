@@ -57,7 +57,8 @@ pub enum NodeFile {
     /// It was read, with the revision of its bytes, whatever they hold, UTF-8 or not, so a client
     /// can replace a file that does not parse with `If-Match` (ADR-182 item 4).
     Read(Revision),
-    /// It exists and could not be read: no revision, and the assessment says why.
+    /// It could not be read, and cannot be told absent: it exists, or its directory cannot be
+    /// searched; no revision, and the assessment says why.
     Unreadable,
 }
 
@@ -79,6 +80,7 @@ impl Loaded {
     }
 
     /// `node.toml` as the load found it: absent, read with its revision, or unreadable.
+    #[must_use]
     pub const fn node_file(&self) -> NodeFile {
         self.node_file
     }

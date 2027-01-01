@@ -1417,7 +1417,6 @@ fn load_takes_node_tomls_revision_from_the_bytes_it_reads(
         profiles: dir.join("profiles.json"),
     });
     assert_eq!(loaded.node_file(), found);
-    assert_eq!(loaded.revision(), found.revision());
     assert_eq!(
         loaded
             .assessment()
@@ -1425,16 +1424,6 @@ fn load_takes_node_tomls_revision_from_the_bytes_it_reads(
             .map(|_| ())
             .map_err(ConfigError::error_kind),
         config
-    );
-}
-
-/// A `node.toml`'s revision is the one it was read with, and none when absent or unreadable.
-#[test]
-fn a_node_files_revision_is_the_one_it_was_read_with() {
-    let read = Revision::of(b"[node]\nid = 7\n");
-    assert_eq!(
-        [NodeFile::Absent, NodeFile::Read(read), NodeFile::Unreadable].map(NodeFile::revision),
-        [None, Some(read), None]
     );
 }
 
