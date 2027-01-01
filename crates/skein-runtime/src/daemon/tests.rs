@@ -464,6 +464,43 @@ async fn a_name_used_again_fails_again_and_both_ends_are_logged() {
     );
 }
 
+/// What `run`'s panic hook logs while `panics` runs, whose panics are caught: the hook is the
+/// process's meanwhile, then the one before is back. nextest runs each test in a process of its
+/// own, so no other test's panic meets it.
+fn logged_panics(panics: impl FnOnce()) -> String {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(log_panic));
+    let log = logged(panics);
+    std::panic::set_hook(before);
+    log
+}
+
+#[test]
+fn a_panic_is_logged_with_its_payload_and_location_as_fields() {
+    let mut line = 0;
+    let log = logged_panics(|| {
+        line = line!() + 1;
+        let _unwound = std::panic::catch_unwind(|| panic!("boom"));
+        let _unwound = std::panic::catch_unwind(|| std::panic::panic_any(7_u8));
+    });
+    let events: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.split_once(" ERROR ").map(|(_time, event)| event))
+        .collect();
+    let file = file!();
+    let (boom, not_text) = (line, line.saturating_add(1));
+    assert_eq!(events.len(), 2, "{log}");
+    for (event, (payload, at)) in events.iter().zip([
+        ("\"boom\"", boom),
+        ("\"a panic whose payload is no text\"", not_text),
+    ]) {
+        let expected = format!(
+            "skein_runtime::daemon: a panic kind=panic payload={payload} location={file}:{at}:"
+        );
+        assert!(event.starts_with(&expected), "{event}\nwanted {expected}");
+    }
+}
+
 /// The main loop's error: an I/O error, "bus gone".
 fn bus_gone() -> io::Error {
     io::Error::other("bus gone")

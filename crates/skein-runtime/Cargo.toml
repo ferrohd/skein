@@ -25,7 +25,13 @@ tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-journald.workspace = true
-tracing-subscriber = { workspace = true, features = ["fmt", "registry", "std"] }
+# `env-filter`: the level from `RUST_LOG`, INFO by default (ADR-218).
+tracing-subscriber = { workspace = true, features = [
+  "env-filter",
+  "fmt",
+  "registry",
+  "std",
+] }
 # The features `server` and `client` (ADR-184, ADR-206 item 7).
 axum = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }

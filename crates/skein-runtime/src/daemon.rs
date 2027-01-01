@@ -8,6 +8,7 @@ use std::error::Error;
 use std::future::Future;
 use std::io;
 use std::iter;
+use std::panic::PanicHookInfo;
 use std::pin::pin;
 use std::process::ExitCode;
 
@@ -22,6 +23,7 @@ use tracing::{error, info, warn};
 
 use crate::log::{self, Logging};
 use crate::notify::{Notice, Notifier, NotifyError, SdNotify};
+use crate::task::PanicMessage;
 use crate::watchdog::{Pinged, Watchdog, WatchdogTimeout};
 use crate::{Drained, Stop, Supervisor, TaskEnd};
 
@@ -100,7 +102,8 @@ pub enum Readied {
 }
 
 /// Runs a daemon's process around its main loop `main` (ADR-206):
-/// - its logs go to the journal (stderr without it), and a panic is logged at error level;
+/// - its logs go to the journal (stderr without it), INFO and above unless `RUST_LOG` says
+///   otherwise (ADR-218), and a panic is logged at error level with its payload and location;
 /// - one `current_thread` runtime runs it;
 /// - SIGTERM or SIGINT sends `STOPPING=1` and requests the stop, at which `main` returns;
 /// - then every supervised task is drained, and the runtime dropped.
@@ -121,9 +124,7 @@ where
             warn!(kind = %error.kind(), error = %ErrorChain(&error), "no journal: logging to stderr");
         }
     }
-    std::panic::set_hook(Box::new(
-        |panic| error!(kind = %RunFailure::Panic, "{panic}"),
-    ));
+    std::panic::set_hook(Box::new(log_panic));
     let runtime = match Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(source) => return RunError::Runtime(source).logged(),
@@ -198,6 +199,18 @@ impl TextForm for RunFailure {
 }
 
 const _: () = is_kind::<RunFailure>();
+
+/// Logs a panic at error level, in any thread, before it unwinds: its payload and its location as
+/// fields of their own (`F_PAYLOAD`, `F_LOCATION` in the journal), which a query can select, and
+/// a fixed message. The event's own code location is this hook's, so the panic's is a field.
+fn log_panic(panic: &PanicHookInfo<'_>) {
+    error!(
+        kind = %RunFailure::Panic,
+        payload = panic.payload_as_str().unwrap_or(PanicMessage::NOT_TEXT),
+        location = panic.location().map(tracing::field::display),
+        "a panic"
+    );
+}
 
 /// Completes at the first SIGTERM or SIGINT. Listening to them keeps a later one from killing the
 /// process during the drain, which systemd's `TimeoutStopSec` bounds.

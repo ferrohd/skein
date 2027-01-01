@@ -17,7 +17,7 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   write (ADR-184 item 1), `StatusCode` and `Method` (http 1.x, re-exported), and skein-http's `StrongETag` and
   `Precondition` (ADR-222), the one strong tag the daemons share; no entity tag of its own.
 - No clock read but tokio's, which paused tests control; no environment read but `sd-notify`'s, behind the
-  `Notifier` port and `WatchdogTimeout::from_env`.
+  `Notifier` port and `WatchdogTimeout::from_env`, and `RUST_LOG`, which `run`'s logging reads once (ADR-218).
 - No detached task (ADR-157 item 4): a `Task` dropped requests its work's stop, and a `Supervisor` dropped aborts its
   tasks (tokio-util's `JoinMap`, keyed by the tasks' names, ADR-219); no `TaskTracker`, which reports no end. Two
   tasks of one name on a supervisor are a bug: `spawn` panics.
@@ -73,5 +73,11 @@ daemon's API (feature `client`, ADR-184). The root `AGENTS.md` applies; this fil
   sent again; nothing else. A plain POST (`Request::Post`) is only opened again and exchanged once. `send_retrying`
   waits for a peer as long as it is down: a supervised task runs it, selected against its stop, never the loop that
   pings the watchdog (ADR-175 item 5).
+- Logs: INFO and above unless `RUST_LOG` says otherwise (ADR-218, tracing-subscriber's `EnvFilter`): a unit's
+  `Environment=RUST_LOG=…` drop-in changes one daemon's level without a rebuild; a directive for one target leaves the
+  others off, so `info,skein_radiod=debug`. In the journal an event's own fields carry the prefix `F_`, set
+  explicitly (`F_KIND`, `F_ERROR`): `journalctl -u skein-radiod F_KIND=task-panicked`. A panic is one event,
+  `F_KIND=panic`, with `F_PAYLOAD` and `F_LOCATION` (the panic's own; the event's `CODE_FILE` is the hook's) and the
+  fixed message "a panic".
 - Metrics: every name a `MetricName` (checked at compile time, registered once) prefixed `skein_<service>_`, every
   series labelled `kind` with an outcome's or an error's kind enum, each at zero from the start (ADR-206 item 6).
