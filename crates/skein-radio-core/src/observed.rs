@@ -4,6 +4,8 @@
 //! What the core knows of each band: what the shell read, and radiod's record of what it applied,
 //! including a band the shell adopted (ADR-191).
 
+use std::cmp::Ordering;
+
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, CoverageClass, IfIndex, PerBand, Regdomain, TxLevel};
 use skein_config::{Mesh5Plan, Mesh24Plan};
@@ -283,6 +285,151 @@ impl Readings {
     }
 }
 
+/// A TX power bound radiod's shell keeps for a band's interface across radiod's restarts, in its
+/// runtime directory (ADR-226, ADR-209): at or above the level in force on that interface. Only a
+/// set that reported done creates one, at its level; before each later set on that interface the
+/// shell raises it to the new level where that is higher, and a set that fails never lowers it,
+/// so a crash at any point leaves a level at or above the one in force. It names the interface by
+/// its index, which Linux does not reuse within a boot; the runtime directory does not survive a
+/// reboot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelBound {
+    interface: IfIndex,
+    at_most: TxLevel,
+}
+
+impl LevelBound {
+    /// `at_most`, at or above the level in force on `interface`.
+    #[must_use]
+    pub const fn new(interface: IfIndex, at_most: TxLevel) -> Self {
+        Self { interface, at_most }
+    }
+
+    /// The interface it bounds the level of.
+    #[must_use]
+    pub const fn interface(self) -> IfIndex {
+        self.interface
+    }
+
+    /// The level, at or above the one in force.
+    #[must_use]
+    pub const fn at_most(self) -> TxLevel {
+        self.at_most
+    }
+}
+
+/// What the shell hands of the TX power bound it keeps for a band (ADR-226). A read of the shell's
+/// own file, not the kernel's, with a failure of its own: [`Reading`] has none, as a failed kernel
+/// read is [`Reading::Unknown`], while here a failed read must differ from none handed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LevelBoundReading {
+    /// It hands none: it keeps no bounds yet, as before ADR-226's shell part (#969). An adopted
+    /// band's level in force is its plan's formula level, as before.
+    Unread,
+    /// It keeps bounds, and could not read them: its file is unreadable or malformed.
+    Failed,
+    /// It read its bounds: the band's, if one is kept for it. A file that does not exist, as
+    /// before radiod's first set in a boot, keeps none.
+    Read(Option<LevelBound>),
+}
+
+/// What radiod knows of the TX power on a band's interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownLevel {
+    /// A set of this level reported done: the level on the interface.
+    Set(TxLevel),
+    /// At most this level: a bound its shell kept (ADR-226). The planner treats it as no level set,
+    /// and sets the formula's level once, read back at it or not, so the record becomes exact; the
+    /// TX-power stop takes it as the level in force.
+    AtMost(TxLevel),
+}
+
+impl KnownLevel {
+    /// The level, exact or an upper bound: the level in force for the TX-power stop (ADR-225
+    /// item 3).
+    #[must_use]
+    pub const fn ceiling(self) -> TxLevel {
+        match self {
+            Self::Set(level) | Self::AtMost(level) => level,
+        }
+    }
+
+    /// The higher of the two, as both are at or above the level in force (ADR-226 item 5); of two
+    /// at one level, the exact one.
+    fn higher(self, other: Self) -> Self {
+        match self.ceiling().cmp(&other.ceiling()) {
+            Ordering::Less => other,
+            Ordering::Greater => self,
+            Ordering::Equal => match (self, other) {
+                (Self::Set(_), Self::Set(_) | Self::AtMost(_)) => self,
+                (Self::AtMost(_), Self::Set(_) | Self::AtMost(_)) => other,
+            },
+        }
+    }
+}
+
+/// Why radiod cannot know the TX power in force on a band it adopted, while its shell keeps bounds
+/// (ADR-226 item 6). The text form is its label.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LevelUnknown {
+    /// The shell read its bounds, and none bounds the band's interface: none for the band, or one
+    /// for another interface.
+    #[strum(to_string = "not-kept")]
+    NotKept,
+    /// The shell could not read its bounds.
+    #[strum(to_string = "unreadable")]
+    Unreadable,
+}
+
+impl TextForm for LevelUnknown {
+    const WHAT: &'static str = "unknown TX power level";
+}
+
+/// The TX power of a band radiod started or adopted, as far as it knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartedLevel {
+    /// It knows of no level set: a start at the driver's default (L5), or an adoption while the
+    /// shell hands no bounds. The plan's formula level estimates the level in force, and the
+    /// planner sets it once, as for a bound.
+    Estimated,
+    /// It knows this of it.
+    Known(KnownLevel),
+    /// It cannot know it: an adoption while the shell keeps bounds, with none for the band's
+    /// interface, or none readable (ADR-226 item 6). While its link is unread and its unit may
+    /// run, the band is stopped; once the link is read, the formula's level is set, as for a
+    /// bound.
+    Unknown(LevelUnknown),
+}
+
+/// The level an adoption records (ADR-226 items 3 and 5 to 7), of the level radiod set on its own
+/// interface, `own`, and the bound its shell kept for the band, `kept`, which counts on
+/// `interface`, the band's link as read, alone. With the shell handing no bounds, `own`, or the
+/// plan's estimate. With a bound for `interface`, the higher of it and `own`, as both are at or
+/// above the level in force. With none for `interface`, or none readable, unknown, `own` or not:
+/// a higher set that did not report done may have left it above `own`.
+fn adopted_level(
+    own: Option<KnownLevel>,
+    kept: LevelBoundReading,
+    interface: Option<IfIndex>,
+) -> StartedLevel {
+    let kept = match kept {
+        LevelBoundReading::Read(Some(bound)) if interface == Some(bound.interface()) => {
+            KnownLevel::AtMost(bound.at_most())
+        }
+        // One of another index bounds an interface that is gone (ADR-226 item 3).
+        LevelBoundReading::Read(Some(_) | None) => {
+            return StartedLevel::Unknown(LevelUnknown::NotKept);
+        }
+        LevelBoundReading::Failed => return StartedLevel::Unknown(LevelUnknown::Unreadable),
+        LevelBoundReading::Unread => {
+            return own.map_or(StartedLevel::Estimated, StartedLevel::Known);
+        }
+    };
+    StartedLevel::Known(own.map_or(kept, |own| own.higher(kept)))
+}
+
 /// radiod's record of what it applied to a band. No read-back shows the passphrase a band joined
 /// with (radiod writes it into `wpa_supplicant`'s configuration, S3.04), so the core compares the
 /// desired plan with the one it started the band with. `P` is the band's plan: the validator's, as
@@ -301,14 +448,15 @@ pub enum Applied<P> {
         /// start that timed out may have come up all the same (ADR-192), so it is the level in
         /// force for the TX-power stop (ADR-225 item 3). It never lets a start skip its set: every
         /// start sets the level again (ADR-193 item 2).
-        tx_power: Option<TxLevel>,
+        tx_power: Option<KnownLevel>,
     },
     /// radiod started the band with `plan`, or adopted it running as `plan` has it (ADR-191).
     Started {
         /// The plan the band started or was adopted with.
         plan: P,
-        /// The TX power radiod set right before the start or since, if it did.
-        tx_power: Option<TxLevel>,
+        /// The TX power radiod set right before the start or since, or what an adoption knows of
+        /// it.
+        tx_power: StartedLevel,
     },
 }
 
@@ -339,16 +487,16 @@ impl<P> Applied<P> {
         }
     }
 
-    /// The record with the TX power set to `level` on the band's interface, which a band radiod
-    /// stopped has none of.
+    /// The record with the TX power set to `level` on the band's interface, a set that reported
+    /// done, which a band radiod stopped has none of.
     fn with_tx_power(self, level: TxLevel) -> Self {
         match self {
             Self::Started { plan, tx_power: _ } => Self::Started {
                 plan,
-                tx_power: Some(level),
+                tx_power: StartedLevel::Known(KnownLevel::Set(level)),
             },
             Self::InterfaceCreated { tx_power: _ } => Self::InterfaceCreated {
-                tx_power: Some(level),
+                tx_power: Some(KnownLevel::Set(level)),
             },
             Self::Stopped => Self::Stopped,
         }
@@ -393,7 +541,11 @@ impl<P> Recording<P> {
             }
             | BandAction::Ipv6Off { reason: _ }
             | BandAction::SetMeshNolearn { reason: _ } => self,
-            BandAction::SetTxPower { power, reason } => match reason {
+            BandAction::SetTxPower {
+                power,
+                interface: _,
+                reason,
+            } => match reason {
                 TxPowerReason::BeforeStart => Self::BeforeStart {
                     record: self.into_record(),
                     level: power.level(),
@@ -408,8 +560,10 @@ impl<P> Recording<P> {
                 reason: _,
             } => {
                 let tx_power = match self {
-                    Self::Applied(_) => None,
-                    Self::BeforeStart { record: _, level } => Some(level),
+                    Self::Applied(_) => StartedLevel::Estimated,
+                    Self::BeforeStart { record: _, level } => {
+                        StartedLevel::Known(KnownLevel::Set(level))
+                    }
                 };
                 Self::Applied(Applied::Started { plan, tx_power })
             }
@@ -465,18 +619,22 @@ impl<P> ObservedBand<P> {
     }
 
     /// Records a band the shell adopted as radiod's record would be after starting it itself
-    /// (ADR-191 item 1): started with the plan the shell's check passed for, and no TX power, so
-    /// the TX power reconciles from its read-back after the join, or is set before it. Only a
-    /// band radiod has no record of starting is adopted, which includes one whose interface
-    /// radiod created (its start may have failed while the unit still came up, ADR-192): on an
-    /// interface radiod set a level on, the record keeps that level, the one in force (ADR-225
-    /// item 3). A start radiod recorded stands, as it knows the level radiod set. An adoption
-    /// whose own readings do not show the band's interface and its unit running contradicts
-    /// ADR-191 item 1 and is refused: the band is then planned as one radiod has no record of.
+    /// (ADR-191 item 1): started with the plan the shell's check passed for, and no exact TX
+    /// power, so the formula's level is set once its link is read, or before its next start
+    /// (ADR-226 item 4).
+    /// Only a band radiod has no record of starting is adopted, which includes one whose interface
+    /// radiod created (its start may have failed while the unit still came up, ADR-192). The
+    /// record's level is the level in force for the TX-power stop (ADR-225 item 3): the one radiod
+    /// set on its own interface, the bound its shell kept for the band's interface, `kept`, the
+    /// higher of the two, or unknown, after radiod's restart and within a run alike (ADR-226 items
+    /// 3 and 5 to 7, [`adopted_level`]). A start radiod recorded stands, as it knows the level radiod
+    /// set. An adoption whose own readings do not show the band's interface and its unit running
+    /// contradicts ADR-191 item 1 and is refused: the band is then planned as one radiod has no
+    /// record of.
     /// "Running" is the core's `UnitState::Running`, which also covers `activating` and
     /// `deactivating`, which ADR-191 item 1's "active" would refuse; ADR-197's check in S3.04
     /// takes the full `ActiveState`.
-    fn adopt(&mut self, adopted: Adopted<P>) -> Adoption {
+    fn adopt(&mut self, adopted: Adopted<P>, kept: LevelBoundReading) -> Adoption {
         let interface = match self.readings.link {
             Reading::Known(MeshLink::NotJoined(_) | MeshLink::Joined(_)) => Ok(()),
             Reading::Known(MeshLink::NoInterface) => Err(Adoption::NoInterface),
@@ -491,10 +649,11 @@ impl<P> ObservedBand<P> {
         };
         // radiod set it on its own interface: the level in force, as for a start it recorded
         // (ADR-225 item 3).
-        let kept = match &self.applied {
+        let own = match &self.applied {
             Applied::InterfaceCreated { tx_power } => *tx_power,
             Applied::Stopped | Applied::Started { .. } => None,
         };
+        let level = adopted_level(own, kept, self.readings.interface());
         match (&self.applied, interface.and(unit)) {
             (
                 Applied::Started {
@@ -507,7 +666,7 @@ impl<P> ObservedBand<P> {
             (Applied::Stopped | Applied::InterfaceCreated { .. }, Ok(())) => {
                 self.applied = Applied::Started {
                     plan: *adopted.plan,
-                    tx_power: kept,
+                    tx_power: level,
                 };
                 Adoption::Recorded
             }
@@ -593,12 +752,13 @@ impl TextForm for Adoption {
 /// What the shell hands back after a [`Command::Observe`](crate::Command::Observe): each band's
 /// readings, which replace those before (the parts it did not read again as it last read them),
 /// and each band it adopted (ADR-191), at radiod's start or whenever it finds a band running that
-/// radiod has no record of.
+/// radiod has no record of, with what the shell read of the TX power bounds it keeps (ADR-226).
 #[derive(Debug)]
 pub struct Observation {
     readings: PerBand<Readings>,
     mesh24: Option<Adopted<Mesh24Plan>>,
     mesh5: Option<Adopted<Mesh5Plan>>,
+    level_bounds: PerBand<LevelBoundReading>,
 }
 
 impl Observation {
@@ -609,6 +769,19 @@ impl Observation {
             readings,
             mesh24: None,
             mesh5: None,
+            level_bounds: PerBand::new(LevelBoundReading::Unread, LevelBoundReading::Unread),
+        }
+    }
+
+    /// The same, with what the shell read of the TX power bounds it keeps for each band's interface
+    /// across radiod's restarts (ADR-226). The core takes a band's only when it records an adoption
+    /// of it (ADR-226 items 3 and 5 to 7); a shell that keeps bounds hands them with every
+    /// observation, as each may adopt a band (ADR-226, the shell's contract, item 1).
+    #[must_use]
+    pub fn with_level_bounds(self, level_bounds: PerBand<LevelBoundReading>) -> Self {
+        Self {
+            level_bounds,
+            ..self
         }
     }
 
@@ -682,11 +855,12 @@ impl Observed {
             readings,
             mesh24,
             mesh5,
+            level_bounds,
         } = observation;
         self.read(readings);
         PerBand::new(
-            mesh24.map(|adopted| self.mesh24.adopt(adopted)),
-            mesh5.map(|adopted| self.mesh5.adopt(adopted)),
+            mesh24.map(|adopted| self.mesh24.adopt(adopted, level_bounds[Band::Mesh24])),
+            mesh5.map(|adopted| self.mesh5.adopt(adopted, level_bounds[Band::Mesh5])),
         )
     }
 

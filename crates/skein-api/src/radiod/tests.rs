@@ -401,9 +401,9 @@ fn every_action_with_each_of_its_reasons_is_its_kinds_and_parses_back() {
             count = count.saturating_add(1);
         }
     }
-    // Each action's reasons: 5 stop, 1 regdomain, 1 coverage class, 3 create-interface, 3 IPv6
+    // Each action's reasons: 6 stop, 1 regdomain, 1 coverage class, 3 create-interface, 3 IPv6
     // off, 4 TX power, 2 start, 1 `mesh_nolearn`.
-    assert_eq!(count, 20);
+    assert_eq!(count, 21);
 }
 
 #[rstest]

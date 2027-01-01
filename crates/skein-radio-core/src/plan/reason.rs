@@ -14,7 +14,7 @@ use skein_common::radio::{CoverageClass, Regdomain, TxLevel};
 use skein_config::DownReason;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
-use crate::observed::MayRun;
+use crate::observed::{LevelUnknown, MayRun};
 
 /// A part of a band's plan whose change makes the band start again (05 §5.3: a mounting change
 /// never does on `mesh24`, as its plan does not hold the mounting). The antenna data and the power
@@ -117,6 +117,12 @@ pub enum StopReason {
     /// the formula's level, set before the join (ADR-193), once the link is read (ADR-225 item 3).
     #[strum_discriminants(strum(to_string = "tx-power-lowered"))]
     TxPowerLowered(TxLevelDrop),
+    /// Its unit may run on an interface the shell adopted it on, its link is unread, and radiod
+    /// cannot know the TX power in force: its shell keeps levels, and none bounds that interface
+    /// (owner decision of 2027-01-01, ADR-226 item 6). The band starts again, its level set before
+    /// the join, once the link is read.
+    #[strum_discriminants(strum(to_string = "tx-power-unknown"))]
+    TxPowerUnknown(LevelUnknown),
 }
 
 /// A TX power level in force and the lower one the formula gives now: `to` is below `from`, which
@@ -190,6 +196,7 @@ impl fmt::Display for StopReason {
             Self::UnitMayRun(unit) => write!(f, "{kind} ({unit})"),
             Self::Unrecorded => write!(f, "{kind}"),
             Self::TxPowerLowered(drop) => write!(f, "{kind} ({drop})"),
+            Self::TxPowerUnknown(why) => write!(f, "{kind} ({why})"),
         }
     }
 }
@@ -404,8 +411,10 @@ pub enum TxPowerReason {
     /// that it never joins at the driver's default power (05 §5.2 step 4, ADR-193 item 2).
     #[strum_discriminants(strum(to_string = "before-start"))]
     BeforeStart,
-    /// radiod started the band and has no record of setting its TX power since, and no reading
-    /// after the join shows it.
+    /// radiod started or adopted the band and knows of no level it set exactly since (the plan's
+    /// estimate, its shell's bound, or none), so it sets the formula's level once, even where a
+    /// reading after the join shows it, and its record becomes exact (owner decision of
+    /// 2027-01-01, ADR-226 item 4).
     #[strum_discriminants(strum(to_string = "not-set"))]
     NotSet,
     /// The driver reads back this level after the join, and the formula gives another (drift

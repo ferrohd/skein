@@ -1,4 +1,4 @@
-# ADR-191 A restarted radiod adopts the bands it finds running, proven by the configuration it rendered **[Amended by ADR-197: the core decides the adoption from the shell's reads; ADR-209: item 4, the directory is `/run/skein/radiod`; ADR-225: item 1, an adoption of radiod's own interface keeps the level radiod set on it]**
+# ADR-191 A restarted radiod adopts the bands it finds running, proven by the configuration it rendered **[Amended by ADR-197: the core decides the adoption from the shell's reads; ADR-209: item 4, the directory is `/run/skein/radiod`; ADR-225: item 1, an adoption of radiod's own interface keeps the level radiod set on it; ADR-226: item 1, an adoption records the higher of radiod's own level and its shell's bound, or an unknown level]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31

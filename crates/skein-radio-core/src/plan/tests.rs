@@ -13,7 +13,10 @@ use skein_common::radio::{Band, IfIndex, Mounting, TxLevel};
 use skein_config::{DownReason, MissingItem};
 
 use super::*;
-use crate::observed::{Adopted, Adoption, Coverage, Ipv6, MeshNolearn, Observation, UnitState};
+use crate::observed::{
+    Adopted, Adoption, Coverage, Ipv6, KnownLevel, LevelBoundReading, MeshNolearn, Observation,
+    StartedLevel, UnitState,
+};
 use crate::testing::{
     self, FRESH, GROUND, IPV6_OFF, IPV6_ON, JOINED, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET,
     joined, joined_at, lines, link_and_unit,
@@ -467,25 +470,49 @@ enum Before {
     Started,
     /// It started each band with the plan of another passphrase.
     StartedWithAnotherPassphrase,
-    /// The shell adopted each band running (ADR-191), as after every radiod restart: started, with
-    /// no TX power recorded. `mesh24` with `GROUND`'s plan; `mesh5` with the plan of a 3 dBi
-    /// antenna, as before an `/apply` that raised its gain to `GROUND`'s 5 dBi, so its level in
-    /// force is above `GROUND`'s 22 dBm where the card allows it.
+    /// The shell adopted each band running (ADR-191), as after every radiod restart, handing no
+    /// TX power bounds, as before it keeps them (ADR-226): started, with the TX power estimated.
+    /// `mesh24` with `GROUND`'s plan; `mesh5` with the plan of a 3 dBi antenna, as before an
+    /// `/apply` that raised its gain to `GROUND`'s 5 dBi, so its level in force is above
+    /// `GROUND`'s 22 dBm where the card allows it.
     Adopted,
     /// It set each band's TX power on the interface it created, and the start did not report
     /// done: it timed out (ADR-192), and may have come up all the same.
     StartTimedOut,
+    /// The shell adopted each band running with `GROUND`'s plan after radiod's restart, with the
+    /// bound it kept of each band's TX power (ADR-226): `mesh5` at most 23 dBm, above `GROUND`'s
+    /// 22 dBm, as set before an antenna change written while radiod was down. The oracle reads the
+    /// level back from the record, so this checks the stop against the record; the adoption's rule
+    /// itself is `observed::tests`'.
+    AdoptedWithBound,
+    /// The same, with no bound kept for either band (ADR-226 item 6): the level in force unknown.
+    AdoptedWithNoBound,
 }
 
 impl Before {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Nothing,
         Self::InterfaceCreated,
         Self::Started,
         Self::StartedWithAnotherPassphrase,
         Self::Adopted,
         Self::StartTimedOut,
+        Self::AdoptedWithBound,
+        Self::AdoptedWithNoBound,
     ];
+
+    /// Whether radiod's record has the band started, or adopted, with `GROUND`'s plan.
+    const fn runs_with_the_desired_plan(self) -> bool {
+        match self {
+            Self::Started | Self::Adopted | Self::AdoptedWithBound | Self::AdoptedWithNoBound => {
+                true
+            }
+            Self::Nothing
+            | Self::InterfaceCreated
+            | Self::StartedWithAnotherPassphrase
+            | Self::StartTimedOut => false,
+        }
+    }
 
     /// What the core knows after it, with nothing read.
     fn observed(self) -> Observed {
@@ -498,6 +525,17 @@ impl Before {
             )),
             Self::Adopted => adopted(&ground_with("[radio.mesh5]\nantenna_gain_dbi = 3.0\n")),
             Self::StartTimedOut => start_timed_out(GROUND),
+            Self::AdoptedWithBound => adopted_with(
+                GROUND,
+                PerBand::new(
+                    LevelBoundReading::Read(None),
+                    testing::level_bound(testing::INTERFACE, 23),
+                ),
+            ),
+            Self::AdoptedWithNoBound => adopted_with(
+                GROUND,
+                PerBand::new(LevelBoundReading::Read(None), LevelBoundReading::Read(None)),
+            ),
         }
     }
 }
@@ -667,8 +705,17 @@ fn while_its_link_is_unread_a_band_creates_no_interface_and_acts_on_none(
 }
 
 /// What radiod knows at its start once the shell adopted each band running as `node_toml` has it
-/// (ADR-191): the readings of the adoption, each band joined with its unit running.
+/// (ADR-191), handing no TX power bounds: the readings of the adoption, each band joined with its
+/// unit running.
 fn adopted(node_toml: &str) -> Observed {
+    adopted_with(
+        node_toml,
+        PerBand::new(LevelBoundReading::Unread, LevelBoundReading::Unread),
+    )
+}
+
+/// The same, with what the shell read of the TX power bounds it kept for each band (ADR-226).
+fn adopted_with(node_toml: &str, level_bounds: PerBand<LevelBoundReading>) -> Observed {
     let desired = testing::desired(node_toml);
     let running = Readings {
         unit: RUNNING,
@@ -678,7 +725,8 @@ fn adopted(node_toml: &str) -> Observed {
     let adoptions = observed.observe(
         Observation::new(PerBand::new(running, running))
             .adopting_mesh24(Adopted::checked(testing::mesh24_plan(&desired).clone()))
-            .adopting_mesh5(Adopted::checked(testing::mesh5_plan(&desired).clone())),
+            .adopting_mesh5(Adopted::checked(testing::mesh5_plan(&desired).clone()))
+            .with_level_bounds(level_bounds),
     );
     assert_eq!(
         adoptions,
@@ -726,7 +774,7 @@ fn an_adopted_start_that_timed_out_keeps_its_level_and_is_stopped_for_a_lower_on
         observed.mesh24().applied().as_ref().map(|_| ()),
         Applied::Started {
             plan: (),
-            tx_power: Some(TxLevel::from_dbm(15))
+            tx_power: StartedLevel::Known(KnownLevel::Set(TxLevel::from_dbm(15)))
         }
     );
     observed.read(PerBand::new(unread_with(RUNNING), JOINED));
@@ -734,6 +782,263 @@ fn an_adopted_start_that_timed_out_keeps_its_level_and_is_stopped_for_a_lower_on
     assert_eq!(
         lines(plan.mesh24()),
         to_strings(&["stop: tx-power-lowered (15 dBm to 13 dBm)"])
+    );
+}
+
+/// ADR-226: after radiod's restart, the shell adopts a band whose antenna change was written while
+/// radiod was down, so the adopted plan's formula gives the new, lower level. The bound its shell
+/// kept for the band's interface replaces that estimate, above or below it: one above stops the
+/// band while its link is unread. Where the shell keeps bounds and none bounds that interface, or
+/// it cannot read them, radiod cannot know the level in force, and the band is stopped (owner
+/// decision of 2027-01-01, item 6); not where its unit is read stopped, as nothing transmits. With
+/// no bounds handed, as before the shell keeps them, the plan's formula estimates it, as before.
+#[rstest]
+#[case::a_bound_above_the_new_level(
+    testing::level_bound(testing::INTERFACE, 15),
+    RUNNING,
+    &["stop: tx-power-lowered (15 dBm to 13 dBm)"]
+)]
+#[case::a_bound_at_the_new_level(
+    testing::level_bound(testing::INTERFACE, 13),
+    RUNNING,
+    LINK_UNREAD
+)]
+#[case::a_bound_below_the_new_level(
+    testing::level_bound(testing::INTERFACE, 12),
+    RUNNING,
+    LINK_UNREAD
+)]
+#[case::a_bound_of_another_interface(
+    testing::level_bound(REPLACED, 15),
+    RUNNING,
+    &["stop: tx-power-unknown (not-kept)"]
+)]
+#[case::no_bound_for_the_band(
+    LevelBoundReading::Read(None),
+    RUNNING,
+    &["stop: tx-power-unknown (not-kept)"]
+)]
+#[case::bounds_not_readable(
+    LevelBoundReading::Failed,
+    RUNNING,
+    &["stop: tx-power-unknown (unreadable)"]
+)]
+#[case::its_unit_unread(
+    LevelBoundReading::Read(None),
+    Reading::Unknown,
+    &["stop: tx-power-unknown (not-kept)"]
+)]
+#[case::its_unit_stopped(LevelBoundReading::Read(None), INACTIVE, LINK_UNREAD)]
+#[case::no_bounds_handed(LevelBoundReading::Unread, RUNNING, LINK_UNREAD)]
+fn after_a_restart_an_adopted_band_is_stopped_for_a_level_below_its_bound_or_an_unknown_one(
+    #[case] kept: LevelBoundReading,
+    #[case] unit: Reading<UnitState>,
+    #[case] expected: &[&str],
+) {
+    let lower = ground_with(HIGHER_GAIN);
+    let mut observed = adopted_with(&lower, PerBand::new(kept, LevelBoundReading::Unread));
+    observed.read(PerBand::new(unread_with(unit), JOINED));
+    let plan = plan_of(&testing::desired(&lower), &observed);
+    assert_eq!(lines(plan.mesh24()), to_strings(expected));
+}
+
+/// ADR-226 item 5, within a run: a start timed out after its set of 15 dBm, and the next
+/// attempt's set of 17 dBm, after an `/apply` that raised the level, timed out too. radiod's record
+/// keeps 15 dBm, while its shell's bound is 17 dBm, as that set may have applied. An adoption of the
+/// band takes the higher, so an `/apply` back to 15 dBm stops it while its link is unread. With no
+/// bounds handed, the record's 15 dBm stands, and nothing stops.
+#[rstest]
+#[case::with_the_bound(
+    testing::level_bound(testing::INTERFACE, 17),
+    &["stop: tx-power-lowered (17 dBm to 15 dBm)"]
+)]
+#[case::with_no_bounds_handed(LevelBoundReading::Unread, LINK_UNREAD)]
+fn an_adoption_within_a_run_takes_the_bound_of_a_set_that_timed_out(
+    #[case] kept: LevelBoundReading,
+    #[case] expected: &[&str],
+) {
+    let higher = testing::desired(&ground_with(HIGHER_LEVEL));
+    let mut observed = start_timed_out(GROUND);
+    observed.read(PerBand::new(
+        testing::READY_TO_START,
+        testing::READY_TO_START,
+    ));
+    let plan = plan_of(&higher, &observed);
+    assert_eq!(
+        lines(plan.mesh24()),
+        to_strings(&["set-tx-power 17 dBm: before-start", "start: not-started"])
+    );
+    let timed_out = BandResult::Failed {
+        at: BandActionKind::SetTxPower,
+        error: "command-timeout",
+    };
+    testing::ran(plan, timed_out, timed_out).record(&mut observed);
+    let running = Readings {
+        unit: RUNNING,
+        ..JOINED
+    };
+    let adoptions = observed.observe(
+        Observation::new(PerBand::new(running, running))
+            .adopting_mesh24(Adopted::checked(testing::mesh24_plan(&higher).clone()))
+            .with_level_bounds(PerBand::new(kept, LevelBoundReading::Unread)),
+    );
+    assert_eq!(adoptions, PerBand::new(Some(Adoption::Recorded), None));
+    observed.read(PerBand::new(unread_with(RUNNING), JOINED));
+    let plan = plan_of(&testing::desired(GROUND), &observed);
+    assert_eq!(lines(plan.mesh24()), to_strings(expected));
+}
+
+/// The feeder loss that brings `mesh24`'s 15 dBm up to 17 dBm (05 §2.3).
+const HIGHER_LEVEL: &str = "[radio.mesh24]\nfeed_loss_db = 2.0\n";
+
+/// ADR-226 item 4: a record that is not exact (a bound, an unknown level, an estimate) is no level
+/// set, so once the link is read an adopted band is set the formula's level once, even where the
+/// bound is that level or a read-back after the join shows it (owner decision of 2027-01-01); a
+/// read-back at another level sets it too, as for any band.
+#[rstest]
+#[case::a_bound_at_its_level(
+    testing::level_bound(testing::INTERFACE, 15),
+    Reading::Unknown,
+    &["set-tx-power 15 dBm: not-set"]
+)]
+#[case::an_unknown_level(
+    LevelBoundReading::Read(None),
+    Reading::Unknown,
+    &["set-tx-power 15 dBm: not-set"]
+)]
+#[case::an_estimated_level(
+    LevelBoundReading::Unread,
+    Reading::Unknown,
+    &["set-tx-power 15 dBm: not-set"]
+)]
+#[case::read_back_at_its_level(
+    testing::level_bound(testing::INTERFACE, 15),
+    Reading::Known(TxLevel::from_dbm(15)),
+    &["set-tx-power 15 dBm: not-set"]
+)]
+#[case::a_bound_above_its_level_read_back_at_it(
+    testing::level_bound(testing::INTERFACE, 17),
+    Reading::Known(TxLevel::from_dbm(15)),
+    &["set-tx-power 15 dBm: not-set"]
+)]
+#[case::an_unknown_level_read_back_at_its_level(
+    LevelBoundReading::Read(None),
+    Reading::Known(TxLevel::from_dbm(15)),
+    &["set-tx-power 15 dBm: not-set"]
+)]
+#[case::an_estimated_level_read_back_at_it(
+    LevelBoundReading::Unread,
+    Reading::Known(TxLevel::from_dbm(15)),
+    &["set-tx-power 15 dBm: not-set"]
+)]
+#[case::an_unknown_level_read_back_at_another(
+    LevelBoundReading::Read(None),
+    Reading::Known(TxLevel::from_dbm(18)),
+    &["set-tx-power 15 dBm: read-back-differs (18 dBm)"]
+)]
+fn once_its_link_is_read_an_adopted_band_whose_level_is_not_exact_is_set_it_once(
+    #[case] kept: LevelBoundReading,
+    #[case] read_back: Reading<TxLevel>,
+    #[case] expected: &[&str],
+) {
+    let mut observed = adopted_with(GROUND, PerBand::new(kept, LevelBoundReading::Unread));
+    observed.read(PerBand::new(joined_reading_back(read_back), JOINED));
+    let plan = plan_of(&testing::desired(GROUND), &observed);
+    assert_eq!(lines(plan.mesh24()), to_strings(expected));
+}
+
+/// ADR-226: a TX power set names the interface the band's link reading names, the one the start
+/// after it takes its proof on, or the one the band runs on: the shell sets the level there alone,
+/// and keys its bound by it.
+#[rstest]
+#[case::before_a_start(Before::InterfaceCreated, testing::READY_TO_START)]
+#[case::on_a_running_band(
+    Before::Started,
+    joined_reading_back(Reading::Known(TxLevel::from_dbm(18)))
+)]
+fn a_tx_power_set_names_the_bands_interface(#[case] before: Before, #[case] mesh24: Readings) {
+    let mut observed = before.observed();
+    observed.read(PerBand::new(mesh24, JOINED));
+    let plan = plan_of(&testing::desired(GROUND), &observed);
+    let set_on: Vec<_> = plan
+        .mesh24()
+        .actions()
+        .iter()
+        .filter_map(|action| {
+            if let BandAction::SetTxPower { interface, .. } = action {
+                Some(*interface)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(set_on, [testing::INTERFACE]);
+}
+
+/// ADR-226 item 4 (owner decision of 2027-01-01): an adopted band whose level is unknown, once
+/// set, is exact: read back at its level it settles, and a later unread link stops it no more.
+#[test]
+fn an_unknown_level_set_once_stops_the_band_no_more_at_an_unread_link() {
+    let mut observed = adopted_with(
+        GROUND,
+        PerBand::new(LevelBoundReading::Read(None), LevelBoundReading::Unread),
+    );
+    let at_its_level = joined_reading_back(Reading::Known(TxLevel::from_dbm(15)));
+    observed.read(PerBand::new(unread_with(RUNNING), JOINED));
+    let desired = testing::desired(GROUND);
+    assert_eq!(
+        lines(plan_of(&desired, &observed).mesh24()),
+        to_strings(&["stop: tx-power-unknown (not-kept)"])
+    );
+    observed.read(PerBand::new(at_its_level, JOINED));
+    let plan = plan_of(&desired, &observed);
+    assert_eq!(
+        lines(plan.mesh24()),
+        to_strings(&["set-tx-power 15 dBm: not-set"])
+    );
+    testing::ran(plan, BandResult::Done, BandResult::Done).record(&mut observed);
+    observed.read(PerBand::new(at_its_level, JOINED));
+    assert_eq!(
+        lines(plan_of(&desired, &observed).mesh24()),
+        to_strings(&["nothing to do: runs"])
+    );
+    observed.read(PerBand::new(unread_with(RUNNING), JOINED));
+    assert_eq!(
+        lines(plan_of(&desired, &observed).mesh24()),
+        to_strings(LINK_UNREAD)
+    );
+}
+
+/// What the shell reads of a band that runs joined on a 23 dBm card, its TX power read back as
+/// `read_back`.
+const fn joined_reading_back(read_back: Reading<TxLevel>) -> Readings {
+    Readings {
+        link: Reading::Known(testing::joined(read_back, Reading::Unknown)),
+        card_max: Reading::Known(TxLevel::from_dbm(23)),
+        unit: RUNNING,
+        ..Readings::UNKNOWN
+    }
+}
+
+/// ADR-226 item 4: the set an adopted band's bound leads to makes its record exact.
+#[test]
+fn a_set_after_an_adoption_at_a_bound_makes_the_record_exact() {
+    let mut observed = adopted_with(
+        GROUND,
+        PerBand::new(
+            testing::level_bound(testing::INTERFACE, 15),
+            LevelBoundReading::Unread,
+        ),
+    );
+    observed.read(PerBand::new(joined_reading_back(Reading::Unknown), JOINED));
+    let plan = plan_of(&testing::desired(GROUND), &observed);
+    testing::ran(plan, BandResult::Done, BandResult::Done).record(&mut observed);
+    assert_eq!(
+        observed.mesh24().applied().as_ref().map(|_| ()),
+        Applied::Started {
+            plan: (),
+            tx_power: StartedLevel::Known(KnownLevel::Set(TxLevel::from_dbm(15)))
+        }
     );
 }
 
@@ -745,7 +1050,7 @@ fn a_start_after_one_that_timed_out_sets_its_tx_power_again() {
     assert_eq!(
         observed.mesh24().applied().as_ref().map(|_| ()),
         Applied::InterfaceCreated {
-            tx_power: Some(TxLevel::from_dbm(15))
+            tx_power: Some(KnownLevel::Set(TxLevel::from_dbm(15)))
         }
     );
     observed.read(PerBand::new(
@@ -796,12 +1101,7 @@ const HIGHER_GAIN: &str = "[radio.mesh24]\nantenna_gain_dbi = 7.0\n";
     LINK_UNREAD
 )]
 #[case::the_same_level(Before::Started, "", unread_with(RUNNING), LINK_UNREAD)]
-#[case::a_higher_level(
-    Before::Started,
-    "[radio.mesh24]\nfeed_loss_db = 2.0\n",
-    unread_with(RUNNING),
-    LINK_UNREAD
-)]
+#[case::a_higher_level(Before::Started, HIGHER_LEVEL, unread_with(RUNNING), LINK_UNREAD)]
 #[case::a_lower_card_maximum(
     Before::Started,
     "",
@@ -834,8 +1134,9 @@ fn a_running_band_whose_link_is_unread_is_stopped_for_a_lower_tx_power_alone(
 }
 
 /// What must hold of a band's actions in every state the core can be in (ADR-180 item 9, ADR-193,
-/// ADR-196, ADR-210, ADR-217): every start right after the TX power for it, where the formula gives
-/// one; no TX power for a start that does not follow; no start unless IPv6 is read off on the
+/// ADR-196, ADR-210, ADR-217, ADR-226): every start right after the TX power for it, on the
+/// interface it starts on, where the formula gives one; every TX power on the interface the link
+/// reading names; no TX power for a start that does not follow; no start unless IPv6 is read off on the
 /// band's interface, with the proof of that reading; no `ipv6-off` in a plan with a start; every
 /// interface's creation right before IPv6 off on it; a creation for no interface (`not-present`)
 /// only on a link read with none; no creation unless the unit is read stopped (`inactive` or
@@ -870,11 +1171,11 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
             }
         }
     }
-    // Every combination: 6 records × 12 links (unread, none, not joined, and joined with each of 3
+    // Every combination: 8 records × 12 links (unread, none, not joined, and joined with each of 3
     // TX power and 3 `mesh_nolearn` readings, which only a joined link holds) × 4 unit states × 3
     // card maxima × 5 IPv6 readings (of the band's interface, or of the one a driver reload
     // replaced) × 5 coverage-class readings × 2 verdicts.
-    assert_eq!(cases, 43_200);
+    assert_eq!(cases, 57_600);
 }
 
 /// The index of the interface an IPv6 reading from before a driver reload names: not the one the
@@ -1087,7 +1388,7 @@ fn assert_joined_readings<P>(
             );
         }
     }
-    let runs = matches!(before, Before::Started | Before::Adopted) && !readings.unit_is_stopped();
+    let runs = before.runs_with_the_desired_plan() && !readings.unit_is_stopped();
     if runs
         && let Some(read) = read_back
         && level != Some(read)
@@ -1182,22 +1483,28 @@ fn assert_link_unread<P>(
             .iter()
             .any(|action| action.kind() == BandActionKind::Stop)
     });
-    // The level in force (ADR-225 item 3): the one radiod set or, on a band the shell adopted,
-    // which records none, the formula's level of the plan it was adopted with.
+    // The level in force (ADR-225 item 3, ADR-226): the one radiod set, or the bound an adoption
+    // recorded; on a band the shell adopted handing no bounds, the formula's level of the plan it
+    // was adopted with; `Err` where radiod cannot know it.
     let in_force = match observed.mesh5().applied() {
-        Applied::Started { plan, tx_power } => tx_power.or_else(|| {
-            desired_tx_power(plan.tx_ceiling(), readings.card_max).map(|power| power.level())
-        }),
-        Applied::InterfaceCreated { tx_power } => *tx_power,
+        Applied::Started { plan, tx_power } => match *tx_power {
+            StartedLevel::Known(known) => Some(Ok(known.ceiling())),
+            StartedLevel::Estimated => desired_tx_power(plan.tx_ceiling(), readings.card_max)
+                .map(|power| Ok(power.level())),
+            StartedLevel::Unknown(why) => Some(Err(why)),
+        },
+        Applied::InterfaceCreated { tx_power } => tx_power.map(|known| Ok(known.ceiling())),
         Applied::Stopped => None,
     };
-    let lowered = !readings.unit_is_stopped()
-        && matches!((in_force, level), (Some(in_force), Some(level)) if level < in_force);
+    let may_run = !readings.unit_is_stopped();
+    let lowered = may_run
+        && matches!((in_force, level), (Some(Ok(in_force)), Some(level)) if level < in_force);
+    let unknown = may_run && matches!(in_force, Some(Err(_)));
     assert_eq!(
         has(BandActionKind::Stop),
-        each_read_link_stops || lowered,
+        each_read_link_stops || lowered || unknown,
         "a stop exactly where each reading of the link has one, or the formula's level is below \
-         the one in force on a band whose unit may run: {case}"
+         the one in force, or that is unknown, on a band whose unit may run: {case}"
     );
     for action in actions {
         if let BandAction::Stop {
@@ -1205,9 +1512,18 @@ fn assert_link_unread<P>(
         } = action
         {
             assert!(
-                lowered && in_force == Some(drop.from()) && level == Some(drop.to()),
+                lowered && in_force == Some(Ok(drop.from())) && level == Some(drop.to()),
                 "a stop for a lower TX power only for the formula's level below the one in force: \
                  {case}"
+            );
+        }
+        if let BandAction::Stop {
+            reason: StopReason::TxPowerUnknown(why),
+        } = action
+        {
+            assert!(
+                unknown && in_force == Some(Err(*why)),
+                "a stop for an unknown TX power only where radiod cannot know it: {case}"
             );
         }
     }
@@ -1235,19 +1551,20 @@ fn assert_each_action<P>(
         let before_it = |kind| actions[..i].iter().any(|a| a.kind() == kind);
         match action {
             BandAction::Start { ipv6_off, .. } => {
+                let interface = ipv6_off.interface();
                 if gives_level {
                     assert!(
                         matches!(
                             previous,
                             Some(BandAction::SetTxPower {
+                                interface: set_on,
                                 reason: TxPowerReason::BeforeStart,
                                 ..
-                            })
+                            }) if *set_on == interface
                         ),
-                        "a start right after its TX power: {case}"
+                        "a start right after its TX power, on the interface it starts on: {case}"
                     );
                 }
-                let interface = ipv6_off.interface();
                 assert!(
                     readings.ipv6 == Reading::Known(Ipv6::Off(interface))
                         && matches!(
@@ -1262,12 +1579,26 @@ fn assert_each_action<P>(
                 );
             }
             BandAction::SetTxPower {
-                reason: TxPowerReason::BeforeStart,
-                ..
-            } => assert!(
-                matches!(next, Some(BandAction::Start { .. })),
-                "a TX power before a start: {case}"
-            ),
+                interface, reason, ..
+            } => {
+                assert!(
+                    matches!(
+                        readings.link,
+                        Reading::Known(
+                            MeshLink::NotJoined(link)
+                                | MeshLink::Joined(Joined { interface: link, .. })
+                        )
+                            if link == *interface
+                    ),
+                    "a TX power only on the interface the link reading names: {case}"
+                );
+                if matches!(reason, TxPowerReason::BeforeStart) {
+                    assert!(
+                        matches!(next, Some(BandAction::Start { .. })),
+                        "a TX power before a start: {case}"
+                    );
+                }
+            }
             BandAction::CreateInterface { reason } => {
                 assert!(
                     matches!(next, Some(BandAction::Ipv6Off { .. })),
@@ -1288,8 +1619,7 @@ fn assert_each_action<P>(
                     "no interface under a unit that may run: {case}"
                 );
             }
-            BandAction::SetTxPower { .. }
-            | BandAction::Stop { .. }
+            BandAction::Stop { .. }
             | BandAction::SetRegdomain { .. }
             | BandAction::SetCoverageClass { .. }
             | BandAction::Ipv6Off { .. }
@@ -1581,7 +1911,7 @@ fn the_kinds_of_actions_are_listed_in_the_order_a_band_runs_them() {
         )),
         Some(CreateInterfaceReason::AfterStop),
         Some(Ipv6OffReason::NewInterface),
-        Some((power, TxPowerReason::BeforeStart)),
+        Some((power, testing::INTERFACE, TxPowerReason::BeforeStart)),
         Some((
             (),
             testing::READY_TO_START.ipv6_off().expect("IPv6 read off"),

@@ -38,7 +38,9 @@ use std::time::Instant;
 
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
-use skein_common::radio::{Band, CoverageClass, DistanceTooLong, PerBand, Regdomain, TxLevel};
+use skein_common::radio::{
+    Band, CoverageClass, DistanceTooLong, IfIndex, PerBand, Regdomain, TxLevel,
+};
 use skein_config::tx_power::{TxCeiling, TxPower};
 use skein_config::{
     self as config, BandRules, BandVerdict, DownReason, LinkProfile, Mesh5Plan, Mesh24Plan,
@@ -47,8 +49,8 @@ use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray}
 
 use crate::desired::Desired;
 use crate::observed::{
-    Applied, Coverage, Ipv6, Ipv6Off, Joined, MayRun, MeshLink, MeshNolearn, Observed,
-    ObservedBand, Reading, Readings,
+    Applied, Coverage, Ipv6, Ipv6Off, Joined, KnownLevel, LevelUnknown, MayRun, MeshLink,
+    MeshNolearn, Observed, ObservedBand, Reading, Readings, StartedLevel,
 };
 use crate::ran::{BandResult, NoSuchAction, Ran};
 
@@ -74,11 +76,12 @@ pub use reason::{
 /// reads an action and cannot write one, such as a TX power the formula did not give the band:
 ///
 /// ```compile_fail,E0639
+/// use skein_common::radio::IfIndex;
 /// use skein_radio_core::{BandAction, TxPowerReason};
 /// use skein_config::tx_power::TxPower;
 ///
-/// fn forge(power: TxPower) -> BandAction<()> {
-///     BandAction::SetTxPower { power, reason: TxPowerReason::NotSet }
+/// fn forge(power: TxPower, interface: IfIndex) -> BandAction<()> {
+///     BandAction::SetTxPower { power, interface, reason: TxPowerReason::NotSet }
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
@@ -141,12 +144,17 @@ pub enum BandAction<P> {
         reason: Ipv6OffReason,
     },
     /// Set the band's TX power to the formula's level (05 §2.3, §5.2 step 4), before the band
-    /// starts (ADR-193).
+    /// starts (ADR-193), or on a band that runs. The shell's contract (ADR-226): it sets the level
+    /// on `interface` alone (through its wiphy on ADR-193 item 3's per-wiphy path), and keys the
+    /// bound it keeps of the level by that index.
     #[strum_discriminants(strum(to_string = "set-tx-power"))]
     #[non_exhaustive]
     SetTxPower {
         /// The formula's result: the level to set, the term that limits it, the estimated EIRP.
         power: TxPower,
+        /// The band's interface, as its link reading names it: the one a start after the set
+        /// takes the proof of IPv6 off on, or the one the band runs on.
+        interface: IfIndex,
         /// Why.
         reason: TxPowerReason,
     },
@@ -205,8 +213,13 @@ impl<P> BandAction<P> {
             },
             Self::CreateInterface { reason } => BandAction::CreateInterface { reason: *reason },
             Self::Ipv6Off { reason } => BandAction::Ipv6Off { reason: *reason },
-            Self::SetTxPower { power, reason } => BandAction::SetTxPower {
+            Self::SetTxPower {
+                power,
+                interface,
+                reason,
+            } => BandAction::SetTxPower {
                 power: *power,
+                interface: *interface,
                 reason: *reason,
             },
             Self::Start {
@@ -233,7 +246,11 @@ impl<P> fmt::Display for BandAction<P> {
             Self::SetCoverageClass { class, reason } => write!(f, "{kind} {class}: {reason}"),
             Self::CreateInterface { reason } => write!(f, "{kind}: {reason}"),
             Self::Ipv6Off { reason } => write!(f, "{kind}: {reason}"),
-            Self::SetTxPower { power, reason } => write!(f, "{kind} {}: {reason}", power.level()),
+            Self::SetTxPower {
+                power,
+                interface: _,
+                reason,
+            } => write!(f, "{kind} {}: {reason}", power.level()),
             Self::Start {
                 plan: _,
                 ipv6_off: _,
@@ -472,8 +489,8 @@ enum Lifecycle {
     },
     /// It runs with the desired plan.
     Runs {
-        /// The TX power radiod set since it started the band, if it did.
-        recorded: Option<TxLevel>,
+        /// What radiod knows of the TX power it set since it started or adopted the band.
+        recorded: StartedLevel,
         /// Its interface, as its link reads it.
         interface: Interface,
     },
@@ -491,10 +508,19 @@ enum Lifecycle {
 /// the band gets a new one ([`CreateInterfaceReason::Gone`]).
 #[derive(Debug, Clone, Copy)]
 enum Interface {
-    /// It has not joined yet.
-    NotJoined,
+    /// It has not joined yet: this interface.
+    NotJoined(IfIndex),
     /// It has joined, with the TX power and `mesh_nolearn` read of it.
     Joined(Joined),
+}
+
+impl Interface {
+    /// Its index: the one a TX power set names (ADR-226).
+    const fn index(self) -> IfIndex {
+        match self {
+            Self::NotJoined(interface) | Self::Joined(Joined { interface, .. }) => interface,
+        }
+    }
 }
 
 /// A band that should run with `plan`; while its link is unread, it creates no interface and acts
@@ -537,15 +563,18 @@ fn run_steps<R: BandRules>(
         }
     };
     let set_tx_power = power.and_then(|power| {
-        let reason = match &lifecycle {
+        let (interface, reason) = match &lifecycle {
             Lifecycle::NewInterface { .. } | Lifecycle::LinkUnread { .. } => None,
-            Lifecycle::Start { .. } => proof.map(|_| TxPowerReason::BeforeStart),
+            Lifecycle::Start { .. } => {
+                proof.map(|proof| (proof.interface(), TxPowerReason::BeforeStart))
+            }
             Lifecycle::Runs {
                 recorded,
                 interface,
-            } => tx_power_reason(power.level(), readings.card_max, *interface, *recorded),
-        };
-        reason.map(|reason| (power, reason))
+            } => tx_power_reason(power.level(), readings.card_max, *interface, *recorded)
+                .map(|reason| (interface.index(), reason)),
+        }?;
+        Some((power, interface, reason))
     });
     // The kernel refuses `mesh_nolearn` before the join, so a plan that starts the band never sets
     // it: the observe after the join does.
@@ -632,9 +661,9 @@ fn lifecycle<R: BandRules>(
                         start: StartReason::UnitStopped,
                     }
                 }
-                MeshLink::NotJoined(_) => Lifecycle::Runs {
+                MeshLink::NotJoined(interface) => Lifecycle::Runs {
                     recorded: *tx_power,
-                    interface: Interface::NotJoined,
+                    interface: Interface::NotJoined(interface),
                 },
                 MeshLink::Joined(joined) => Lifecycle::Runs {
                     recorded: *tx_power,
@@ -660,14 +689,11 @@ fn stop_while_link_unread<R: BandRules>(
     card_max: Reading<TxLevel>,
 ) -> Option<StopReason> {
     let lowered = || {
-        may_run
-            .and_then(|_| {
-                TxLevelDrop::new(
-                    level_in_force(applied, card_max)?,
-                    formula_level(plan, card_max)?,
-                )
-            })
-            .map(StopReason::TxPowerLowered)
+        may_run.and_then(|_| match level_in_force(applied, card_max)? {
+            InForce::Level(in_force) => TxLevelDrop::new(in_force, formula_level(plan, card_max)?)
+                .map(StopReason::TxPowerLowered),
+            InForce::Unknown(why) => Some(StopReason::TxPowerUnknown(why)),
+        })
     };
     match applied {
         Applied::Stopped => may_run.map(StopReason::UnitMayRun),
@@ -681,19 +707,35 @@ fn stop_while_link_unread<R: BandRules>(
     }
 }
 
+/// The TX power level in force on a band, as far as radiod knows it (ADR-225 item 3, ADR-226).
+#[derive(Debug, Clone, Copy)]
+enum InForce {
+    /// This level, exact or an upper bound.
+    Level(TxLevel),
+    /// It cannot know it (ADR-226 item 6).
+    Unknown(LevelUnknown),
+}
+
 /// The TX power level in force on a band as far as radiod knows it (ADR-225 item 3): the one it
-/// set last on the band's interface, before a start that did not report done too, or, on a band
-/// the shell adopted on an interface radiod did not set a level on (ADR-191 item 1), or one
-/// started at the driver's default (L5), the formula's level of its plan, at the card's maximum
-/// `card_max`.
+/// set last on the band's interface, before a start that did not report done too, or an upper
+/// bound its shell kept, which an adoption records (ADR-226); or, on a band the shell adopted
+/// while handing no levels (ADR-191 item 1), or one started at the driver's default (L5), the
+/// formula's level of its plan, at the card's maximum `card_max`. Unknown on a band adopted while
+/// the shell keeps levels and none bounds its interface (ADR-226 item 6).
 fn level_in_force<R: BandRules>(
     applied: &Applied<config::Plan<R>>,
     card_max: Reading<TxLevel>,
-) -> Option<TxLevel> {
+) -> Option<InForce> {
     match applied {
         Applied::Stopped => None,
-        Applied::InterfaceCreated { tx_power } => *tx_power,
-        Applied::Started { plan, tx_power } => tx_power.or_else(|| formula_level(plan, card_max)),
+        Applied::InterfaceCreated { tx_power } => {
+            tx_power.map(|known| InForce::Level(known.ceiling()))
+        }
+        Applied::Started { plan, tx_power } => match *tx_power {
+            StartedLevel::Known(known) => Some(InForce::Level(known.ceiling())),
+            StartedLevel::Estimated => formula_level(plan, card_max).map(InForce::Level),
+            StartedLevel::Unknown(why) => Some(InForce::Unknown(why)),
+        },
     }
 }
 
@@ -775,7 +817,7 @@ const fn mesh_nolearn_reason(interface: Interface) -> Option<MeshNolearnReason> 
             nolearn: Reading::Known(MeshNolearn::On) | Reading::Unknown,
             ..
         })
-        | Interface::NotJoined => None,
+        | Interface::NotJoined(_) => None,
     }
 }
 
@@ -800,7 +842,7 @@ fn in_order<P>(
     set_coverage_class: Option<(CoverageClass, CoverageClassReason)>,
     create_interface: Option<CreateInterfaceReason>,
     ipv6_off: Option<Ipv6OffReason>,
-    set_tx_power: Option<(TxPower, TxPowerReason)>,
+    set_tx_power: Option<(TxPower, IfIndex, TxPowerReason)>,
     start: Option<(P, Ipv6Off, StartReason)>,
     set_mesh_nolearn: Option<MeshNolearnReason>,
 ) -> Vec<BandAction<P>> {
@@ -811,7 +853,11 @@ fn in_order<P>(
         set_coverage_class.map(|(class, reason)| BandAction::SetCoverageClass { class, reason });
     let create_interface = create_interface.map(|reason| BandAction::CreateInterface { reason });
     let ipv6_off = ipv6_off.map(|reason| BandAction::Ipv6Off { reason });
-    let set_tx_power = set_tx_power.map(|(power, reason)| BandAction::SetTxPower { power, reason });
+    let set_tx_power = set_tx_power.map(|(power, interface, reason)| BandAction::SetTxPower {
+        power,
+        interface,
+        reason,
+    });
     let start = start.map(|(plan, ipv6_off, reason)| BandAction::Start {
         plan,
         ipv6_off,
@@ -867,7 +913,7 @@ fn tx_power_reason(
     level: TxLevel,
     card_max: Reading<TxLevel>,
     interface: Interface,
-    recorded: Option<TxLevel>,
+    recorded: StartedLevel,
 ) -> Option<TxPowerReason> {
     let read_back = match (card_max, interface) {
         (
@@ -877,12 +923,25 @@ fn tx_power_reason(
                 ..
             }),
         ) => Some(read),
-        (Reading::Known(_) | Reading::Unknown, Interface::Joined(_) | Interface::NotJoined) => None,
+        (Reading::Known(_) | Reading::Unknown, Interface::Joined(_) | Interface::NotJoined(_)) => {
+            None
+        }
     };
     match (read_back, recorded) {
-        (Some(read), _) => (read != level).then_some(TxPowerReason::ReadBack(read)),
-        (None, Some(set)) => (set != level).then_some(TxPowerReason::Recorded(set)),
-        (None, None) => Some(TxPowerReason::NotSet),
+        (Some(read), _) if read != level => Some(TxPowerReason::ReadBack(read)),
+        (Some(_), StartedLevel::Known(KnownLevel::Set(_))) => None,
+        (None, StartedLevel::Known(KnownLevel::Set(set))) => {
+            (set != level).then_some(TxPowerReason::Recorded(set))
+        }
+        // A bound, an estimate or no knowledge is no level set: the formula's is set once, read
+        // back at it or not, so the record becomes exact and a later unread link stops the band
+        // for no unknown or higher level (owner decision of 2027-01-01, ADR-226 item 4).
+        (
+            Some(_) | None,
+            StartedLevel::Known(KnownLevel::AtMost(_))
+            | StartedLevel::Estimated
+            | StartedLevel::Unknown(_),
+        ) => Some(TxPowerReason::NotSet),
     }
 }
 

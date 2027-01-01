@@ -1,4 +1,4 @@
-# ADR-225 An unread link holds back only the interface's actions; a lower TX power stops a running band
+# ADR-225 An unread link holds back only the interface's actions; a lower TX power stops a running band **[Amended by ADR-226: item 3, an adopted band's level in force is the higher of radiod's own level and its shell's bound, or unknown, which stops the band]**
 
 - **Status:** Accepted
 - **Date:** 2027-01-01
