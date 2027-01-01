@@ -7,10 +7,11 @@
 //! mesh's IP link (04 §4.3), an error's display with its sources (S2.42) and its kind, and the
 //! radio vocabulary that pure cores, adapter crates and the simulator share ([`radio`], ADR-178
 //! item 4): bands and mounting, profile names, regulatory domains and TX levels, frequencies and
-//! channels, what the kernel reports of a link, and 04 §9's multicast groups and ports.
+//! channels, what the kernel reports of a link, and 04 §9's multicast groups and ports; and the
+//! routes of the daemons' APIs, which a server and its clients both name ([`api_path`], 07 §7).
 //!
 //! It holds the shared types alone (ADR-190 item 1): `name`, `error`, `non_empty`, `units`, `mtu`,
-//! `testing`, `radio` and `identity`. No file I/O, hashing, file format or secret: the profile data
+//! `testing`, `radio`, `identity` and `api_path`. No file I/O, hashing, file format or secret: the profile data
 //! is skein-profiles, the node settings skein-settings, the validator skein-config, the mesh
 //! passphrase skein-passphrase.
 //!
@@ -20,6 +21,7 @@
 //!
 //! Other crates' tests build its shared values with `testing` (feature `test-util`).
 
+pub mod api_path;
 pub mod error;
 pub mod identity;
 pub mod mtu;

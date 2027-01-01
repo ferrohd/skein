@@ -27,6 +27,7 @@ skein-netlink = { path = "crates/skein-netlink" }
 skein-passphrase = { path = "crates/skein-passphrase" }
 skein-profiles = { path = "crates/skein-profiles" }
 skein-radio-core = { path = "crates/skein-radio-core" }
+skein-runtime = { path = "crates/skein-runtime" }
 skein-settings = { path = "crates/skein-settings" }
 skein-sim-model = { path = "crates/skein-sim-model" }
 skein-systemd = { path = "crates/skein-systemd" }
@@ -72,6 +73,20 @@ headers = "0.4.2"
 http = "1.6.0"
 # skein-runtime (S3.01, ADR-206): sd_notify(3)'s READY, STOPPING and WATCHDOG datagrams. Without `fdstore`.
 sd-notify = "0.5.1"
+# skein-runtime's Unix-socket HTTP (S3.01l, ADR-184): axum's server with SSE and graceful shutdown, hyper's client
+# connection API without a pool, and prometheus-client's OpenMetrics text. Only the features used; crates add
+# hyper's `client` and `http1`.
+axum = { version = "0.8.9", default-features = false, features = [
+  "http1",
+  "tokio",
+  "json",
+] }
+hyper = { version = "1.13.1", default-features = false }
+hyper-util = { version = "0.1.23", default-features = false, features = [
+  "tokio",
+] }
+http-body-util = "0.1.5"
+prometheus-client = { version = "0.26.0", default-features = false }
 # rust-netlink's 1.0 line (ADR-168): release candidates pinned exactly, so each move to a later one is a change of
 # its own, as they still change their APIs; `^1` once 1.0.0 is out.
 genetlink = "=1.0.0-rc4"

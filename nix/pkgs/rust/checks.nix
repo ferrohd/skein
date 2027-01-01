@@ -87,6 +87,22 @@ in
       cargoDocExtraArgs = "--workspace --no-deps --document-private-items";
     }
   );
+  # skein-runtime with none of its features, with each alone, and with both for its docs (ADR-206 item 7), warnings
+  # denied: cargo-clippy and cargo-doc build it with the features its dependents turn on, and its own tests with
+  # both, so without this check no feature set but those would be compiled, and no doc of a feature checked, before
+  # a crate turns it on.
+  cargo-features = craneLib.mkCargoDerivation (
+    strictCheckArgs
+    // {
+      pname = "skein-features";
+      buildPhaseCargoCommand = ''
+        cargoWithProfile clippy --locked -p skein-runtime --no-default-features
+        cargoWithProfile clippy --locked -p skein-runtime --no-default-features --features server
+        cargoWithProfile clippy --locked -p skein-runtime --no-default-features --features client
+        cargoWithProfile doc --locked -p skein-runtime --features server,client --no-deps --document-private-items
+      '';
+    }
+  );
   # Advisories need network access and run in CI outside the sandbox (S0.07).
   cargo-deny = craneLib.cargoDeny (
     commonArgs

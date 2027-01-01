@@ -58,6 +58,7 @@ in
           "cargo-doctest-codes"
           "cargo-clippy"
           "cargo-doc"
+          "cargo-features"
           "cargo-deny"
           "treefmt"
         ] (_: "rust")
@@ -78,6 +79,7 @@ in
         "treefmt"
         "cargo-clippy"
         "cargo-doc"
+        "cargo-features"
         "cargo-deny"
         "rust-version"
         "crate-deps"

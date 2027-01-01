@@ -15,4 +15,6 @@
     "hex"
     "proptest"
   ];
+  # The daemons' tests' temporary socket (`testing::TempSocket`, S3.01l).
+  skein-runtime = [ "tempfile" ];
 }

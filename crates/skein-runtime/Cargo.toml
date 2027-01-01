@@ -3,7 +3,7 @@
 
 [package]
 name = "skein-runtime"
-description = "What the Skein daemons share: supervised tasks and their shutdown (ADR-075, ADR-157, ADR-206)"
+description = "What the Skein daemons share: supervised tasks, the watchdog, logs, the Unix-socket HTTP server and client (ADR-075, ADR-184, ADR-206)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,12 +26,62 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-journald.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt", "registry", "std"] }
+# The features `server` and `client` (ADR-184, ADR-206 item 7).
+axum = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, optional = true }
+prometheus-client = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+skein-http = { workspace = true, optional = true }
+# The feature `test-util`: the daemons' tests' temporary sockets.
+tempfile = { workspace = true, optional = true }
 
 [features]
-# Test helpers for the daemons' tests: a notifier that records and a daemon with it (`testing`).
-test-util = []
+# ADR-206 item 7: the server side, a daemon's API and metrics on its socket (axum, prometheus-client); and the client
+# side, one request on a Unix socket (hyper's client). Neither by default, so a client-only binary compiles no axum.
+server = [
+  "dep:axum",
+  "dep:futures",
+  "dep:prometheus-client",
+  "dep:serde",
+  "dep:serde_json",
+  "tokio/net",
+  "tokio/sync",
+]
+client = [
+  "dep:skein-http",
+  "dep:http-body-util",
+  "dep:hyper",
+  "dep:hyper-util",
+  "dep:serde",
+  "dep:serde_json",
+  "tokio/net",
+]
+# Test helpers for the daemons' tests: a notifier that records, a daemon with it and its life, a temporary socket and
+# an API served on it (`testing`).
+test-util = ["dep:tempfile"]
 
 [dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
 rstest.workspace = true
+serde_json.workspace = true
+skein-api = { workspace = true, features = ["test-util"] }
 skein-common = { workspace = true, features = ["test-util"] }
-tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+skein-http = { workspace = true, features = ["test-util"] }
+# Its own tests take both sides and the helpers.
+skein-runtime = { workspace = true, features = [
+  "client",
+  "server",
+  "test-util",
+] }
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "rt",
+  "test-util",
+  "time",
+] }
