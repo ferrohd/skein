@@ -18,7 +18,7 @@ use std::ops::RangeInclusive;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::radio::nonzero_in;
+use crate::bounded::nonzero_in;
 
 mod address;
 mod callsign;

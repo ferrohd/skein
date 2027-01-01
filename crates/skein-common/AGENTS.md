@@ -12,12 +12,12 @@ constructors of all of them (`testing`).
   Unix-socket HTTP, metrics) is skein-runtime's.
 - **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`): `serde`, `thiserror`, `strum`,
   `vec1`, `hex`. It depends on no Skein crate; every other one may depend on it.
-- **Modules:** `radio` builds on no module but `name` and `units`; the profiles, the TX power formula and the node
-  configuration take its types, not it theirs. `identity` may use `radio` (the MACs' band).
+- **Modules:** `radio` builds on no module but `name`, `units` and the private `bounded`; the profiles, the TX power
+  formula and the node configuration take its types, not it theirs. `identity` may use `radio` (the MACs' band).
 - **Numbers in a range:** every newtype of a number in a range that leaves out 0 (`Channel24`, `Channel5`,
   `Talkgroup`, `NodeId`) holds a `NonZeroU8`, has its `RANGE` as the one source of its bounds, a `const fn new` and a
-  `TryFrom` through it, and checks the range with `radio::nonzero_in` alone.
+  `TryFrom` through it, and checks the range with `bounded::nonzero_in` alone.
 - **Constants:** every value from the plan or a standard is a named `const` whose doc comment cites its section (04 §9's
-  groups and ports, 05 §3.2's 40 MHz raster, IEEE 802.11-2020 Annex E's channel centres).
+  groups and ports, 05 §4's 40 MHz raster (its conventions, ADR-072), IEEE 802.11-2020 Annex E's channel centres).
 - **Tests:** other crates build its values with `testing` (feature `test-util`, dev-dependencies only,
   `checks.test-util-dev-only`); an API only tests use (`testing::freq_range`) lives there, not in the public one.

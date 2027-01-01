@@ -13,7 +13,7 @@ use std::ops::RangeInclusive;
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::nonzero_in;
+use crate::bounded::nonzero_in;
 
 /// A frequency in kHz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -283,14 +283,13 @@ impl fmt::Display for Channel5 {
     }
 }
 
-/// The lower channels of the 5 GHz 40 MHz channels below 5730 MHz: 36 + 8k up to 140 (IEEE
-/// 802.11-2020 Annex E; 05 §3.2, ADR-072).
+/// The lower channels of the 5 GHz 40 MHz raster's first run: 36 + 8k up to 140 (05 §4
+/// conventions, ADR-072), as the profile type's `onRaster40` (`nix/lib/profile-types.nix`).
 const RASTER_40_LOW: RangeInclusive<u8> = 36..=140;
-/// The lower channels of the 5 GHz 40 MHz channels above 5735 MHz: 149 + 8k up to 173 (IEEE
-/// 802.11-2020 Annex E; 05 §3.2, ADR-072).
+/// The lower channels of the raster's second run: 149 + 8k up to 173 (the same sources).
 const RASTER_40_HIGH: RangeInclusive<u8> = 149..=173;
-/// The channel numbers from one 40 MHz channel's lower channel to the next one's: 40 MHz of 5-MHz
-/// steps (IEEE 802.11-2020 Annex E).
+/// The step of the raster's runs, the 8 of 36 + 8k and 149 + 8k (the same sources): a 40 MHz
+/// channel spans eight channel numbers of 5 MHz (IEEE 802.11-2020 Annex E).
 const RASTER_40_STEP: u8 = 8;
 
 /// Whether `n` is the lower channel of a 5 GHz 40 MHz channel on the 802.11 raster.

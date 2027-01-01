@@ -3,6 +3,7 @@
 
 //! Tests of the frequencies, the 40 MHz pairs and the blocks, against 05 §3.2 and §3.4.
 
+use proptest::prelude::*;
 use rstest::rstest;
 
 use super::*;
@@ -126,4 +127,19 @@ fn half_megahertz_is_displayed() {
 #[case::below_a_megahertz(500, "0.5")]
 fn a_frequency_prints_in_megahertz_without_trailing_zeros(#[case] khz: u32, #[case] text: &str) {
     assert_eq!(Khz::from_khz(khz).to_string(), text);
+}
+
+proptest! {
+    /// Every frequency prints as whole MHz and at most three decimals, the last of them not 0, and
+    /// the text reads back to its kHz.
+    #[test]
+    fn a_frequency_prints_as_exact_megahertz_without_trailing_zeros(khz: u32) {
+        let text = Khz::from_khz(khz).to_string();
+        let (mhz, decimals) = text.split_once('.').unwrap_or((&text, ""));
+        prop_assert!(decimals.len() <= 3, "{}", text);
+        prop_assert!(!decimals.ends_with('0'), "{}", text);
+        let thousandths: u64 = format!("{decimals:0<3}").parse().expect("decimals are digits");
+        let mhz: u64 = mhz.parse().expect("whole MHz are digits");
+        prop_assert_eq!(Some(u64::from(khz)), mhz.checked_mul(1000).and_then(|k| k.checked_add(thousandths)));
+    }
 }

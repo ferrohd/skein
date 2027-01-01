@@ -1137,7 +1137,7 @@ async fn talk<S: Sockets>(
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
-    let (media, _) = multicast::talkgroup(job.talkgroup);
+    let media = job.talkgroup.rtp();
     let listeners = try_join_all(
         job.listeners
             .iter()
@@ -1205,7 +1205,7 @@ async fn send_talkspurts<D: Datagram>(
     rows: &Rows,
     start: Instant,
 ) -> Result<(), RecorderError<TrafficError>> {
-    let (media, control) = multicast::talkgroup(job.talkgroup);
+    let (media, control) = (job.talkgroup.rtp(), job.talkgroup.rtcp());
     let turns = Schedule::from(job.timing.every());
     let end = Deadline::after(start, flow.end);
     let (mut sent, mut late, mut refused) = (0_u64, 0_u64, 0_u64);

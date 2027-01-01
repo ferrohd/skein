@@ -6,28 +6,11 @@
 use rstest::rstest;
 use skein_common::identity::MESH_BROADCAST;
 use skein_common::radio::groups::SA_GROUP;
-use skein_common::testing::{ms, node_id, talkgroup as tg};
+use skein_common::testing::{ms, node_id};
 
 use skein_sim_model::ids::FlowIndex;
 
 use super::*;
-
-/// `port` of `group`.
-fn at(group: [u8; 4], port: u16) -> SocketAddrV4 {
-    SocketAddrV4::new(Ipv4Addr::from(group), port)
-}
-
-#[rstest]
-#[case::the_first(1, at([239, 73, 16, 1], 40002), at([239, 73, 16, 1], 40003))]
-#[case::talkgroup_7(7, at([239, 73, 16, 7], 40014), at([239, 73, 16, 7], 40015))]
-#[case::the_last(16, at([239, 73, 16, 16], 40032), at([239, 73, 16, 16], 40033))]
-fn talkgroup_n_sends_rtp_to_port_40000_plus_2n_and_rtcp_to_the_next(
-    #[case] number: u8,
-    #[case] rtp: SocketAddrV4,
-    #[case] rtcp: SocketAddrV4,
-) {
-    assert_eq!(talkgroup(tg(number)), (rtp, rtcp));
-}
 
 #[test]
 fn ptt_is_marked_cs6_and_the_euds_flows_are_not() {

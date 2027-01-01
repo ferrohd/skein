@@ -8,16 +8,22 @@ use rstest::rstest;
 use super::*;
 use crate::testing::talkgroup;
 
+/// `port` of `group`.
+fn at(group: [u8; 4], port: u16) -> SocketAddrV4 {
+    SocketAddrV4::new(Ipv4Addr::from(group), port)
+}
+
 #[rstest]
-#[case::the_first(1, "239.73.16.1:40002", "239.73.16.1:40003")]
-#[case::the_last(16, "239.73.16.16:40032", "239.73.16.16:40033")]
-fn a_talkgroups_rtp_and_rtcp_are_its_group_and_ports(
-    #[case] n: u8,
-    #[case] rtp: &str,
-    #[case] rtcp: &str,
+#[case::the_first(1, at([239, 73, 16, 1], 40002), at([239, 73, 16, 1], 40003))]
+#[case::talkgroup_7(7, at([239, 73, 16, 7], 40014), at([239, 73, 16, 7], 40015))]
+#[case::the_last(16, at([239, 73, 16, 16], 40032), at([239, 73, 16, 16], 40033))]
+fn talkgroup_n_sends_rtp_to_port_40000_plus_2n_and_rtcp_to_the_next(
+    #[case] number: u8,
+    #[case] rtp: SocketAddrV4,
+    #[case] rtcp: SocketAddrV4,
 ) {
-    assert_eq!(talkgroup_rtp(talkgroup(n)).to_string(), rtp);
-    assert_eq!(talkgroup_rtcp(talkgroup(n)).to_string(), rtcp);
+    let tg = talkgroup(number);
+    assert_eq!((tg.rtp(), tg.rtcp()), (rtp, rtcp));
 }
 
 #[rstest]

@@ -14,7 +14,7 @@ use std::ops::RangeInclusive;
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::nonzero_in;
+use crate::bounded::nonzero_in;
 
 /// The gossip's group (04 §9, §14).
 pub const GOSSIP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 73, 0, 1);
@@ -30,7 +30,8 @@ const TALKGROUP_NETWORK: [u8; 3] = [239, 73, 16];
 /// The first port of the talkgroups' RTP, talkgroup n's at this plus 2n (04 §9).
 const TALKGROUP_BASE_PORT: u16 = 40_000;
 
-/// A PTT talkgroup, 1–16 (04 §9): its RTP and RTCP are [`talkgroup_rtp`] and [`talkgroup_rtcp`].
+/// A PTT talkgroup, 1–16 (04 §9), which sends on its [`rtp`](Self::rtp) and [`rtcp`](Self::rtcp)
+/// group and ports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "i64")]
 pub struct Talkgroup(NonZeroU8);
@@ -53,6 +54,28 @@ impl Talkgroup {
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0.get()
+    }
+
+    /// Its RTP group and port: `239.73.16.n`, port 40000 + 2n (04 §9).
+    #[must_use]
+    #[expect(
+        clippy::as_conversions,
+        reason = "u8 to u16 widens; From is not callable in a const fn"
+    )]
+    pub const fn rtp(self) -> SocketAddrV4 {
+        let [a, b, c] = TALKGROUP_NETWORK;
+        let n = self.get();
+        SocketAddrV4::new(
+            Ipv4Addr::new(a, b, c, n),
+            TALKGROUP_BASE_PORT.saturating_add((n as u16).saturating_mul(2)),
+        )
+    }
+
+    /// Its RTCP group and port: its RTP's group, the next port (04 §9).
+    #[must_use]
+    pub const fn rtcp(self) -> SocketAddrV4 {
+        let rtp = self.rtp();
+        SocketAddrV4::new(*rtp.ip(), rtp.port().saturating_add(1))
     }
 }
 
@@ -81,29 +104,6 @@ impl fmt::Display for Talkgroup {
     max = Talkgroup::RANGE.end()
 )]
 pub struct TalkgroupError(i64);
-
-/// Talkgroup n's RTP group and port: `239.73.16.n`, port 40000 + 2n (04 §9).
-#[must_use]
-pub const fn talkgroup_rtp(talkgroup: Talkgroup) -> SocketAddrV4 {
-    let [a, b, c] = TALKGROUP_NETWORK;
-    let n = talkgroup.get();
-    SocketAddrV4::new(
-        Ipv4Addr::new(a, b, c, n),
-        TALKGROUP_BASE_PORT.saturating_add(widen(n).saturating_mul(2)),
-    )
-}
-
-/// Talkgroup n's RTCP group and port: its RTP's group, the port after its RTP's (04 §9).
-#[must_use]
-pub const fn talkgroup_rtcp(talkgroup: Talkgroup) -> SocketAddrV4 {
-    let rtp = talkgroup_rtp(talkgroup);
-    SocketAddrV4::new(*rtp.ip(), rtp.port().saturating_add(1))
-}
-
-/// `n` as a port's width: `u16::from` is not callable in a `const fn`.
-const fn widen(n: u8) -> u16 {
-    u16::from_be_bytes([0, n])
-}
 
 #[cfg(test)]
 mod tests;
