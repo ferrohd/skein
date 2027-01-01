@@ -50,7 +50,7 @@ fn dumped_as(
 
 #[rstest]
 #[case::a_reply(
-    NetlinkPayload::InnerMessage(GenlMessage::from_payload(Message::new(49, Vec::new()))),
+    NetlinkPayload::InnerMessage(GenlMessage::from_payload(Message::from_parts(49, Vec::new()))),
     Ok(Some(49))
 )]
 #[case::an_acknowledgement(
@@ -76,7 +76,13 @@ fn a_dumps_answer_is_its_replies_unless_the_kernel_refused_the_dump_or_ended_it_
 
 #[test]
 fn a_reply_keeps_its_command_and_attributes() {
-    let sent = Message::<TestFamily>::new(49, vec![u32_attr(1, 3), u32_attr(219, 7)]);
+    let sent = Message::<TestFamily>::new(
+        Command::new(49),
+        vec![
+            Attribute::u32(AttributeType::new(1), 3),
+            Attribute::u32(AttributeType::new(219), 7),
+        ],
+    );
     let bytes = emitted(&sent);
     let header = GenlHeader {
         cmd: 49,

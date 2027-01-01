@@ -3,10 +3,13 @@
 """Check header-numbers (ADR-093): every number the crates copy from a C header equals the pinned header's.
 
 A number from a header is a one-line integer `const` whose doc comment starts with the header's name for it, or with
-the C expression of a size or an offset, optionally followed by the header:
+the C expression of a size or an offset, optionally followed by the header; or, a generic netlink family's command or
+attribute type, a one-line `const` of skein-netlink's typed form, whose number is its `new`'s argument:
 
     /// `HWSIM_ATTR_CHANNELS` (u32).
-    const HWSIM_ATTR_CHANNELS: u16 = 9;
+    const HWSIM_ATTR_CHANNELS: AttributeType<Hwsim> = AttributeType::new(9);
+    /// `BATADV_CMD_GET_ORIGINATORS`.
+    const BATADV_CMD_GET_ORIGINATORS: Command<Batadv> = Command::new(8);
     /// `IFNAMSIZ` (`include/uapi/linux/if.h`): an interface name's bytes and their NUL.
     const IFNAMSIZ: usize = 16;
     /// `offsetof(struct batadv_mcast_packet, tvlv_len)`: the TVLVs' length.
@@ -80,6 +83,13 @@ ANY_CONST = re.compile(rf"^\s*{VISIBILITY}const\s+\w+\s*:")
 INTEGER_CONST = re.compile(
     rf"^\s*{VISIBILITY}const\s+(?P<name>[A-Z][A-Z0-9_]*)\s*:\s*(?P<type>[iu](?:8|16|32|64|128|size))\s*"
     r"=\s*(?P<value>[^;]+);\s*(?://.*)?$"
+)
+# skein-netlink's typed numbers of a generic netlink family (`genl`): the type and its `new` name the same wrapper, and
+# the argument is the number.
+TYPED = ("Command", "AttributeType")
+TYPED_CONST = re.compile(
+    rf"^\s*{VISIBILITY}const\s+(?P<name>[A-Z][A-Z0-9_]*)\s*:\s*(?P<type>(?P<wrapper>{'|'.join(TYPED)})<\w+>)\s*"
+    r"=\s*(?P=wrapper)::new\((?P<value>[^;]+)\);\s*(?://.*)?$"
 )
 OPERATORS = {ast.LShift: operator.lshift, ast.BitOr: operator.or_, ast.Add: operator.add, ast.Mult: operator.mul}
 
@@ -324,6 +334,9 @@ def cited_numbers(path, where):
         first, doc = doc or "", None
         if integer := INTEGER_CONST.match(line):
             constants.setdefault(integer["name"], []).append(integer["value"])
+        else:
+            # A typed number is no integer another constant can name, so it joins no `constants`.
+            integer = TYPED_CONST.match(line)
         if not ANY_CONST.match(line):
             continue
         try:
@@ -337,7 +350,7 @@ def cited_numbers(path, where):
     numbers = []
     for citation, integer, at in citing:
         if not integer:
-            problems.append(f"{at}: cites {citation.cited}, but is not a one-line integer constant")
+            problems.append(f"{at}: cites {citation.cited}, but is not a one-line integer or typed constant")
             continue
         if citation.is_layout and integer["type"] != "usize":
             problems.append(

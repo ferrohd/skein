@@ -14,7 +14,9 @@ radiod (S3.02, S3.07, S3.08) and linkd (S4.07) later.
   `proptest` and `tracing-subscriber` only behind `test-util`, which only dev-dependencies turn on
   (`checks.test-util-dev-only`).
 - **Replies are parsed where they enter**, once, into skein-common's `radio` types; a dump's replies are read by that
-  dump's reader alone (`Dump`, `Replies`), and a reply to another command is an error, not a guess.
+  dump's reader alone (`Dump`, `Replies`), and a reply to another command is an error, not a guess. A generic netlink
+  family's commands and attribute types are typed by the family (`Command<F>`, `AttributeType<F>`, `Attribute<F>`),
+  so a message of one family takes no other's.
 - **Refusals are errnos, read once:** a refusal a caller acts on is a named constant (`GONE`, `batman::INACTIVE`),
   never a number at the call site.
 - **Errors:** every error's kind is its strum `EnumDiscriminants`, one kind per variant, with a text form, and its

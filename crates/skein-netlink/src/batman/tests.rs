@@ -10,7 +10,7 @@ use rstest::rstest;
 use skein_common::testing::{assert_text_forms, if_index, mac};
 
 use super::*;
-use crate::genl::{ReplyErrorKind, text_attr};
+use crate::genl::ReplyErrorKind;
 use crate::testing::{changed, recorded, recorded_bytes, reply_of};
 
 /// Node 1's originators dump in the VM test `sim-events` (2026-12-22, batman-adv 2026.4, captured
@@ -67,15 +67,15 @@ fn without_address() -> Vec<DefaultNla> {
     eud_translation()
         .attributes()
         .iter()
-        .filter(|a| a.kind() != BATADV_ATTR_TT_ADDRESS)
+        .filter(|a| a.kind() != BATADV_ATTR_TT_ADDRESS.number())
         .cloned()
         .collect()
 }
 
 #[rstest]
-#[case::no_address(Message::new(BATADV_CMD_GET_TRANSTABLE_LOCAL, without_address()))]
-#[case::an_originators_entry(Message::new(
-    BATADV_CMD_GET_ORIGINATORS,
+#[case::no_address(Message::from_parts(BATADV_CMD_GET_TRANSTABLE_LOCAL.number(), without_address()))]
+#[case::an_originators_entry(Message::from_parts(
+    BATADV_CMD_GET_ORIGINATORS.number(),
     eud_translation().attributes().to_vec()
 ))]
 fn a_local_translation_without_its_address_or_of_another_dump_is_refused(
@@ -132,11 +132,15 @@ fn the_kernels_neighbours_dump_gives_every_neighbour_with_its_band() {
     LocalTranslations::of(if_index(7)).request(),
     BATADV_CMD_GET_TRANSTABLE_LOCAL
 )]
-fn the_requests_ask_for_one_mesh_interface(#[case] request: Message<Batadv>, #[case] command: u8) {
-    assert_eq!(request.command(), command);
+fn the_requests_ask_for_one_mesh_interface(
+    #[case] request: Message<Batadv>,
+    #[case] command: Command<Batadv>,
+) {
+    assert_eq!(request.command(), command.number());
+    // BATADV_ATTR_MESH_IFINDEX = 3, a u32 in host order.
     assert_eq!(
         request.attributes(),
-        [u32_attr(BATADV_ATTR_MESH_IFINDEX, 7)]
+        [DefaultNla::new(3, 7_u32.to_ne_bytes().to_vec())]
     );
 }
 
@@ -153,23 +157,24 @@ fn only_enoent_says_the_mesh_interface_has_no_active_interface(
     assert_eq!(matches!(Errno::from_raw(errno), INACTIVE), expected);
 }
 
-/// The recorded best route with the attribute `kind` replaced by `value`, or left out.
-fn best_with(kind: u16, value: Option<DefaultNla>) -> Message<Batadv> {
+/// The recorded best route with the attribute `kind`'s value replaced by `value`, as it is, or the
+/// attribute left out.
+fn best_with(kind: AttributeType<Batadv>, value: Option<Vec<u8>>) -> Message<Batadv> {
     let reply: Message<Batadv> = recorded(ORIGINATORS[1]);
     let mut attributes: Vec<DefaultNla> = reply
         .attributes()
         .iter()
-        .filter(|a| a.kind() != kind)
+        .filter(|a| a.kind() != kind.number())
         .cloned()
         .collect();
-    attributes.extend(value);
-    Message::new(BATADV_CMD_GET_ORIGINATORS, attributes)
+    attributes.extend(value.map(|value| DefaultNla::new(kind.number(), value)));
+    Message::from_parts(BATADV_CMD_GET_ORIGINATORS.number(), attributes)
 }
 
 #[rstest]
 #[case::a_neighbours_entry_in_an_originators_dump(
-    Message::new(
-        BATADV_CMD_GET_NEIGHBORS,
+    Message::from_parts(
+        BATADV_CMD_GET_NEIGHBORS.number(),
         recorded::<Batadv>(NEIGHBOURS[0]).attributes().to_vec()
     ),
     BatmanErrorKind::Reply,
@@ -186,26 +191,17 @@ fn best_with(kind: u16, value: Option<DefaultNla>) -> Message<Batadv> {
     Some(ReplyErrorKind::Missing)
 )]
 #[case::a_five_byte_address(
-    best_with(
-        BATADV_ATTR_ORIG_ADDRESS,
-        Some(DefaultNla::new(BATADV_ATTR_ORIG_ADDRESS, vec![2, 0x73, 0, 4, 0])),
-    ),
+    best_with(BATADV_ATTR_ORIG_ADDRESS, Some(vec![2, 0x73, 0, 4, 0])),
     BatmanErrorKind::Reply,
     Some(ReplyErrorKind::Malformed)
 )]
 #[case::a_two_byte_throughput(
-    best_with(
-        BATADV_ATTR_THROUGHPUT,
-        Some(DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
-    ),
+    best_with(BATADV_ATTR_THROUGHPUT, Some(vec![1, 2])),
     BatmanErrorKind::Reply,
     Some(ReplyErrorKind::Malformed)
 )]
 #[case::an_interface_that_is_not_a_bands(
-    best_with(
-        BATADV_ATTR_HARD_IFNAME,
-        Some(text_attr(BATADV_ATTR_HARD_IFNAME, "eth0")),
-    ),
+    best_with(BATADV_ATTR_HARD_IFNAME, Some(b"eth0\0".to_vec())),
     BatmanErrorKind::Interface,
     None
 )]
@@ -239,10 +235,7 @@ fn a_refusal_names_the_command_and_the_attribute() {
     };
     assert_eq!(reply.kind(), ReplyErrorKind::Missing);
     assert_eq!(reply.to_string(), "command 8's reply lacks attribute 26");
-    let short = best_with(
-        BATADV_ATTR_THROUGHPUT,
-        Some(DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
-    );
+    let short = best_with(BATADV_ATTR_THROUGHPUT, Some(vec![1, 2]));
     let refused = best_routes(&[short]).expect_err("refused");
     assert_eq!(
         std::error::Error::source(&refused).map(ToString::to_string),
@@ -256,27 +249,30 @@ fn a_refusal_names_the_command_and_the_attribute() {
 // std's `FromUtf8Error`, whose wording std does not promise, and 1.0 words its own part differently
 // ("invalid UTF-8 sequence").
 #[case::a_two_byte_throughput(
-    DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2]),
+    BATADV_ATTR_THROUGHPUT,
+    vec![1, 2],
     "command 8's attribute 26 is malformed (2 bytes)",
     Some("invalid value: Invalid number. Expected 4 bytes, received 2 bytes")
 )]
 #[case::a_five_byte_address(
-    DefaultNla::new(BATADV_ATTR_ORIG_ADDRESS, vec![2, 0x73, 0, 4, 0]),
+    BATADV_ATTR_ORIG_ADDRESS,
+    vec![2, 0x73, 0, 4, 0],
     "command 8's attribute 9 is malformed (5 bytes)",
     Some("invalid value: Invalid MAC address. Expected 6 bytes, received 5 bytes")
 )]
 #[case::an_interface_name_that_is_not_utf_8(
-    DefaultNla::new(BATADV_ATTR_HARD_IFNAME, vec![0xff, 0]),
+    BATADV_ATTR_HARD_IFNAME,
+    vec![0xff, 0],
     "command 8's attribute 7 is malformed (2 bytes)",
     None
 )]
 fn a_malformed_attribute_keeps_the_reason_netlink_packet_cores_parser_gave(
-    #[case] attribute: DefaultNla,
+    #[case] kind: AttributeType<Batadv>,
+    #[case] value: Vec<u8>,
     #[case] malformed: &str,
     #[case] reason: Option<&str>,
 ) {
-    let refused =
-        best_routes(&[best_with(attribute.kind(), Some(attribute))]).expect_err("refused");
+    let refused = best_routes(&[best_with(kind, Some(value))]).expect_err("refused");
     let causes = std::iter::successors(std::error::Error::source(&refused), |e| e.source())
         .collect::<Vec<_>>();
     let [malformed_error, reason_error] = causes.as_slice() else {
@@ -290,7 +286,7 @@ fn a_malformed_attribute_keeps_the_reason_netlink_packet_cores_parser_gave(
 }
 
 /// The replies of a dump of `command`, each of `bytes` that are attributes.
-fn replies_of(command: u8, bytes: &[Vec<u8>]) -> Vec<Message<Batadv>> {
+fn replies_of(command: Command<Batadv>, bytes: &[Vec<u8>]) -> Vec<Message<Batadv>> {
     bytes
         .iter()
         .filter_map(|bytes| reply_of(command, bytes))
@@ -318,7 +314,7 @@ fn refused_or_read(
 
 /// An entry of `command` with the attributes batman-adv puts, each of any length, and its hard
 /// interface named any of a few names.
-fn entries(command: u8) -> impl Strategy<Value = Message<Batadv>> {
+fn entries(command: Command<Batadv>) -> impl Strategy<Value = Message<Batadv>> {
     let attribute = prop_oneof![
         (
             prop::sample::select(vec![
@@ -332,9 +328,9 @@ fn entries(command: u8) -> impl Strategy<Value = Message<Batadv>> {
             ]),
             prop::collection::vec(any::<u8>(), 0..10),
         )
-            .prop_map(|(kind, value)| DefaultNla::new(kind, value)),
+            .prop_map(|(kind, value)| Attribute::of(kind, value)),
         prop::sample::select(vec!["mesh24", "mesh5", "eth0", ""])
-            .prop_map(|name| text_attr(BATADV_ATTR_HARD_IFNAME, name)),
+            .prop_map(|name| Attribute::text(BATADV_ATTR_HARD_IFNAME, name)),
     ];
     prop::collection::vec(attribute, 0..10)
         .prop_map(move |attributes| Message::new(command, attributes))

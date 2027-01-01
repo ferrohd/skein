@@ -39,7 +39,6 @@ use std::sync::{Mutex, MutexGuard};
 
 use futures::future::join_all;
 use genetlink::GenetlinkHandle;
-use netlink_packet_core::DefaultNla;
 use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 use skein_common::radio::{Khz, TxLevel};
 use tokio::runtime::Handle;
@@ -50,7 +49,7 @@ use wl_nl80211::Nl80211Handle;
 use super::lock;
 use super::plan::{Netns, Radio};
 use super::ports::{FileAction, FileError, InNetns, Placed, RadioError, RadioPower, Radios};
-use skein_netlink::genl::{Family, Message, acknowledged, flag, text_attr, u32_attr};
+use skein_netlink::genl::{Attribute, AttributeType, Command, Family, Message, acknowledged};
 use skein_netlink::nl80211::{Wiphy, move_wiphy, wiphy_dump};
 use skein_netlink::{Connection, NetlinkError, Opened};
 
@@ -58,17 +57,17 @@ use skein_netlink::{Connection, NetlinkError, Opened};
 const HWSIM_FAMILY: &str = "MAC80211_HWSIM";
 const HWSIM_VERSION: u8 = 1;
 /// `HWSIM_CMD_NEW_RADIO`.
-const HWSIM_CMD_NEW_RADIO: u8 = 4;
+const HWSIM_CMD_NEW_RADIO: Command<Hwsim> = Command::new(4);
 /// `HWSIM_ATTR_CHANNELS` (u32).
-const HWSIM_ATTR_CHANNELS: u16 = 9;
+const HWSIM_ATTR_CHANNELS: AttributeType<Hwsim> = AttributeType::new(9);
 /// `HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE` (flag).
-const HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE: u16 = 16;
+const HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE: AttributeType<Hwsim> = AttributeType::new(16);
 /// `HWSIM_ATTR_RADIO_NAME` (string).
-const HWSIM_ATTR_RADIO_NAME: u16 = 17;
+const HWSIM_ATTR_RADIO_NAME: AttributeType<Hwsim> = AttributeType::new(17);
 /// `HWSIM_ATTR_NO_VIF` (flag).
-const HWSIM_ATTR_NO_VIF: u16 = 18;
+const HWSIM_ATTR_NO_VIF: AttributeType<Hwsim> = AttributeType::new(18);
 /// `HWSIM_ATTR_PERM_ADDR` (6 bytes).
-const HWSIM_ATTR_PERM_ADDR: u16 = 22;
+const HWSIM_ATTR_PERM_ADDR: AttributeType<Hwsim> = AttributeType::new(22);
 
 /// Channels of each radio: one, so no channel contexts, which hwsim's radar simulation needs
 /// (08 §2.2). Sent rather than left to the module's `channels` parameter.
@@ -107,11 +106,11 @@ fn new_radio(radio: Radio) -> Message<Hwsim> {
     Message::new(
         HWSIM_CMD_NEW_RADIO,
         vec![
-            text_attr(HWSIM_ATTR_RADIO_NAME, &radio.to_string()),
-            DefaultNla::new(HWSIM_ATTR_PERM_ADDR, radio.address().octets().to_vec()),
-            u32_attr(HWSIM_ATTR_CHANNELS, CHANNELS),
-            flag(HWSIM_ATTR_NO_VIF),
-            flag(HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE),
+            Attribute::text(HWSIM_ATTR_RADIO_NAME, &radio.to_string()),
+            Attribute::mac(HWSIM_ATTR_PERM_ADDR, radio.address()),
+            Attribute::u32(HWSIM_ATTR_CHANNELS, CHANNELS),
+            Attribute::flag(HWSIM_ATTR_NO_VIF),
+            Attribute::flag(HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE),
         ],
     )
 }

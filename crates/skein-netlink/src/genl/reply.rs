@@ -10,6 +10,8 @@
 // its failure report.
 #![cfg_attr(not(test), warn(clippy::indexing_slicing))]
 
+use std::marker::PhantomData;
+
 use netlink_packet_core::{
     DecodeError, DefaultNla, NLA_TYPE_MASK, Nla, parse_mac, parse_string, parse_u32,
 };
@@ -18,37 +20,39 @@ use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use super::Message;
+use super::{AttributeType, Command, Message};
 
-/// The attributes of a reply.
+/// The attributes of a reply of the family `F`, read by `F`'s attribute types.
 #[derive(Debug)]
-pub(crate) struct Reader<'m> {
+pub(crate) struct Reader<'m, F> {
     command: u8,
     attributes: &'m [DefaultNla],
+    family: PhantomData<fn() -> F>,
 }
 
-impl<'m> Reader<'m> {
+impl<'m, F> Reader<'m, F> {
     /// The attributes of `reply`, which must answer `command`.
-    pub(crate) fn of<F>(reply: &'m Message<F>, command: u8) -> Result<Self, ReplyError> {
-        if reply.command() != command {
+    pub(crate) fn of(reply: &'m Message<F>, command: Command<F>) -> Result<Self, ReplyError> {
+        if reply.command() != command.number() {
             return Err(ReplyError::Command {
-                expected: command,
+                expected: command.number(),
                 got: reply.command(),
             });
         }
         Ok(Self {
-            command,
+            command: command.number(),
             attributes: reply.attributes(),
+            family: PhantomData,
         })
     }
 
     /// Whether the attribute `kind` is there: a flag is set.
-    pub(crate) fn has(&self, kind: u16) -> bool {
+    pub(crate) fn has(&self, kind: AttributeType<F>) -> bool {
         self.attributes.iter().any(|attribute| is(attribute, kind))
     }
 
     /// The value of the attribute `kind`, if it is there.
-    fn value(&self, kind: u16) -> Option<&[u8]> {
+    fn value(&self, kind: AttributeType<F>) -> Option<&[u8]> {
         self.attributes
             .iter()
             .find(|attribute| is(attribute, kind))
@@ -58,7 +62,7 @@ impl<'m> Reader<'m> {
     /// The value of the attribute `kind` as `parse` reads it, if it is there.
     fn read<T>(
         &self,
-        kind: u16,
+        kind: AttributeType<F>,
         parse: impl FnOnce(&[u8]) -> Result<T, DecodeError>,
     ) -> Result<Option<T>, ReplyError> {
         self.value(kind)
@@ -67,38 +71,43 @@ impl<'m> Reader<'m> {
     }
 
     /// A `u32`.
-    pub(crate) fn u32(&self, kind: u16) -> Result<Option<u32>, ReplyError> {
+    pub(crate) fn u32(&self, kind: AttributeType<F>) -> Result<Option<u32>, ReplyError> {
         self.read(kind, parse_u32)
     }
 
     /// A MAC address.
-    pub(crate) fn address(&self, kind: u16) -> Result<Option<MacAddress>, ReplyError> {
+    pub(crate) fn address(&self, kind: AttributeType<F>) -> Result<Option<MacAddress>, ReplyError> {
         Ok(self.read(kind, parse_mac)?.map(MacAddress::new))
     }
 
     /// A string the kernel puts with `nla_put_string`: the text, then its NUL, which
     /// `parse_string` drops.
-    pub(crate) fn text(&self, kind: u16) -> Result<Option<String>, ReplyError> {
+    pub(crate) fn text(&self, kind: AttributeType<F>) -> Result<Option<String>, ReplyError> {
         self.read(kind, parse_string)
     }
 
     /// What `read` reads of the attribute `kind`, which the reply must have.
     pub(crate) fn required<T>(
         &self,
-        kind: u16,
-        read: impl FnOnce(&Self, u16) -> Result<Option<T>, ReplyError>,
+        kind: AttributeType<F>,
+        read: impl FnOnce(&Self, AttributeType<F>) -> Result<Option<T>, ReplyError>,
     ) -> Result<T, ReplyError> {
         read(self, kind)?.ok_or(ReplyError::Missing {
             command: self.command,
-            attribute: kind,
+            attribute: kind.number(),
         })
     }
 
     /// The attribute `kind`, whose `value` netlink-packet-core's parser refused with `source`.
-    const fn malformed(&self, kind: u16, value: &[u8], source: DecodeError) -> ReplyError {
+    const fn malformed(
+        &self,
+        kind: AttributeType<F>,
+        value: &[u8],
+        source: DecodeError,
+    ) -> ReplyError {
         ReplyError::Malformed {
             command: self.command,
-            attribute: kind,
+            attribute: kind.number(),
             length: value.len(),
             source,
         }
@@ -107,8 +116,8 @@ impl<'m> Reader<'m> {
 
 /// Whether `attribute` is of `kind`, whatever its flags: a parsed attribute keeps them in its kind
 /// (`NLA_F_NESTED`, which the kernel sets on some nested attributes, `NLA_F_NET_BYTEORDER`).
-fn is(attribute: &DefaultNla, kind: u16) -> bool {
-    attribute.kind() & NLA_TYPE_MASK == kind
+fn is<F>(attribute: &DefaultNla, kind: AttributeType<F>) -> bool {
+    attribute.kind() & NLA_TYPE_MASK == kind.number()
 }
 
 /// Why a generic netlink reply is not what the request asked for.
