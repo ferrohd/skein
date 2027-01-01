@@ -236,7 +236,11 @@ fn a_first_run_leaves_each_start_to_the_next_trigger() {
     assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Both));
     assert!(step.command().is_none(), "verifying runs nothing: {step:?}");
     for (band, status) in core.status().bands.iter() {
-        assert_eq!(status.applied, Applied::InterfaceCreated, "{band}");
+        assert_eq!(
+            status.applied,
+            Applied::InterfaceCreated { tx_power: None },
+            "{band}"
+        );
         assert_eq!(
             status
                 .steps
@@ -354,9 +358,12 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
             error: "wpa-supplicant-failed"
         })
     );
+    // The TX power set before the start reported done: its level is the interface's (ADR-225).
     assert_eq!(
         status.bands[Band::Mesh24].applied,
-        Applied::InterfaceCreated
+        Applied::InterfaceCreated {
+            tx_power: Some(TxLevel::from_dbm(15))
+        }
     );
     assert_eq!(status.bands[Band::Mesh5].failure, None);
 
@@ -500,7 +507,11 @@ fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
     let step = core.handle(Input::Ran(ran), t0);
     assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Mesh24));
     let mesh24 = &core.status().bands[Band::Mesh24];
-    assert_eq!(mesh24.applied, Applied::InterfaceCreated, "not started");
+    assert_eq!(
+        mesh24.applied,
+        Applied::InterfaceCreated { tx_power: None },
+        "not started, and no level set"
+    );
     assert_eq!(
         mesh24.failure.map(|failure| failure.action),
         Some(BandActionKind::SetTxPower)
@@ -807,7 +818,9 @@ fn a_band_whose_interface_radiod_created_is_adopted() {
     let _step = core.handle(Input::Ran(ran), t0);
     assert_eq!(
         core.status().bands[Band::Mesh24].applied,
-        Applied::InterfaceCreated
+        Applied::InterfaceCreated {
+            tx_power: Some(TxLevel::from_dbm(15))
+        }
     );
     let desired = testing::desired(GROUND);
     let observation = Observation::new(PerBand::new(joined_at(15), joined_at(22)))

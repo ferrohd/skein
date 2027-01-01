@@ -110,9 +110,10 @@ pub enum StopReason {
     /// the link, and the creation waits for it (ADR-225 item 2).
     #[strum_discriminants(strum(to_string = "unit-may-run"))]
     UnitMayRun(MayRun),
-    /// It runs, the formula now gives a lower TX power than the level in force (its antenna data
-    /// or power request changed, 05 §5.3, or its card's maximum reads lower), and its link is
-    /// unread, so the level cannot be set on its interface. The stop goes through its unit, not the
+    /// Its unit may run on its interface, the formula now gives a lower TX power than the level
+    /// radiod knows to be in force (its antenna data or power request changed, 05 §5.3, or its
+    /// card's maximum reads lower), and its link is unread, so the level cannot be set on its
+    /// interface. The stop goes through its unit, not the
     /// interface, and the band starts again at the formula's level, set before the join (ADR-193),
     /// once the link is read (ADR-225 item 3).
     #[strum_discriminants(strum(to_string = "tx-power-lowered"))]

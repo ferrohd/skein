@@ -17,16 +17,19 @@ Owner decisions of 2027-01-01 on #925 (item 3 is risk:high).
    is due needs no reading of the link and comes: ADR-196 item 4's stop of a unit that may run on a band radiod has no
    record of, and the stop of a band that runs with another plan. The card's regdomain and coverage class are the
    wiphy's, set from their own readings (ADR-210), and come too.
-3. **A lower TX power stops a running band:** a band that runs with the desired plan, whose unit may run (read
-   running, or unread), whose link is unread and whose formula level (05 §2.3) is below the level in force, is
-   stopped, with the reason `tx-power-lowered`. The level in force is the one the core knows: the level radiod set
-   or, on a band the shell adopted, which records none (ADR-191 item 1), the formula's level of the plan it was
-   adopted with, at the card's maximum read now. That covers an `/apply` that raises the antenna gain or lowers the
-   power request (05 §5.3), on a band radiod started or adopted. A card's maximum read below the level radiod set
-   stops the band too, though mac80211 may already cap it there: the safe direction. An equal or higher level stops
-   nothing for this reason, and nor does a lower one where the unit is read `inactive` or `failed`: nothing
-   transmits (*Why*). Once the link is read again, the band gets its interface and starts at the formula's level,
-   set before the join (ADR-193).
+3. **A lower TX power stops a running band:** a running band whose TX power must go below the level radiod knows to be
+   in force is stopped (owner decision of 2027-01-01). That is a band with an interface, radiod's own or one that runs
+   with the desired plan, whose unit may run (read running, or unread), whose link is unread and whose formula level
+   (05 §2.3) is below the level in force; the reason is `tx-power-lowered`. The level in force is the one radiod knows:
+   the level it set last on the band's interface, before a start that did not report done too (a start that timed
+   out may have come up all the same, ADR-192), or, on a band the shell adopted, which records none (ADR-191 item 1),
+   the formula's level of the plan it was adopted with, at the card's maximum read now. A level kept this way never
+   lets a start skip its set: every start sets it again (ADR-193 item 2). That covers an `/apply` that raises the
+   antenna gain or lowers the power request (05 §5.3), on a band radiod started, adopted or tried to start. A card's
+   maximum read below the level radiod set stops the band too, though mac80211 may already cap it there: the safe
+   direction. An equal or higher level stops nothing for this reason, and nor does a lower one where the unit is read
+   `inactive` or `failed`: nothing transmits (*Why*). Once the link is read again, the band gets its interface and
+   starts at the formula's level, set before the join (ADR-193).
 4. **ADR-196 item 5's restart waits for the link:** a band that should run, recorded started, whose unit reads
    inactive or failed, is started again once its link is read; a start is one of the actions after a creation
    (item 2, ADR-217 item 1).
@@ -47,8 +50,9 @@ Owner decisions of 2027-01-01 on #925 (item 3 is risk:high).
   transmission, and the restart sets the new level before the join.
 - **The level in force of an adopted band:** after every radiod restart the shell adopts the bands that run
   (ADR-191), which records no level, so the rule takes the adopted plan's formula level, the level radiod sets for
-  that plan. An antenna change made while radiod was down is not seen this way; the read-back after the join (A12)
-  shows it once the link is read.
+  that plan. An antenna change written while radiod was down is not seen this way; the read-back after the join (A12)
+  shows it once the link is read. #969 keeps the level radiod set across its restarts in `/run/skein/radiod`
+  (ADR-209) to make this level exact.
 - **The card's settings are the wiphy's:** the regdomain and the coverage class are read and set without the
   interface.
 - **`link-unread` over `runs`:** `runs` says the readings show the band as desired; with the link unread, they show
@@ -68,6 +72,4 @@ Owner decisions of 2027-01-01 on #925 (item 3 is risk:high).
   nothing else planned.
 - 05 §5.4 gets a row for an unread link.
 - ADR-217 and ADR-196 marked.
-- An edge case the rule does not reach: a band whose start timed out and came up all the same (ADR-192), recorded
-  with its interface created and no level, whose unit reads running while its link is unread, transmits at the
-  level set before that start, which no record holds. Its next start sets the formula's level (ADR-193).
+- #969 (before #45): the level radiod set, kept across its restarts, for an adopted band's level in force.

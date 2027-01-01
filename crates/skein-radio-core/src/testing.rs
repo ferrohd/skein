@@ -102,7 +102,7 @@ pub fn applied(desired: &Desired) -> Observed {
 const fn read_as_left<P>(applied: &Applied<P>) -> Readings {
     match applied {
         Applied::Started { .. } => JOINED,
-        Applied::InterfaceCreated => READY_TO_START,
+        Applied::InterfaceCreated { .. } => READY_TO_START,
         Applied::Stopped => FRESH,
     }
 }

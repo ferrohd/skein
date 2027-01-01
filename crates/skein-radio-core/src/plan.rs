@@ -445,7 +445,7 @@ fn down_steps<P>(reason: &DownReason, observed: &ObservedBand<P>) -> BandSteps<P
         }))
     };
     match observed.applied() {
-        Applied::Started { .. } | Applied::InterfaceCreated => stop(),
+        Applied::Started { .. } | Applied::InterfaceCreated { .. } => stop(),
         Applied::Stopped if observed.readings().has_interface() => stop(),
         Applied::Stopped if !observed.readings().unit_is_stopped() => stop(),
         Applied::Stopped => BandSteps::Settled(Settled::Down(reason.clone())),
@@ -586,10 +586,10 @@ fn lifecycle<R: BandRules>(
                 create: CreateInterfaceReason::AfterStop,
             },
         },
-        Applied::InterfaceCreated if interface_gone => {
+        Applied::InterfaceCreated { .. } if interface_gone => {
             on_new_interface(CreateInterfaceReason::Gone)
         }
-        Applied::InterfaceCreated => Lifecycle::Start {
+        Applied::InterfaceCreated { .. } => Lifecycle::Start {
             start: StartReason::NotStarted,
         },
         Applied::Started {
@@ -616,47 +616,60 @@ fn lifecycle<R: BandRules>(
 /// The stop a band that should run with `plan`, its link unread, is due, if it is: an unread link
 /// holds back no stop, which needs no reading of it (ADR-225 item 2). A band radiod has no record
 /// of may need a new interface, so its unit is stopped where it may run (`may_run`, ADR-196 item
-/// 4); a band that runs with another plan is stopped for it. One that runs with the desired plan
-/// is stopped where its unit may run and the formula's level, with the card's maximum `card_max`,
-/// is below the level in force: the level cannot be set on an interface that is not read, and the
-/// stop goes through the unit (owner decision of 2027-01-01, ADR-225 item 3). A band whose
-/// interface radiod created is not.
+/// 4); a band that runs with another plan is stopped for it. One with an interface, radiod's own
+/// or one that runs with the desired plan, is stopped where its unit may run and the formula's
+/// level, with the card's maximum `card_max`, is below the level radiod knows to be in force:
+/// the level cannot be set on an interface that is not read, and the stop goes through the unit
+/// (owner decision of 2027-01-01, ADR-225 item 3).
 fn stop_while_link_unread<R: BandRules>(
     plan: &config::Plan<R>,
     applied: &Applied<config::Plan<R>>,
     may_run: Option<MayRun>,
     card_max: Reading<TxLevel>,
 ) -> Option<StopReason> {
+    let lowered = || {
+        may_run
+            .and_then(|_| {
+                TxLevelDrop::new(
+                    level_in_force(applied, card_max)?,
+                    formula_level(plan, card_max)?,
+                )
+            })
+            .map(StopReason::TxPowerLowered)
+    };
     match applied {
         Applied::Stopped => may_run.map(StopReason::UnitMayRun),
-        Applied::InterfaceCreated => None,
+        Applied::InterfaceCreated { .. } => lowered(),
         Applied::Started {
-            plan: applied,
-            tx_power: recorded,
-        } => changes(plan, applied).map(StopReason::Changed).or_else(|| {
-            may_run
-                .and(tx_level_drop(plan, applied, *recorded, card_max))
-                .map(StopReason::TxPowerLowered)
-        }),
+            plan: started,
+            tx_power: _,
+        } => changes(plan, started)
+            .map(StopReason::Changed)
+            .or_else(lowered),
     }
 }
 
-/// The drop from the TX power level in force on a band radiod started, or adopted, with
-/// `applied` to the formula's level of `plan`, both with the card's maximum `card_max`, if the
-/// level drops. The level in force as far as the core knows it is the one radiod set,
-/// `recorded`, or, for a band it adopted, which records none (ADR-191 item 1), the formula's
-/// level of the plan it adopted it with (ADR-225 item 3).
-fn tx_level_drop<R: BandRules>(
-    plan: &config::Plan<R>,
-    applied: &config::Plan<R>,
-    recorded: Option<TxLevel>,
+/// The TX power level in force on a band as far as radiod knows it (ADR-225 item 3): the one it
+/// set last on the band's interface, before a start that did not report done too, or, on a band
+/// the shell adopted, which records none (ADR-191 item 1), the formula's level of the plan it was
+/// adopted with, at the card's maximum `card_max`.
+fn level_in_force<R: BandRules>(
+    applied: &Applied<config::Plan<R>>,
     card_max: Reading<TxLevel>,
-) -> Option<TxLevelDrop> {
-    let level = |plan: &config::Plan<R>| {
-        desired_tx_power(plan.tx_ceiling(), card_max).map(|power| power.level())
-    };
-    let in_force = recorded.or_else(|| level(applied))?;
-    TxLevelDrop::new(in_force, level(plan)?)
+) -> Option<TxLevel> {
+    match applied {
+        Applied::Stopped => None,
+        Applied::InterfaceCreated { tx_power } => *tx_power,
+        Applied::Started { plan, tx_power } => tx_power.or_else(|| formula_level(plan, card_max)),
+    }
+}
+
+/// The formula's level for `plan` with the card's maximum `card_max` (05 §2.3).
+fn formula_level<R: BandRules>(
+    plan: &config::Plan<R>,
+    card_max: Reading<TxLevel>,
+) -> Option<TxLevel> {
+    desired_tx_power(plan.tx_ceiling(), card_max).map(|power| power.level())
 }
 
 /// The node's coverage class (04 §4.2, ADR-063): one value for the card, for the longer of the

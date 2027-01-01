@@ -477,15 +477,19 @@ enum Before {
     /// antenna, as before an `/apply` that raised its gain to `GROUND`'s 5 dBi, so its level in
     /// force is above `GROUND`'s 22 dBm where the card allows it.
     Adopted,
+    /// It set each band's TX power on the interface it created, and the start did not report
+    /// done: it timed out (ADR-192), and may have come up all the same.
+    StartTimedOut,
 }
 
 impl Before {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Nothing,
         Self::InterfaceCreated,
         Self::Started,
         Self::StartedWithAnotherPassphrase,
         Self::Adopted,
+        Self::StartTimedOut,
     ];
 
     /// What the core knows after it, with nothing read.
@@ -498,6 +502,7 @@ impl Before {
                 &testing::assessment(GROUND, OTHER_PASSPHRASE),
             )),
             Self::Adopted => adopted(&ground_with("[radio.mesh5]\nantenna_gain_dbi = 3.0\n")),
+            Self::StartTimedOut => start_timed_out(GROUND),
         }
     }
 }
@@ -688,6 +693,46 @@ fn adopted(node_toml: &str) -> Observed {
     observed
 }
 
+/// What radiod knows once each band's start on the interface it created, as `node_toml` plans
+/// it, did not report done, its TX power set before it: a start that timed out (ADR-192), which
+/// may have come up all the same. Each interface is radiod's own, at the level set.
+fn start_timed_out(node_toml: &str) -> Observed {
+    let desired = testing::desired(node_toml);
+    let mut observed = interfaces_created(node_toml);
+    observed.read(PerBand::new(
+        testing::READY_TO_START,
+        testing::READY_TO_START,
+    ));
+    let timed_out = BandResult::Failed {
+        at: BandActionKind::Start,
+        error: "command-timeout",
+    };
+    testing::ran(plan_of(&desired, &observed), timed_out, timed_out).record(&mut observed);
+    observed
+}
+
+/// ADR-193 item 2: the level radiod recorded on the interface of a start that did not report done
+/// (ADR-225 item 3) never lets the next start skip its set, though it is the formula's level.
+#[test]
+fn a_start_after_one_that_timed_out_sets_its_tx_power_again() {
+    let mut observed = start_timed_out(GROUND);
+    assert_eq!(
+        observed.mesh24().applied().as_ref().map(|_| ()),
+        Applied::InterfaceCreated {
+            tx_power: Some(TxLevel::from_dbm(15))
+        }
+    );
+    observed.read(PerBand::new(
+        testing::READY_TO_START,
+        testing::READY_TO_START,
+    ));
+    let plan = plan_of(&testing::desired(GROUND), &observed);
+    assert_eq!(
+        lines(plan.mesh24()),
+        to_strings(&["set-tx-power 15 dBm: before-start", "start: not-started"])
+    );
+}
+
 /// What the shell reads of a band whose link is unread and its unit `unit`, nothing else.
 const fn unread_with(unit: Reading<UnitState>) -> Readings {
     link_and_unit(Reading::Unknown, unit)
@@ -700,9 +745,9 @@ const HIGHER_GAIN: &str = "[radio.mesh24]\nantenna_gain_dbi = 7.0\n";
 /// set a lower TX power, so where the formula's level falls below the level in force, as after an
 /// `/apply` that raises the antenna gain (05 §5.3), it is stopped through its unit, and starts
 /// again at the new level, set before the join, once its link is read (ADR-193). The level in
-/// force is the one radiod set or, on a band the shell adopted, which records none, the formula's
-/// level of the plan it was adopted with. A card's maximum read below it stops the band too, the
-/// safe direction. An equal or higher level stops nothing, and nor does a lower one where the unit
+/// force is the one radiod set last on the band's interface, before a start that timed out too,
+/// or, on a band the shell adopted, which records none, the formula's level of the plan it was
+/// adopted with. A card's maximum read below it stops the band too, the safe direction. An equal or higher level stops nothing, and nor does a lower one where the unit
 /// is read stopped: nothing transmits. With the card's maximum unread, the formula gives 15 dBm.
 #[rstest]
 #[case::a_lower_level(
@@ -743,6 +788,12 @@ const HIGHER_GAIN: &str = "[radio.mesh24]\nantenna_gain_dbi = 7.0\n";
     &["stop: tx-power-lowered (15 dBm to 13 dBm)"]
 )]
 #[case::an_adopted_band_at_the_same_level(Before::Adopted, "", unread_with(RUNNING), LINK_UNREAD)]
+#[case::a_start_that_timed_out_and_came_up(
+    Before::StartTimedOut,
+    HIGHER_GAIN,
+    unread_with(RUNNING),
+    &["stop: tx-power-lowered (15 dBm to 13 dBm)"]
+)]
 fn a_running_band_whose_link_is_unread_is_stopped_for_a_lower_tx_power_alone(
     #[case] before: Before,
     #[case] radio: &str,
@@ -792,10 +843,10 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
             }
         }
     }
-    // Every combination: 5 records × 4 links × 4 unit states × 3 card maxima × 5 IPv6 readings
+    // Every combination: 6 records × 4 links × 4 unit states × 3 card maxima × 5 IPv6 readings
     // (of the band's interface, or of the one a driver reload replaced) × 3 `mesh_nolearn`
     // readings × 5 coverage-class readings × 2 verdicts.
-    assert_eq!(cases, 36_000);
+    assert_eq!(cases, 43_200);
 }
 
 /// The index of the interface an IPv6 reading from before a driver reload names: not the one the
@@ -1022,7 +1073,8 @@ fn assert_link_unread<P>(
         Applied::Started { plan, tx_power } => tx_power.or_else(|| {
             desired_tx_power(plan.tx_ceiling(), readings.card_max).map(|power| power.level())
         }),
-        Applied::Stopped | Applied::InterfaceCreated => None,
+        Applied::InterfaceCreated { tx_power } => *tx_power,
+        Applied::Stopped => None,
     };
     let lowered = !readings.unit_is_stopped()
         && matches!((in_force, level), (Some(in_force), Some(level)) if level < in_force);
@@ -1206,7 +1258,7 @@ fn a_band_starts_on_the_interface_radiod_created_for_it(
     let mut observed = interfaces_created(GROUND);
     assert_eq!(
         observed.mesh5().applied().as_ref().map(|_| ()),
-        Applied::InterfaceCreated
+        Applied::InterfaceCreated { tx_power: None }
     );
     observed.read(PerBand::new(readings, readings));
     let plan = plan_of(&testing::desired(desired), &observed);

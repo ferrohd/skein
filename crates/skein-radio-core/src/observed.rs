@@ -265,7 +265,13 @@ pub enum Applied<P> {
     /// radiod created the band's interface (ADR-196) and has not started the band on it: its
     /// start failed, or did not run. The interface is radiod's own, so the next start does not
     /// stop it first.
-    InterfaceCreated,
+    InterfaceCreated {
+        /// The TX power radiod set on it before a start that did not report done, if it did: a
+        /// start that timed out may have come up all the same (ADR-192), so it is the level in
+        /// force for the TX-power stop (ADR-225 item 3). It never lets a start skip its set: every
+        /// start sets the level again (ADR-193 item 2).
+        tx_power: Option<TxLevel>,
+    },
     /// radiod started the band with `plan`, or adopted it running as `plan` has it (ADR-191).
     Started {
         /// The plan the band started or was adopted with.
@@ -280,7 +286,7 @@ impl<P> Applied<P> {
     pub fn map<Q>(self, f: impl FnOnce(P) -> Q) -> Applied<Q> {
         match self {
             Self::Stopped => Applied::Stopped,
-            Self::InterfaceCreated => Applied::InterfaceCreated,
+            Self::InterfaceCreated { tx_power } => Applied::InterfaceCreated { tx_power },
             Self::Started { plan, tx_power } => Applied::Started {
                 plan: f(plan),
                 tx_power,
@@ -292,7 +298,9 @@ impl<P> Applied<P> {
     pub const fn as_ref(&self) -> Applied<&P> {
         match self {
             Self::Stopped => Applied::Stopped,
-            Self::InterfaceCreated => Applied::InterfaceCreated,
+            Self::InterfaceCreated { tx_power } => Applied::InterfaceCreated {
+                tx_power: *tx_power,
+            },
             Self::Started { plan, tx_power } => Applied::Started {
                 plan,
                 tx_power: *tx_power,
@@ -300,26 +308,28 @@ impl<P> Applied<P> {
         }
     }
 
-    /// The record with the TX power of a running band set to `level`. A band radiod has not
-    /// started has no TX power of its own to record: the planner sets a level outside a start
-    /// only on a band that runs.
+    /// The record with the TX power set to `level` on the band's interface, which a band radiod
+    /// stopped has none of.
     fn with_tx_power(self, level: TxLevel) -> Self {
         match self {
             Self::Started { plan, tx_power: _ } => Self::Started {
                 plan,
                 tx_power: Some(level),
             },
+            Self::InterfaceCreated { tx_power: _ } => Self::InterfaceCreated {
+                tx_power: Some(level),
+            },
             Self::Stopped => Self::Stopped,
-            Self::InterfaceCreated => Self::InterfaceCreated,
         }
     }
 }
 
 /// radiod's record while it takes in one run's actions, in their order. A TX power set before a
 /// start (ADR-193) is carried by the start that follows into the record: the band starts at that
-/// level. If the start does not run, the record stays as it was before the level: a band is set
-/// its level again before every start (ADR-193 item 2), so a level on a band radiod has not
-/// started is never relied on.
+/// level. If the start does not report done, the set did, so the record keeps its level as the
+/// interface's, in force for the TX-power stop (ADR-225 item 3): a start that timed out may have
+/// come up all the same (ADR-192). It never lets a start skip its set: a band is set its level
+/// again before every start (ADR-193 item 2).
 enum Recording<P> {
     /// What radiod applied.
     Applied(Applied<P>),
@@ -339,7 +349,9 @@ impl<P> Recording<P> {
         match action {
             BandAction::Stop { reason: _ } => Self::Applied(Applied::Stopped),
             // Before the TX power and the start, which take the interface from here.
-            BandAction::CreateInterface { reason: _ } => Self::Applied(Applied::InterfaceCreated),
+            BandAction::CreateInterface { reason: _ } => {
+                Self::Applied(Applied::InterfaceCreated { tx_power: None })
+            }
             BandAction::SetRegdomain {
                 regdomain: _,
                 reason: _,
@@ -373,11 +385,12 @@ impl<P> Recording<P> {
         }
     }
 
-    /// The record once the run's actions are in, without a level set for a start that did not
-    /// run.
+    /// The record once the run's actions are in. A level set for a start that did not report done
+    /// is the interface's: the set reported done, whether the start came up or not.
     fn into_record(self) -> Applied<P> {
         match self {
-            Self::Applied(record) | Self::BeforeStart { record, level: _ } => record,
+            Self::Applied(record) => record,
+            Self::BeforeStart { record, level } => record.with_tx_power(level),
         }
     }
 }
@@ -451,8 +464,8 @@ impl<P> ObservedBand<P> {
                 },
                 _,
             ) => Adoption::RecordKept,
-            (Applied::Stopped | Applied::InterfaceCreated, Err(refused)) => refused,
-            (Applied::Stopped | Applied::InterfaceCreated, Ok(())) => {
+            (Applied::Stopped | Applied::InterfaceCreated { .. }, Err(refused)) => refused,
+            (Applied::Stopped | Applied::InterfaceCreated { .. }, Ok(())) => {
                 self.applied = Applied::Started {
                     plan: *adopted.plan,
                     tx_power: None,

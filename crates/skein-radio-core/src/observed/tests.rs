@@ -67,6 +67,16 @@ fn action(act: Act) -> BandAction<&'static str> {
     }
 }
 
+/// radiod created the band's interface and set this TX power on it, but did not start it.
+const fn interface_created(dbm: Option<u8>) -> Applied<&'static str> {
+    Applied::InterfaceCreated {
+        tx_power: match dbm {
+            Some(dbm) => Some(TxLevel::from_dbm(dbm)),
+            None => None,
+        },
+    }
+}
+
 /// radiod started the band with `plan`, and set this TX power since.
 const fn started(plan: &'static str, dbm: Option<u8>) -> Applied<&'static str> {
     Applied::Started {
@@ -97,25 +107,27 @@ const fn started(plan: &'static str, dbm: Option<u8>) -> Applied<&'static str> {
 #[case::an_interface_whose_tx_power_failed_is_radiods(
     Applied::Stopped,
     &[Act::CreateInterface],
-    Applied::InterfaceCreated
+    interface_created(None)
 )]
-#[case::a_level_for_a_start_that_did_not_run_is_not_recorded(
+// ADR-225 item 3: the set reported done, so its level is the interface's, whether the start that
+// did not report done came up or not (ADR-192).
+#[case::a_level_set_for_a_start_that_did_not_report_done_is_the_interfaces(
     Applied::Stopped,
     &[Act::CreateInterface, Act::PowerBeforeStart(15)],
-    Applied::InterfaceCreated
+    interface_created(Some(15))
 )]
 #[case::a_start_on_the_interface_radiod_created_carries_its_level(
-    Applied::InterfaceCreated,
+    interface_created(Some(14)),
     &[Act::PowerBeforeStart(15), Act::Start("new")],
     started("new", Some(15))
 )]
-#[case::a_failed_start_keeps_the_interface_radiod_created(
-    Applied::InterfaceCreated,
+#[case::a_failed_start_keeps_the_interface_radiod_created_at_its_new_level(
+    interface_created(Some(14)),
     &[Act::PowerBeforeStart(15)],
-    Applied::InterfaceCreated
+    interface_created(Some(15))
 )]
 #[case::a_stop_removes_the_interface_radiod_created(
-    Applied::InterfaceCreated,
+    interface_created(Some(15)),
     &[Act::Stop],
     Applied::Stopped
 )]
@@ -124,10 +136,10 @@ const fn started(plan: &'static str, dbm: Option<u8>) -> Applied<&'static str> {
     &[Act::Stop, Act::CreateInterface, Act::PowerBeforeStart(15), Act::Start("new")],
     started("new", Some(15))
 )]
-#[case::a_restart_whose_start_failed_keeps_its_new_interface(
+#[case::a_restart_whose_start_failed_keeps_its_new_interface_at_its_level(
     started("old", Some(12)),
     &[Act::Stop, Act::CreateInterface, Act::PowerBeforeStart(15)],
-    Applied::InterfaceCreated
+    interface_created(Some(15))
 )]
 #[case::a_restart_whose_creation_failed_is_stopped(
     started("old", Some(12)),
@@ -139,10 +151,17 @@ const fn started(plan: &'static str, dbm: Option<u8>) -> Applied<&'static str> {
     &[Act::CreateInterface, Act::PowerBeforeStart(14), Act::Start("old")],
     started("old", Some(14))
 )]
-#[case::a_failed_start_after_the_interface_went_leaves_the_new_interface(
+#[case::a_failed_start_after_the_interface_went_leaves_the_new_interface_at_its_level(
     started("old", Some(12)),
     &[Act::CreateInterface, Act::PowerBeforeStart(14)],
-    Applied::InterfaceCreated
+    interface_created(Some(14))
+)]
+// A running band whose supplicant ended is started again on its interface (`unit-stopped`): a
+// start that did not report done leaves the level just set in force, not the older one.
+#[case::a_restart_on_its_interface_that_did_not_report_done_keeps_the_level_set(
+    started("old", Some(12)),
+    &[Act::PowerBeforeStart(15)],
+    started("old", Some(15))
 )]
 #[case::a_running_bands_level_is_recorded(
     started("old", None),
