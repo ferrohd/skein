@@ -22,6 +22,7 @@ publish = false
 skein-api = { path = "crates/skein-api" }
 skein-common = { path = "crates/skein-common" }
 skein-config = { path = "crates/skein-config" }
+skein-http = { path = "crates/skein-http" }
 skein-netlink = { path = "crates/skein-netlink" }
 skein-passphrase = { path = "crates/skein-passphrase" }
 skein-profiles = { path = "crates/skein-profiles" }
@@ -63,6 +64,12 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false }
 # skein-runtime (S3.01, ADR-206): the daemons' logs in the journal by its native protocol, their fields kept.
 tracing-journald = "0.3.2"
+# HTTP's entity tags and conditional request fields, typed (ADR-214): `ETag`, `If-Match` and `If-None-Match` with
+# RFC 9110's comparisons, for skein-api's conversions and the daemons' servers and clients. Its one feature,
+# `nightly`, is off.
+headers = "0.4.2"
+# HTTP's types under headers' (ADR-222): skein-http's `HeaderMap` and `HeaderValue`, the version headers and axum use.
+http = "1.6.0"
 # skein-runtime (S3.01, ADR-206): sd_notify(3)'s READY, STOPPING and WATCHDOG datagrams. Without `fdstore`.
 sd-notify = "0.5.1"
 # rust-netlink's 1.0 line (ADR-168): release candidates pinned exactly, so each move to a later one is a change of

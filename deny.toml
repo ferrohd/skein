@@ -42,6 +42,12 @@ multiple-versions-include-dev = true
 skip = [
   { crate = "syn:2", reason = "prost-derive, strum_macros, zerocopy-derive and curve25519-dalek-derive are on syn 2" },
   { crate = "hashbrown:0.15", reason = "petgraph 0.8, prost-build's, uses it directly and 0.17 through indexmap" },
+  # ADR-214 item 5: headers 0.4 asks for sha1 0.10, whose RustCrypto generation sits beside sha2 0.11's; each reason
+  # is the chain that brings the older version; #847 removes these once headers takes sha1 0.11.
+  { crate = "block-buffer:0.10", reason = "headers 0.4 > sha1 0.10 > digest 0.10 > block-buffer 0.10" },
+  { crate = "cpufeatures:0.2", reason = "headers 0.4 > sha1 0.10 > cpufeatures 0.2" },
+  { crate = "crypto-common:0.1", reason = "headers 0.4 > sha1 0.10 > digest 0.10 > crypto-common 0.1" },
+  { crate = "digest:0.10", reason = "headers 0.4 > sha1 0.10 > digest 0.10" },
 ]
 wildcards = "deny"
 allow-wildcard-paths = true

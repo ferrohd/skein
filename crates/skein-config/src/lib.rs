@@ -45,7 +45,7 @@ mod verdict;
 pub use error::{ConfigError, ConfigErrorKind};
 pub use mounting::Ground;
 pub use paths::{Loaded, NodeFile, Paths, load};
-pub use revision::Revision;
+pub use revision::{Revision, RevisionError, RevisionErrorKind};
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
     LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind, Plan,

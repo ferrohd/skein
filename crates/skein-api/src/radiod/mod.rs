@@ -29,16 +29,19 @@
 //! (the dashboard's banner for an unset mounting and its list of what a node lacks, 05 §5.4).
 
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use skein_common::error::ErrorChain;
 use skein_common::name::UnknownName;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Band, Mounting, PerBand, ProfileName};
+pub use skein_config::RevisionError;
 use skein_config::{
     self as config, BandVerdict, CheckId, ConfigError, ConfigErrorKind, DownReasonKind,
     MissingItemKind, NodeConfig, PlanMesh,
 };
+use skein_http::{Precondition, StrongETag};
 use skein_radio_core::{
     BandAction, BandActionKind, Bands, CoverageClassReasonKind, CreateInterfaceReasonKind,
     Ipv6OffReasonKind, MeshNolearnReasonKind, Outcome, OutcomeKind, RegdomainReasonKind,
@@ -74,6 +77,13 @@ pub struct State {
     pub desired: Assessment,
     /// The last plan radiod made from the desired and the observed state.
     pub plan: LastPlan,
+}
+
+impl State {
+    /// The precondition `POST /apply` sends with a draft made from this state (ADR-182 item 4).
+    pub fn precondition(&self) -> Precondition {
+        Precondition::of(self.revision.as_ref().map(StrongETag::from))
+    }
 }
 
 /// What the configuration lets radiod do (05 §5.4, ADR-076): the configuration it read, or the
@@ -335,26 +345,30 @@ impl From<&ConfigError> for ConfigProblem {
 
 /// `node.toml`'s revision (ADR-182 item 4): what radiod sends as the `ETag` of `GET /state` and a
 /// client sends back in `If-Match`, so a draft made from a state another client has since changed
-/// is refused (412, RFC 9110 §13.1.1). Opaque to clients; radiod chooses how it makes one.
-///
-/// It is the `opaque-tag` of a strong entity tag without its quotes (RFC 9110 §8.8.3): visible
-/// ASCII other than `"` (`%x21 / %x23-7E`). `obs-text` is left out, as RFC 9110 §5.5 asks of new
-/// fields. Strong, because `If-Match` compares strongly (RFC 9110 §13.1.1).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// is refused (412, RFC 9110 §13.1.1). It is skein-config's, the SHA-256 of the file's bytes, and
+/// on the wire its 64 lowercase hex digits and nothing else (#844, 07 §7.6). Every revision is a
+/// strong entity tag's opaque-tag, converted here alone (ADR-222): `From<&Revision> for
+/// StrongETag` and `TryFrom<&StrongETag>`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct Revision(String);
+pub struct Revision(skein_config::Revision);
 
-impl Revision {
-    /// The revision's text, without quotes.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+impl fmt::Debug for Revision {
+    /// skein-config's, `Revision(<hex>)`: the body's revision is the validator's.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
+}
 
-    /// The strong entity tag for `ETag` and `If-Match`: the text in double quotes.
-    #[must_use]
-    pub const fn entity_tag(&self) -> EntityTag<'_> {
-        EntityTag(self)
+impl FromStr for Revision {
+    type Err = RevisionError;
+
+    /// The revision whose text is `text`: a digest's lowercase hex digits.
+    ///
+    /// # Errors
+    /// skein-config's [`RevisionError`] for any other text.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
     }
 }
 
@@ -362,56 +376,51 @@ impl TryFrom<String> for Revision {
     type Error = RevisionError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        if text
-            .bytes()
-            .all(|b| b == 0x21 || (0x23..=0x7e).contains(&b))
-        {
-            Ok(Self(text))
-        } else {
-            Err(RevisionError(text))
-        }
+        text.parse()
     }
 }
 
 impl From<Revision> for String {
     fn from(revision: Revision) -> Self {
-        revision.0
-    }
-}
-
-impl From<skein_config::Revision> for Revision {
-    /// The validator's revision of `node.toml`, the digest's hex digits, each an opaque-tag's.
-    fn from(revision: skein_config::Revision) -> Self {
-        Self(revision.to_string())
+        revision.to_string()
     }
 }
 
 impl fmt::Display for Revision {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        self.0.fmt(f)
     }
 }
 
-/// A [`Revision`] as a strong entity tag, `"…"` (RFC 9110 §8.8.3).
-#[derive(Debug, Clone, Copy)]
-pub struct EntityTag<'a>(&'a Revision);
-
-impl fmt::Display for EntityTag<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "\"{}\"", self.0)
+impl From<skein_config::Revision> for Revision {
+    /// The validator's revision of `node.toml`, as the body carries it.
+    fn from(revision: skein_config::Revision) -> Self {
+        Self(revision)
     }
 }
 
-/// A text that is not a [`Revision`].
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("revision {0:?} is not an entity tag's opaque-tag (RFC 9110 §8.8.3)")]
-pub struct RevisionError(String);
+impl From<&Revision> for StrongETag {
+    /// The strong entity tag radiod sends as `/state`'s `ETag` and compares `If-Match` with
+    /// (ADR-182 item 4, ADR-222).
+    #[expect(
+        clippy::expect_used,
+        reason = "hex digits are visible ASCII other than `\"`, an opaque-tag's (RFC 9110 §8.8.3); \
+                  the property test over every revision checks it"
+    )]
+    fn from(revision: &Revision) -> Self {
+        Self::from_opaque(revision.to_string()).expect("hex digits are an opaque-tag")
+    }
+}
 
-impl RevisionError {
-    /// Stable, low-cardinality label for logs, status and metrics.
-    #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        "revision-invalid"
+impl TryFrom<&StrongETag> for Revision {
+    type Error = RevisionError;
+
+    /// The revision a strong entity tag names, as a reply's `ETag` or a request's `If-Match` has it.
+    ///
+    /// # Errors
+    /// [`RevisionError`] for an opaque-tag that is no revision's.
+    fn try_from(tag: &StrongETag) -> Result<Self, Self::Error> {
+        tag.as_str().parse()
     }
 }
 
