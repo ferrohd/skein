@@ -7,7 +7,8 @@ use rstest::rstest;
 use skein_common::testing::assert_text_forms;
 
 use super::*;
-use crate::genl::{Nl80211, u32_attr};
+use crate::genl::u32_attr;
+use crate::nl80211::wiphy::Nl80211;
 
 /// The command the replies below answer.
 const COMMAND: u8 = 2;

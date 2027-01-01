@@ -34,6 +34,10 @@ use wl_nl80211::{
 
 use crate::NetlinkError;
 
+pub(crate) mod wiphy;
+
+pub use self::wiphy::{NoChannelMax, NoChannelMaxKind, Wiphy, WiphyDump, move_wiphy, wiphy_dump};
+
 /// A node's mesh interface, named for its band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Interface {

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Skein's netlink requests and their parsing (ADR-178 item 1), moved out of skein-sim's testbed:
-//! the generic netlink codec with nl80211's wiphys, their move into a namespace and a channel's
-//! `card_max` ([`genl`]), batman-adv's dumps ([`batman`]), nl80211's interfaces and stations
+//! the generic netlink codec ([`genl`]), batman-adv's dumps ([`batman`]), nl80211's interfaces,
+//! stations and wiphys, with their move into a namespace and a channel's `card_max`
 //! ([`nl80211`]), the [`Connection`] of each socket and the [`NetlinkError`] of them all. What they
 //! read is in skein-common's `radio` vocabulary, converted where a reply enters; a refusal is the
 //! kernel's errno, read once ([`GONE`], [`batman::INACTIVE`]).
@@ -26,4 +26,3 @@ pub mod testing;
 pub use self::connection::{Connection, NetlinkSocket, Opened, Protocol};
 pub(crate) use self::error::errno;
 pub use self::error::{ExchangeError, GONE, NetlinkError, NetlinkErrorKind, SocketError};
-pub use self::genl::NoChannelMax;

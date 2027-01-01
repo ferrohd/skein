@@ -50,9 +50,8 @@ use wl_nl80211::Nl80211Handle;
 use super::lock;
 use super::plan::{Netns, Radio};
 use super::ports::{FileAction, FileError, InNetns, Placed, RadioError, RadioPower, Radios};
-use skein_netlink::genl::{
-    Family, Message, Wiphy, acknowledged, flag, move_wiphy, text_attr, u32_attr, wiphy_dump,
-};
+use skein_netlink::genl::{Family, Message, acknowledged, flag, text_attr, u32_attr};
+use skein_netlink::nl80211::{Wiphy, move_wiphy, wiphy_dump};
 use skein_netlink::{Connection, NetlinkError, Opened};
 
 /// hwsim's generic netlink family and its version (`hwsim_genl_family`).
