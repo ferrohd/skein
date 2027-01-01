@@ -149,4 +149,5 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-220](0220-defaults-toml-fixture-in-skein-settings.md) | The `defaults.toml` fixture moves to skein-settings | Accepted | 2027-01-01 |
 | [ADR-221](0221-nix-review.md) | Nix review: one package scope per configuration, four repository checks dropped, a reorganised `nix/`, eval tests on nix-unit, a generated options reference | Accepted | 2027-01-01 |
 | [ADR-222](0222-skein-http-strong-etag-and-precondition.md) | `skein-http`: one `StrongETag` and one `Precondition` for the daemons' conditional requests | Accepted | 2027-01-01 |
+| [ADR-224](0224-passphrase-file-read-into-a-fixed-buffer.md) | The passphrase file is read into a fixed buffer of 66 bytes, no further | Accepted | 2027-01-01 |
 | [ADR-225](0225-unread-link-waits-only-for-the-interface.md) | An unread link holds back only the interface's actions; a lower TX power stops a running band | Accepted | 2027-01-01 |
