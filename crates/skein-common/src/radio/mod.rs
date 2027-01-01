@@ -295,6 +295,10 @@ impl CoverageClass {
     /// ADR-210): the distance over 450 m, rounded up, `(distance + 449) / 450` (iw 6.17
     /// `phy.c:685`).
     ///
+    /// A node's class is never refused: past A18's 114 750 m, which no profile the node trusts has
+    /// (05 §4, ADR-076), a node takes [`Self::LARGEST`] (owner decision of 2027-01-01, #974; the
+    /// profile's `LinkSettings::coverage_class`).
+    ///
     /// # Errors
     /// [`DistanceTooLong`] beyond class 255, 114 750 m, which iw refuses too (`phy.c:686-687`).
     pub fn for_distance(distance: Metres) -> Result<Self, DistanceTooLong> {
