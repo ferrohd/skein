@@ -5,6 +5,7 @@
 //! of a TX level. The text forms of `Band`, `Mounting` and `ProfileName` are tested with the
 //! profiles' and the configuration's.
 
+use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::{Value, json};
 
@@ -64,6 +65,51 @@ fn every_peer_link_state_is_read_by_its_iw_name_and_written_with_it() {
 #[case::more_than_the_highest_level(u32::MAX, 255)]
 fn tx_levels_are_whole_non_negative_dbm(#[case] mbm: u32, #[case] dbm: u8) {
     assert_eq!(TxLevel::from_mbm_floor(mbm).dbm(), dbm);
+}
+
+/// A16 and ADR-080: no level below 0 dBm, else the whole dBm at or below the power, up to the
+/// highest level.
+#[rstest]
+#[case::the_lowest_power(i32::MIN, None)]
+#[case::just_below_0_dbm(-1, None)]
+#[case::zero(0, Some(0))]
+#[case::just_below_1_dbm(99, Some(0))]
+#[case::exactly_1_dbm(100, Some(1))]
+#[case::a_fractional_power(1550, Some(15))]
+#[case::the_highest_level(25_500, Some(255))]
+#[case::just_below_256_dbm(25_599, Some(255))]
+#[case::the_first_power_past_the_highest_level(25_600, Some(255))]
+#[case::the_highest_power(i32::MAX, Some(255))]
+fn a_power_floors_to_a_level_from_0_dbm_up(#[case] hundredths: i32, #[case] dbm: Option<u8>) {
+    let level = TxLevel::floor(Dbm::from_hundredths(hundredths));
+    assert_eq!(level.map(TxLevel::dbm), dbm);
+}
+
+proptest! {
+    /// The whole-dBm floor is the step of the TX power formula it replaced, A16's check of at
+    /// least 0 dBm and the floor of the power's hundredths, for every power.
+    #[test]
+    fn a_powers_floor_is_the_formulas_old_check_and_floor(hundredths in any::<i32>()) {
+        let power = Dbm::from_hundredths(hundredths);
+        let old = (power >= Dbm::ZERO)
+            .then(|| TxLevel::from_mbm_floor(power.hundredths().unsigned_abs()));
+        prop_assert_eq!(TxLevel::floor(power), old);
+    }
+
+    /// The level is the highest whole dBm at or below the power, below 256 dBm, and there is one
+    /// exactly from 0 dBm up.
+    #[test]
+    fn a_powers_floor_is_the_highest_level_at_or_below_it(hundredths in -1_000..=30_000_i32) {
+        let power = Dbm::from_hundredths(hundredths);
+        match TxLevel::floor(power) {
+            None => prop_assert!(hundredths < 0),
+            Some(level) => {
+                prop_assert!(level.power() <= power);
+                let next = i32::from(level.dbm()).saturating_add(1).saturating_mul(100);
+                prop_assert!(level == TxLevel::from_dbm(u8::MAX) || hundredths < next);
+            }
+        }
+    }
 }
 
 #[test]

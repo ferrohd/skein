@@ -25,6 +25,46 @@ use skein_profiles::{BandLimits, PowerLimits};
 /// raises TX power one-for-one, so the cap bounds the possible EIRP excess to 3 dB.
 pub const FEED_LOSS_CAP: Db = Db::from_whole(3);
 
+/// The feed loss the formula counts: an antenna's declared loss, which passed A6, at most
+/// [`FEED_LOSS_CAP`] (05 §2.3, ADR-060 item 6). Only [`Antenna::counted_feed_loss`] makes one, so a
+/// declared loss never stands in for it, nor it for a declared one:
+///
+/// ```compile_fail,E0308
+/// use skein_config::tx_power::{Antenna, CountedLoss};
+/// use skein_common::units::{Db, Dbi};
+///
+/// fn counts(_: CountedLoss) {}
+/// let antenna = Antenna::new(Dbi::ZERO, Db::from_whole(5)).expect("passes A6");
+/// counts(antenna.feed_loss());
+/// ```
+///
+/// ```compile_fail,E0308
+/// use skein_config::tx_power::Antenna;
+/// use skein_common::units::{Db, Dbi};
+///
+/// let antenna = Antenna::new(Dbi::ZERO, Db::from_whole(5)).expect("passes A6");
+/// let declared: Db = antenna.counted_feed_loss();
+/// ```
+///
+/// Nor does a loss made up outside the crate:
+///
+/// ```compile_fail,E0423
+/// use skein_config::tx_power::CountedLoss;
+/// use skein_common::units::Db;
+///
+/// let counted = CountedLoss(Db::from_whole(5));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CountedLoss(Db);
+
+impl CountedLoss {
+    /// The loss in dB: 0 to [`FEED_LOSS_CAP`].
+    #[must_use]
+    pub const fn get(self) -> Db {
+        self.0
+    }
+}
+
 /// Lowest antenna gain A6 accepts (05 §4).
 const A6_MIN_GAIN: Dbi = Dbi::ZERO;
 /// Lowest feed loss A6 accepts (05 §4; the formula counts at most 3 dB, ADR-060).
@@ -82,10 +122,17 @@ impl Antenna {
         self.gain
     }
 
-    /// Feed-line loss as declared (≥ 0); the formula counts at most [`FEED_LOSS_CAP`].
+    /// Feed-line loss as declared (≥ 0); the formula counts at most [`FEED_LOSS_CAP`]
+    /// ([`Self::counted_feed_loss`]).
     #[must_use]
     pub const fn feed_loss(self) -> Db {
         self.feed_loss
+    }
+
+    /// The feed loss the formula counts: the declared one, at most [`FEED_LOSS_CAP`].
+    #[must_use]
+    pub fn counted_feed_loss(self) -> CountedLoss {
+        CountedLoss(self.feed_loss.min(FEED_LOSS_CAP))
     }
 }
 
@@ -148,33 +195,32 @@ impl BelowMinimum {
     }
 }
 
-/// A term whose power is at least 0 dBm, which its constructors make sure of; ordered like
-/// [`Term`].
+/// A term mac80211 can set, with its level, the whole dBm at or below its power: the level is the
+/// proof of A16, as only a power of at least 0 dBm has one ([`TxLevel::floor`]). Ordered like
+/// [`Term`]: the level follows the power, so it never decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct Settable(Term);
+struct Settable {
+    term: Term,
+    level: TxLevel,
+}
 
 impl Settable {
-    /// `term`, if its power is at least 0 dBm, else A16's [`BelowMinimum`].
+    /// `term` with its level, if it has one, else A16's [`BelowMinimum`].
     fn new(term: Term) -> Result<Self, BelowMinimum> {
-        if term.power < Dbm::ZERO {
-            Err(BelowMinimum(term))
-        } else {
-            Ok(Self(term))
-        }
+        TxLevel::floor(term.power)
+            .map(|level| Self { term, level })
+            .ok_or(BelowMinimum(term))
     }
 
-    /// The card's maximum, a level and so at least 0 dBm.
+    /// The card's maximum: a level, its own floor.
     fn card_max(level: TxLevel) -> Self {
-        Self(Term {
-            power: level.power(),
-            limit: Limit::CardMax,
-        })
-    }
-
-    /// The power in hundredths of a dBm, exact: the power is at least 0 dBm, so its magnitude is
-    /// its value.
-    const fn mbm(self) -> u32 {
-        self.0.power.hundredths().unsigned_abs()
+        Self {
+            term: Term {
+                power: level.power(),
+                limit: Limit::CardMax,
+            },
+            level,
+        }
     }
 }
 
@@ -183,16 +229,21 @@ impl Settable {
 /// no limit is made up. Its fields are private, so code outside the crate writes none:
 ///
 /// ```compile_fail,E0451
-/// use skein_config::tx_power::TxCeiling;
+/// use skein_config::tx_power::{Antenna, TxCeiling};
 /// use skein_common::units::{Db, Dbi};
 ///
-/// let unlimited = TxCeiling { bound: None, gain: Dbi::ZERO, feed_loss: Db::ZERO };
+/// let antenna = Antenna::new(Dbi::ZERO, Db::ZERO).expect("passes A6");
+/// let unlimited = TxCeiling {
+///     bound: None,
+///     gain: antenna.gain(),
+///     feed_loss: antenna.counted_feed_loss(),
+/// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TxCeiling {
     bound: Option<Settable>,
     gain: Dbi,
-    feed_loss: Db,
+    feed_loss: CountedLoss,
 }
 
 /// The formula without `card_max` (05 §2.3) for a band of a shipped profile, whose limits are
@@ -247,10 +298,10 @@ pub(crate) fn ceiling_within(
     request: Option<Dbm>,
 ) -> Result<TxCeiling, BelowMinimum> {
     let gain = antenna.gain;
-    let feed_loss = antenna.feed_loss.min(FEED_LOSS_CAP);
+    let feed_loss = antenna.counted_feed_loss();
     let terms = [
         limits.max_eirp().map(|eirp| Term {
-            power: eirp - gain + feed_loss,
+            power: eirp - gain + feed_loss.get(),
             limit: Limit::MaxEirp,
         }),
         limits.max_conducted().map(|power| Term {
@@ -275,7 +326,7 @@ impl TxCeiling {
     /// `ham-us` `mesh5` without a request, 05 §6.2).
     #[must_use]
     pub fn bound(&self) -> Option<Term> {
-        self.bound.map(|Settable(term)| term)
+        self.bound.map(|Settable { term, .. }| term)
     }
 
     /// The antenna gain the formula used.
@@ -286,7 +337,7 @@ impl TxCeiling {
 
     /// The feed loss the formula counts: the declared one, at most [`FEED_LOSS_CAP`].
     #[must_use]
-    pub const fn feed_loss(&self) -> Db {
+    pub const fn feed_loss(&self) -> CountedLoss {
         self.feed_loss
     }
 
@@ -306,11 +357,11 @@ impl TxCeiling {
     }
 
     fn power(&self, binding: Settable) -> TxPower {
-        let level = TxLevel::from_mbm_floor(binding.mbm());
+        let Settable { term, level } = binding;
         TxPower {
             level,
-            limit: binding.0.limit,
-            eirp: level.power() + self.gain - self.feed_loss,
+            limit: term.limit,
+            eirp: level.power() + self.gain - self.feed_loss.get(),
             feed_loss: self.feed_loss,
         }
     }
@@ -322,7 +373,7 @@ pub struct TxPower {
     level: TxLevel,
     limit: Limit,
     eirp: Dbm,
-    feed_loss: Db,
+    feed_loss: CountedLoss,
 }
 
 impl TxPower {
@@ -346,7 +397,7 @@ impl TxPower {
 
     /// The feed loss the formula counted.
     #[must_use]
-    pub const fn feed_loss(&self) -> Db {
+    pub const fn feed_loss(&self) -> CountedLoss {
         self.feed_loss
     }
 }

@@ -235,6 +235,16 @@ impl TxLevel {
         Self(u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX))
     }
 
+    /// The highest level at or below `power`, the whole dBm the TX power formula sets (05 §2.3,
+    /// ADR-080); saturates at 255 dBm. `None` below 0 dBm, where there is no level: mac80211
+    /// refuses a negative power, and the band stays down (A16).
+    #[must_use]
+    pub fn floor(power: Dbm) -> Option<Self> {
+        u32::try_from(power.hundredths())
+            .ok()
+            .map(Self::from_mbm_floor)
+    }
+
     /// The level in dBm.
     #[must_use]
     pub const fn dbm(self) -> u8 {
