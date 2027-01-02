@@ -53,6 +53,7 @@ let
 
   binaryNames = [
     "skeinctl"
+    "skein-radiod"
     "skein-sim"
     # Temporary: the static mesh of the sim nodes until skein-radiod (ADR-100).
     "skein-static-mesh"

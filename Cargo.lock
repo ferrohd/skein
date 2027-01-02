@@ -2067,6 +2067,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "skein-radiod"
+version = "0.0.0"
+dependencies = [
+ "insta",
+ "proptest",
+ "rstest",
+ "serde_json",
+ "skein-api",
+ "skein-common",
+ "skein-config",
+ "skein-radio-core",
+ "skein-runtime",
+ "skein-systemd",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "skein-runtime"
 version = "0.0.0"
 dependencies = [

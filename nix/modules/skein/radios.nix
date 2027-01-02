@@ -17,6 +17,14 @@ let
   # milliseconds as skein-systemd's test reads it (nix/checks/rust-fixtures/fixtures.nix): the
   # units' timeouts stay at or below it (ADR-192 item 4), so what radiod stopped waiting for ends.
   commandBound = "200ms";
+  # The template of the bands' wpa_supplicant units (ADR-186 item 1, 03 §5), one instance per band.
+  supplicantTemplate = "wpa_supplicant@";
+  # skein-common's bands, by their text forms, which name their interfaces and their units' instances;
+  # one list for every Nix file is #939.
+  bands = [
+    "mesh24"
+    "mesh5"
+  ];
 in
 {
   options.skein.radios.wifi.card = mkOption {
@@ -29,6 +37,14 @@ in
     ];
     default = "aw7916-npd";
     description = "Wi-Fi card; selects the driver quirk module. aw7916-npd is the provisional reference until WPR.1 (ADR-061).";
+  };
+
+  options.skein.radios.supplicantUnits = mkOption {
+    type = types.attrsOf types.str;
+    internal = true;
+    readOnly = true;
+    default = lib.genAttrs bands (band: "${supplicantTemplate}${band}.service");
+    description = "Each band's wpa_supplicant unit, the template's instance named by the band: the units radiod reads and starts; its test reads them (nix/checks/rust-fixtures/fixtures.nix).";
   };
 
   # The wpa_supplicant of both meshes: 2.12.2 with the patches of 04 §4.2 (ADR-084). Its first user
@@ -60,7 +76,7 @@ in
     # stops the unit over D-Bus through skein-systemd and waits for its job (S3.04). No target wants it.
     # The interface is radiod's, created before the start (ADR-196), so the unit has no device dependency
     # on it (ADR-192 item 4). %I is the instance unescaped, the band's interface name.
-    systemd.services."wpa_supplicant@" = {
+    systemd.services.${supplicantTemplate} = {
       description = "wpa_supplicant of the Skein mesh band %I";
       serviceConfig = {
         ExecStart = "${lib.getExe' cfg.wpaSupplicant.package "wpa_supplicant"} -D nl80211 -i %I -c ${cfg.wpaSupplicant.configDirectory}/wpa_supplicant-%I.conf";
